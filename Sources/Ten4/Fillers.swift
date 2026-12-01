@@ -14,7 +14,7 @@ import Foundation
 ///   "so the plan", "Okay, um let's go" → "Okay, let's go"). A full stop or question mark after it moves to the
 ///   word before, unless the filler opened a sentence. "Um, let's go" → "Let's go".
 enum Fillers {
-    static let defaults = ["um", "uh", "er", "erm", "ah", "hm", "hmm", "mm", "mhm"]
+    static let defaults = ["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]
 
     private static let lettersOnly = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
     private static let blank = CharacterSet(charactersIn: " \t")

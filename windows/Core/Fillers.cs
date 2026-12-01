@@ -21,7 +21,7 @@ namespace Ten4;
 /// </summary>
 public static class Fillers
 {
-    public static readonly IReadOnlyList<string> Defaults = new[] { "um", "uh", "er", "erm", "ah", "hm", "hmm", "mm", "mhm" };
+    public static readonly IReadOnlyList<string> Defaults = new[] { "um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm" };
 
     static bool IsAsciiLetter(char c) => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z';
 

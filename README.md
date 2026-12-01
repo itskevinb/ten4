@@ -58,7 +58,7 @@ API billing.
 | `agentPermissionMode` | `auto` | Claude Code permission mode for voice requests |
 | `replacements` | a few examples | whole-word, case-insensitive fixes applied to the local text, e.g. `{"cloud code": "Claude Code"}` |
 | `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them) |
-| `fillerWords` | `["um", "uh", "er", "erm", "ah", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
+| `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |

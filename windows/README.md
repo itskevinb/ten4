@@ -35,7 +35,7 @@ No Home Assistant or Spotify control on Windows yet.
   `parakeet-ultra`), `speechDevice` (`auto`, `npu`, `gpu`, `cpu`), `agentModel` (null = CLI default),
   `agentPermissionMode` (`auto` by default; use `default` if your plan doesn't have auto mode),
   `replacements` (whole-word fixes, e.g. `"cloud code": "Claude Code"`), `removeFillers` (`true`), `fillerWords`
-  (`um`, `uh`, `er`, `erm`, `ah`, `hm`, `hmm`, `mm`, `mhm`; stretched spellings match too), `claudePath`, `modelsDir` (0.2's `modelDir`
+  (`um`, `uh`, `er`, `erm`, `hm`, `hmm`, `mm`, `mhm`; stretched spellings match too), `claudePath`, `modelsDir` (0.2's `modelDir`
   is read once and converted), `speechThreads` (CPU only). A key set to `null` means its default. Restart Ten4 after editing by hand (the tray menu applies its own choices live).
 - `%APPDATA%\Ten4\log.jsonl`: one line per dictation or Claude request, with timings and the speech model and
   device that heard it, plus a `"mode":"model"` line each time a model loads (what it runs on, why it fell back).
