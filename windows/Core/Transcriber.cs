@@ -214,7 +214,7 @@ public sealed class Transcriber : IDisposable
     static List<string> Devices(string modelsDir)
     {
         if (devices != null) return devices;
-        if (OpenVino.RuntimeVersion() == null) return devices = new();
+        if (FakeDevices == null && OpenVino.RuntimeVersion() == null) return devices = new();
         if (CrashMarkers.Crashed(modelsDir, ProbeKey) is { } what)
         {
             probeCrashed = $"Ten4 crashed during {what} last time, so it's on the CPU; pick the device again in the tray menu to retry";
@@ -224,13 +224,21 @@ public sealed class Transcriber : IDisposable
         {
             try
             {
-                using var core = new OpenVino.Core();
-                devices = core.Devices();
+                if (FakeDevices != null) devices = FakeDevices();
+                else
+                {
+                    using var core = new OpenVino.Core();
+                    devices = core.Devices();
+                }
             }
             catch (Exception) { devices = new(); }
         }
         return devices;
     }
+
+    /// The checks' stand-in for OpenVINO's device list, so they don't depend on this machine's NPU/GPU. It runs
+    /// where the real enumeration would (under the "npu-check" crash marker, after <see cref="ForgetDevices"/>).
+    internal static Func<List<string>>? FakeDevices;
 
     /// Drops the cached device list so the next question asks OpenVINO again (a retry, or a test).
     public static void ForgetDevices() => (devices, probeCrashed) = (null, null);

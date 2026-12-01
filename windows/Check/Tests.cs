@@ -7,11 +7,15 @@ static class Tests
 
     public static int Run()
     {
+        // The load checks below are written for a machine with no NPU/GPU; a real one (Intel AI Boost) would change
+        // every answer, so OpenVINO's device list is faked. NpuPresent swaps in one with an NPU.
+        Transcriber.FakeDevices = () => new() { "CPU" };
         Stitching();
         ConfigParsing();
         Markers();
         FreshModelsDir();
         ProbeCrash();
+        NpuPresent();
         Timeouts();
         Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
@@ -119,6 +123,16 @@ static class Tests
 
         var both = Config.Parse("""{ "modelDir": "/old/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "modelsDir": "/new" }""");
         Expect("config, modelsDir wins over modelDir", "/new", both.ModelsDir);
+
+        var atRoot = Config.Parse("""{ "modelDir": "/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/" }""");
+        Expect("config, 0.2 modelDir at the root → /", "/", atRoot.ModelsDir);
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = Config.Parse("""{ "modelDir": "D:\\data\\ten4\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+            Expect(@"config, 0.2 Windows modelDir → modelsDir", @"D:\data\ten4", windows.ModelsDir);
+            var drive = Config.Parse("""{ "modelDir": "D:\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+            Expect(@"config, 0.2 modelDir at a drive root → D:\", @"D:\", drive.ModelsDir);
+        }
     }
 
     // MARK: Crash markers
@@ -197,6 +211,30 @@ static class Tests
         }
         finally
         {
+            Transcriber.ForgetDevices();
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// The same choices on a machine whose OpenVINO lists an NPU: a named npu goes to the NPU build first.
+    static void NpuPresent()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ten4-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var noNpu = Transcriber.FakeDevices;
+        try
+        {
+            Transcriber.FakeDevices = () => new() { "CPU", "GPU.0", "NPU" };
+            Transcriber.ForgetDevices();
+            Expect("PlannedDevice, named npu with an NPU here → npu", "npu", Transcriber.PlannedDevice(SpeechModels.V2, "npu", dir));
+            var tried = new List<string>();
+            try { Transcriber.Load("parakeet-v2", "npu", dir, 0, (m, f) => { tried.Add(f.Dir); throw new Ten4Exception("not downloaded"); }); }
+            catch (Ten4Exception) { }
+            Expect("load, NPU here = NPU build fetched first", "parakeet-tdt-0.6b-v2-ov,sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", string.Join(",", tried));
+        }
+        finally
+        {
+            Transcriber.FakeDevices = noNpu;
             Transcriber.ForgetDevices();
             Directory.Delete(dir, true);
         }

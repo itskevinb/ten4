@@ -60,7 +60,7 @@ public sealed class Config
         // A renamed folder can't be found under any models dir, so it's left alone and v2 downloads again.
         var legacy = c.LegacyModelDir?.TrimEnd('\\', '/');
         if (!string.IsNullOrWhiteSpace(legacy) && c.ModelsDir == defaults.ModelsDir
-            && Path.GetFileName(legacy) == SpeechModels.V2.Sherpa.Dir && Path.GetDirectoryName(legacy) is { Length: > 0 } parent)
+            && Path.GetFileName(legacy) == SpeechModels.V2.Sherpa.Dir && LegacyParent(legacy) is { Length: > 0 } parent)
             c.ModelsDir = parent;
         c.LegacyModelDir = null;
         if (string.IsNullOrWhiteSpace(c.SpeechModel)) c.SpeechModel = defaults.SpeechModel;
@@ -69,6 +69,15 @@ public sealed class Config
         if (string.IsNullOrWhiteSpace(c.AgentPermissionMode)) c.AgentPermissionMode = defaults.AgentPermissionMode;
         c.Replacements ??= new();
         return c;
+    }
+
+    /// The folder above a 0.2 modelDir, cut from the text as written: Path.GetDirectoryName would turn '/' into '\'
+    /// on Windows. "/data/ten4/x" → "/data/ten4", "C:\x" → "C:\", "/x" → "/", "x" → "" (none).
+    static string LegacyParent(string path)
+    {
+        var withSeparator = path[..^Path.GetFileName(path).Length];
+        var parent = withSeparator.TrimEnd('\\', '/');
+        return parent.Length == 0 || parent.EndsWith(':') ? withSeparator : parent;
     }
 
     public void Save()
