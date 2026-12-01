@@ -1,10 +1,11 @@
 // Runs Ten4's Windows core on any OS, for testing against the Mac app:
 //   check numbers <phrase>...         spoken-number pass (same output format as `Ten4 --numbers`)
-//   check pipeline <phrase>...        numbers + punctuation + wake detection
+//   check fillers <phrase>...         filler-word pass alone, default words (same output format as `Ten4 --fillers`)
+//   check pipeline <phrase>...        wake detection, else what a dictation pastes (fillers + numbers + punctuation)
 //   check batch <model dir> <list>    transcribe 16-bit WAVs listed in a file: "path<TAB>text", then timing
 //   check stt [--speech-model M] [--speech-device D] [--models DIR] [--static] [--dir OV_MODEL_DIR [--f32]] <wav or @list>...
 //                                     the app's model/device choice with CPU fallback; --static = NPU-style 15 s windows
-//   check test                        stitching, config, crash-marker checks (no model files needed)
+//   check test                        stitching, config, crash-marker, filler-phrase checks (no model files needed)
 //   check claude <request>            one "Hey Claude" request through the local claude CLI
 using System.Diagnostics;
 using Ten4;
@@ -16,11 +17,15 @@ switch (cmd)
     case "numbers":
         foreach (var p in rest) Console.WriteLine($"{p} → {SpokenNumbers.Apply(p)}");
         break;
+    case "fillers":
+        foreach (var p in rest) Console.WriteLine($"{p} → {Fillers.Apply(p)}");
+        break;
     case "pipeline":
         foreach (var p in rest)
         {
-            var text = SpokenPunctuation.Apply(SpokenNumbers.Apply(p));
-            Console.WriteLine(Wake.Request(text) is { } req ? $"{p} → CLAUDE: {req}{(Wake.IsCancel(req) ? " (cancel)" : "")}" : $"{p} → {text}");
+            var text = Dictation.Text(p, null);
+            Console.WriteLine(Wake.Request(text) is { } req ? $"{p} → CLAUDE: {req}{(Wake.IsCancel(req) ? " (cancel)" : "")}"
+                                                            : $"{p} → {Dictation.Text(p, Fillers.Defaults)}");
         }
         break;
     case "batch":

@@ -25,6 +25,10 @@ public sealed class Config
     public string AgentPermissionMode { get; set; } = "auto";
     /// Whole-word fixes for words Parakeet keeps mishearing, e.g. "cloud code" → "Claude Code".
     public Dictionary<string, string> Replacements { get; set; } = new();
+    /// Take filler sounds ("um", "uh") out of what a dictation pastes. "Hey Claude" requests keep them.
+    public bool RemoveFillers { get; set; } = true;
+    /// Whole words, any case; stretched spellings ("ummm") match too.
+    public List<string> FillerWords { get; set; } = Fillers.Defaults.ToList();
     public int SpeechThreads { get; set; }
     /// 0.2's single-model setting (the sherpa-onnx v2 folder itself); read once and turned into ModelsDir.
     [JsonPropertyName("modelDir"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -68,6 +72,7 @@ public sealed class Config
         c.ClaudePath ??= defaults.ClaudePath;
         if (string.IsNullOrWhiteSpace(c.AgentPermissionMode)) c.AgentPermissionMode = defaults.AgentPermissionMode;
         c.Replacements ??= new();
+        c.FillerWords ??= Fillers.Defaults.ToList();
         return c;
     }
 

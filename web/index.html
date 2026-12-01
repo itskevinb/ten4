@@ -180,6 +180,16 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
     </section>
 
     <section class="card">
+      <h2>Filler words</h2>
+      <div class="field toggle">
+        <div><label class="l" style="margin:0">Remove filler words</label><div class="hint">Takes “um”, “uh” and the like out of what's pasted. Stretched spellings (“ummm”) count. Requests to Claude keep them.</div></div>
+        <label class="switch"><input type="checkbox" id="removeFillers"><span></span></label>
+      </div>
+      <div class="chips" id="fillers"></div>
+      <input type="text" id="fillerInput" placeholder="Add a filler word, press Enter">
+    </section>
+
+    <section class="card">
       <h2>Vocabulary</h2>
       <div class="hint" style="margin:-6px 0 10px">Spellings the Claude polish prefers.</div>
       <div class="chips" id="vocab"></div>
@@ -268,6 +278,7 @@ function renderSettings() {
   $("#quickModel").value = c.quickModel;
   $("#agentPermissionMode").value = c.agentPermissionMode;
   $("#sounds").checked = c.sounds;
+  $("#removeFillers").checked = c.removeFillers;
 
   if (document.activeElement !== $("#preferredMic")) renderMics(c);
 
@@ -275,6 +286,7 @@ function renderSettings() {
     const reps = Object.entries(c.replacements);
     $("#reps").innerHTML = (reps.length ? reps : [["", ""]]).map(([f, r]) => repRow(f, r)).join("");
   }
+  $("#fillers").innerHTML = c.fillerWords.map((w, i) => `<span class="chip">${esc(w)}<button data-i="${i}" title="Remove">×</button></span>`).join("");
   $("#vocab").innerHTML = c.vocabulary.map((w, i) => `<span class="chip">${esc(w)}<button data-i="${i}" title="Remove">×</button></span>`).join("");
 }
 
@@ -353,6 +365,7 @@ function renderHistory() {
       <span>${when}</span><span>${esc(r.app || "")}</span><span>${r.audioSeconds.toFixed(1)} s audio</span>
       <span>STT ${fmtMs(r.sttMs)}</span>${r.releaseToPasteMs != null ? `<span>pasted in ${fmtMs(r.releaseToPasteMs)} (${esc(r.pasted || "")})</span>` : ""}
       ${r.claudeMs != null ? `<span>Claude ${fmtMs(r.claudeMs)}</span>` : ""}
+      ${r.beforeFillers != null ? `<span title="Heard: ${esc(r.beforeFillers)}">filler words removed</span>` : ""}
       ${r.agentTier ? `<span class="tag">${r.agentTier === "deep" ? `Deep (quick try ${fmtMs(r.quickMs)})` : r.outputMode === "quick command" ? "Instant" : "Quick"}</span>` : r.outputMode === "quick command" ? `<span class="tag">Instant</span>` : ""}</div>`;
     let local = esc(r.localText), claude;
     if (r.claudeError) claude = `<p class="err">${esc(r.claudeError)}</p>`;
@@ -395,6 +408,19 @@ $("#quickModel").addEventListener("change", (e) => save({ quickModel: e.target.v
 $("#agentPermissionMode").addEventListener("change", (e) => save({ agentPermissionMode: e.target.value }));
 $("#preferredMic").addEventListener("change", (e) => save({ preferredMic: e.target.value }));
 $("#sounds").addEventListener("change", (e) => save({ sounds: e.target.checked }));
+$("#removeFillers").addEventListener("change", (e) => save({ removeFillers: e.target.checked }, e.target.checked ? "Filler words removed" : "Filler words kept"));
+$("#fillers").addEventListener("click", (e) => {
+  const i = e.target.dataset.i; if (i == null || !state) return;
+  const word = state.config.fillerWords[+i];
+  save((c) => ({ fillerWords: c.fillerWords.filter((w) => w !== word) }), "Removed " + word);
+});
+$("#fillerInput").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const input = e.target, w = input.value.trim(); if (!w) return;
+  const has = (c) => c.fillerWords.some((x) => x.toLowerCase() === w.toLowerCase());
+  save((c) => ({ fillerWords: has(c) ? c.fillerWords : [...c.fillerWords, w] }), "Added " + w)
+    .then((ok) => { if (ok && input.value.trim() === w) input.value = ""; });
+});
 
 $("#reps").addEventListener("input", () => { repsDirty = true; });
 $("#addRep").addEventListener("click", () => { repsDirty = true; $("#reps").insertAdjacentHTML("beforeend", repRow()); $("#reps .rep:last-child .f").focus(); });

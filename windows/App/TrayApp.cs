@@ -42,12 +42,15 @@ sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         var startup = new ToolStripMenuItem("Start with Windows") { Checked = StartsWithWindows(), CheckOnClick = true };
         startup.CheckedChanged += (_, _) => SetStartsWithWindows(startup.Checked);
+        var fillers = new ToolStripMenuItem("Remove filler words") { Checked = config.RemoveFillers, CheckOnClick = true };
+        fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; config.Save(); };
         BuildSpeechMenu();
         menu.Items.AddRange(new ToolStripItem[]
         {
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
+            fillers,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("History log…", null, (_, _) => Open(Log.FilePath)),
@@ -240,12 +243,12 @@ sealed class TrayApp : ApplicationContext
         var seconds = samples.Length / (double)Transcriber.SampleRate;
         if (seconds < MinSeconds) { hud.Hide(); return; }
         hud.ShowText("Transcribing…");
-        string text;
+        string heard;
         var t = transcriber!;
         var (speechModel, speechDevice) = (t.Model.Id, t.Device);
         try
         {
-            text = await Task.Run(() => SpokenPunctuation.Apply(SpokenNumbers.Apply(config.ApplyReplacements(t.Transcribe(samples)))));
+            heard = await Task.Run(() => config.ApplyReplacements(t.Transcribe(samples)));
         }
         catch (Exception e)
         {
@@ -262,6 +265,8 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         var sttMs = (int)released.ElapsedMilliseconds;
+        // Requests get the words as heard; only what's pasted loses its filler words.
+        var text = Dictation.Text(heard, null);
         if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
 
         if (Wake.Request(text) is { } request)
@@ -272,8 +277,11 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         hud.Hide();
-        await Paster.Paste(text + " ");
-        Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = text, SpeechModel = speechModel, SpeechDevice = speechDevice });
+        var local = config.RemoveFillers ? Dictation.Text(heard, config.FillerWords) : text;
+        // "Um." on its own: nothing to paste, and nothing went wrong.
+        if (local.Length > 0) await Paster.Paste(local + " ");
+        Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
+                                BeforeFillers = local != text ? text : null, Error = local.Length == 0 ? "only filler words" : null });
     }
 
     // MARK: Claude

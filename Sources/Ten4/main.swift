@@ -220,10 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
                          released: Date, stages: String, app: String?, pid: pid_t?, cfg: Config) async {
-        let text: String
+        let heard: String
         let asrStart = Date()
         do {
-            text = SpokenPunctuation.apply(SpokenNumbers.apply(cfg.applyReplacements(try await transcriber.transcribe(samples: samples, sampleRate: rate))))
+            heard = cfg.applyReplacements(try await transcriber.transcribe(samples: samples, sampleRate: rate))
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
@@ -236,6 +236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        // Requests and the Claude polish get the words as heard; only what's pasted loses its filler words.
+        let text = Dictation.text(heard, fillers: nil)
         let sttMs = ms(since: released)
         // Where release → text went; read with `log show --last 1h --predicate 'process == "Ten4"'`.
         let asrMs = ms(since: asrStart)
@@ -279,8 +281,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let local = mode == .dictate && cfg.removeFillers ? Dictation.text(heard, fillers: cfg.fillerWords) : text
         var rec = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
-                         audioSeconds: seconds, sttMs: sttMs, localText: text)
+                         audioSeconds: seconds, sttMs: sttMs, localText: local)
+        if local != text { rec.beforeFillers = text }
+        // "Um." on its own: nothing to paste or polish, and nothing went wrong.
+        guard !local.isEmpty else {
+            rec.sttError = "only filler words"
+            Log.append(rec)
+            await MainActor.run { hud.hide() }
+            return
+        }
 
         if mode == .agent {
             if QuickCommands.match(text) != nil {
@@ -296,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch cfg.outputMode {
         case .local:
-            rec = await paste(text, rec: rec, released: released, pid: pid, source: "local")
+            rec = await paste(local, rec: rec, released: released, pid: pid, source: "local")
             Log.append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
@@ -309,11 +320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 rec.claudeError = error.localizedDescription
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(text, rec: rec, released: released, pid: pid, source: "local (Claude failed)")
+                rec = await paste(local, rec: rec, released: released, pid: pid, source: "local (Claude failed)")
             }
             Log.append(rec)
         case .compare:
-            rec = await paste(text, rec: rec, released: released, pid: pid, source: "local")
+            rec = await paste(local, rec: rec, released: released, pid: pid, source: "local")
             let t0 = Date()
             do {
                 rec.claudeText = try await Claude.polish(text, app: app, config: cfg)
@@ -520,6 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var sounds: Bool?
         var replacements: [String: String]?
         var vocabulary: [String]?
+        var removeFillers: Bool?
+        var fillerWords: [String]?
     }
 
     private static let models = ["haiku", "sonnet", "opus"]
@@ -589,6 +602,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let v = s.vocabulary, v.count > 200 || v.contains(where: { !Self.cleanField($0) }) {
                 return .error(400, "vocabulary: max 200 words, each under 100 characters, one line")
             }
+            if let v = s.fillerWords, v.count > 50 || v.contains(where: { !Self.cleanField($0) }) {
+                return .error(400, "filler words: max 50, each under 100 characters, one line")
+            }
             if let m = s.preferredMic, !Self.cleanField(m) { return .error(400, "bad mic name") }
             if let p = s.agentPermissionMode, !Self.permissionModes.contains(p) { return .error(400, "permission mode not allowed") }
             return Self.onMain {
@@ -602,6 +618,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let v = s.sounds { config.sounds = v }
                 if let v = s.replacements { config.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
                 if let v = s.vocabulary { config.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+                if let v = s.removeFillers { config.removeFillers = v }
+                if let v = s.fillerWords { config.fillerWords = v.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
                 config.save()
                 rebuildMenu()
                 return .json(config)
@@ -786,6 +804,39 @@ if let i = CommandLine.arguments.firstIndex(of: "--stop-test"), i + 1 < CommandL
 if let i = CommandLine.arguments.firstIndex(of: "--numbers") {
     for phrase in CommandLine.arguments[(i + 1)...] { print("\(phrase) → \(SpokenNumbers.apply(phrase))") }
     exit(0)
+}
+
+// Test hook: `Ten4 --fillers "so, um, the plan" ...` prints each phrase after the filler pass alone
+// (default words), like `check fillers` on Windows.
+if let i = CommandLine.arguments.firstIndex(of: "--fillers") {
+    for phrase in CommandLine.arguments[(i + 1)...] { print("\(phrase) → \(Fillers.apply(phrase))") }
+    exit(0)
+}
+
+// Test hook: `Ten4 --dictation "so, um, the plan" ...` prints what a local dictation of each phrase pastes
+// (default filler words, no word fixes), like `check pipeline` on Windows.
+if let i = CommandLine.arguments.firstIndex(of: "--dictation") {
+    for phrase in CommandLine.arguments[(i + 1)...] { print("\(phrase) → \(Dictation.text(phrase, fillers: Fillers.defaults))") }
+    exit(0)
+}
+
+// Test hook: `Ten4 --check-phrases test-phrases/fillers.tsv` runs each "heard<TAB>pasted" line through the local
+// dictation pipeline and exits 1 on any mismatch. Windows' `check test` runs the same file.
+if let i = CommandLine.arguments.firstIndex(of: "--check-phrases"), i + 1 < CommandLine.arguments.count {
+    var failed = 0, total = 0
+    let lines = ((try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? "").components(separatedBy: "\n")
+    for line in lines where !line.isEmpty && !line.hasPrefix("#") {
+        let cols = line.components(separatedBy: "\t")
+        guard cols.count == 2 else { print("bad line: \(line)"); failed += 1; continue }
+        total += 1
+        let actual = Dictation.text(cols[0], fillers: Fillers.defaults)
+        if actual == cols[1] { print("ok    \(cols[0])") } else {
+            failed += 1
+            print("FAIL  \(cols[0])\n      expected: \(cols[1])\n      actual:   \(actual)")
+        }
+    }
+    print(total == 0 ? "no phrases read" : failed == 0 ? "all \(total) passed" : "\(failed) of \(total) FAILED")
+    exit(total > 0 && failed == 0 ? 0 : 1)
 }
 
 /// Test hooks: `--speech-model parakeet-v3` picks the model (default: the one in config.json).

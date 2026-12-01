@@ -14,6 +14,8 @@ public sealed record Record
     public double AudioSeconds { get; init; }
     public int SttMs { get; init; }
     public required string Text { get; init; }
+    /// Dictation only: Text before filler words were taken out, when that changed it.
+    public string? BeforeFillers { get; init; }
     public string? Reply { get; set; }
     public string? Error { get; set; }
     public int? ClaudeMs { get; set; }

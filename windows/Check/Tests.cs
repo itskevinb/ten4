@@ -23,6 +23,7 @@ static class Tests
             ProbeCrash();
             NpuPresent();
             Timeouts();
+            Phrases();
         }
         finally
         {
@@ -125,6 +126,15 @@ static class Tests
         var d = new Config();
         Expect("config, nulls get defaults",
             $"{d.SpeechDevice}|{d.SpeechModel}|{d.ModelsDir}|0|", $"{c.SpeechDevice}|{c.SpeechModel}|{c.ModelsDir}|{c.Replacements.Count}|{c.ClaudePath}");
+
+        Expect("config, missing filler keys get defaults", "True|" + string.Join(",", Fillers.Defaults),
+            $"{c.RemoveFillers}|{string.Join(",", c.FillerWords)}");
+        var noFillers = Config.Parse("""{ "removeFillers": false, "fillerWords": null }""");
+        Expect("config, removeFillers off kept, null fillerWords → defaults", "False|" + string.Join(",", Fillers.Defaults),
+            $"{noFillers.RemoveFillers}|{string.Join(",", noFillers.FillerWords)}");
+        var own = Config.Parse("""{ "fillerWords": ["like"] }""");
+        Expect("config, own filler list used", "it's fine", Dictation.Text("it's like fine", own.FillerWords));
+        Expect("config, empty filler list removes nothing", "um, fine", Dictation.Text("um, fine", new List<string>()));
 
         var legacy = Config.Parse("""{ "modelDir": "/data/ten4/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
         Expect("config, 0.2 modelDir → modelsDir", "/data/ten4", legacy.ModelsDir);
@@ -326,5 +336,21 @@ static class Tests
         catch (Exception e) { error = e.GetType().Name; }
         Expect("load, fresh machine with no models dir reaches the download", "Ten4Exception", error);
         Directory.Delete(Path.GetDirectoryName(dir)!, true);
+    }
+
+    // MARK: Dictation phrases
+
+    /// test-phrases/fillers.tsv, shared with the Mac (`Ten4 --check-phrases`): both must paste exactly this.
+    static void Phrases()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "test-phrases", "fillers.tsv");
+        var lines = File.ReadAllLines(path).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+        Expect("phrases, file read", "True", (lines.Count > 0).ToString());
+        foreach (var line in lines)
+        {
+            var cols = line.Split('\t');
+            if (cols.Length != 2) { Expect("phrases, line format", "heard<TAB>pasted", line); continue; }
+            Expect("phrase: " + cols[0], cols[1], Dictation.Text(cols[0], Fillers.Defaults));
+        }
     }
 }

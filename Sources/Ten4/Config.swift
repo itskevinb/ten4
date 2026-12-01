@@ -86,6 +86,10 @@ struct Config: Codable {
     ]
     /// Spellings the Claude polish should prefer.
     var vocabulary: [String] = ["Claude", "Claude Code", "Home Assistant"]
+    /// Take filler sounds ("um", "uh") out of what a local dictation pastes. Requests to Claude keep them.
+    var removeFillers: Bool = true
+    /// Whole words, any case; stretched spellings ("ummm") match too.
+    var fillerWords: [String] = Fillers.defaults
 
     init() {}
 
@@ -110,6 +114,8 @@ struct Config: Codable {
         silenceStopSeconds = try c.decodeIfPresent(Double.self, forKey: .silenceStopSeconds) ?? d.silenceStopSeconds
         replacements = try c.decodeIfPresent([String: String].self, forKey: .replacements) ?? d.replacements
         vocabulary = try c.decodeIfPresent([String].self, forKey: .vocabulary) ?? d.vocabulary
+        removeFillers = try c.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? d.removeFillers
+        fillerWords = try c.decodeIfPresent([String].self, forKey: .fillerWords) ?? d.fillerWords
     }
 
     static let supportDir: URL = {

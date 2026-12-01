@@ -15,7 +15,8 @@ No Home Assistant or Spotify control on Windows yet.
   CPU), and shows what's actually running. The old model keeps working until the new one has loaded.
 - Spoken numbers become digits ("four" → 4, "fifty percent" → 50%, "at four thirty" → 4:30, "forty
   dollars" → $40); "comma", "question mark", "exclamation point", "full stop" and sentence-end "period"
-  become punctuation.
+  become punctuation. Filler sounds ("um", "uh", "er") are left out of what's pasted (tray → Remove filler
+  words); "Hey Claude" requests keep them.
 
 ## Install
 
@@ -33,7 +34,8 @@ No Home Assistant or Spotify control on Windows yet.
 - `%APPDATA%\Ten4\config.json` (tray → Settings file…): `speechModel` (`parakeet-v2`, `parakeet-v3`,
   `parakeet-ultra`), `speechDevice` (`auto`, `npu`, `gpu`, `cpu`), `agentModel` (null = CLI default),
   `agentPermissionMode` (`auto` by default; use `default` if your plan doesn't have auto mode),
-  `replacements` (whole-word fixes, e.g. `"cloud code": "Claude Code"`), `claudePath`, `modelsDir` (0.2's `modelDir`
+  `replacements` (whole-word fixes, e.g. `"cloud code": "Claude Code"`), `removeFillers` (`true`), `fillerWords`
+  (`um`, `uh`, `er`, `erm`, `ah`, `hm`, `hmm`, `mm`, `mhm`; stretched spellings match too), `claudePath`, `modelsDir` (0.2's `modelDir`
   is read once and converted), `speechThreads` (CPU only). A key set to `null` means its default. Restart Ten4 after editing by hand (the tray menu applies its own choices live).
 - `%APPDATA%\Ten4\log.jsonl`: one line per dictation or Claude request, with timings and the speech model and
   device that heard it, plus a `"mode":"model"` line each time a model loads (what it runs on, why it fell back).
@@ -93,6 +95,7 @@ sh scripts/package-windows.sh                                  # from the repo r
 cd windows/App && dotnet publish -c Release -o ../dist/Ten4    # or just the self-contained folder
 cd windows/Check && dotnet run -- test                         # core checks (run on macOS too)
 dotnet run -- numbers "number four"                            # spoken-number rules on one phrase
+dotnet run -- pipeline "so, um, the plan"                      # what a dictation pastes (or the Claude request)
 dotnet run -- batch ../models/<model dir> wavs.txt             # transcribe 16 kHz WAVs (sherpa-onnx)
 dotnet run -- stt --models ../models --speech-model parakeet-ultra --speech-device cpu a.wav @list.txt
 dotnet run -- stt --dir ../models/parakeet-tdt-0.6b-v2-ov --static a.wav   # OpenVINO on this CPU, NPU-style windows

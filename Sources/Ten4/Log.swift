@@ -26,8 +26,10 @@ struct Record: Codable {
     var pasted: String?
     /// Which on-device speech model produced localText (SpeechModel raw value). Older lines have none.
     var speechModel: String?
-    /// A dictation that produced nothing: "too short", "empty transcript", or the transcriber's error.
+    /// A dictation that produced nothing: "too short", "empty transcript", "only filler words", or the transcriber's error.
     var sttError: String?
+    /// Dictation only: localText before filler words were taken out, when that changed it.
+    var beforeFillers: String?
 }
 
 enum Log {

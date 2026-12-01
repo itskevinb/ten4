@@ -1,0 +1,67 @@
+# Local dictation pipeline: word-fixed transcript<TAB>what gets pasted (default filler words, then spoken numbers and punctuation).
+# Mac: Ten4 --check-phrases test-phrases/fillers.tsv   Windows: cd windows/Check && dotnet run -- test
+# Every phrase here is made up. Never add a real dictation.
+# Each filler
+I think um we should go.	I think we should go.
+I think uh we should go.	I think we should go.
+I think er we should go.	I think we should go.
+I think erm we should go.	I think we should go.
+I think ah we should go.	I think we should go.
+I think hm we should go.	I think we should go.
+I think hmm we should go.	I think we should go.
+I think mm we should go.	I think we should go.
+I think mhm we should go.	I think we should go.
+# Stretched, stuttered and any case
+I think ummm we should go.	I think we should go.
+I think uhhh we should go.	I think we should go.
+I think u-um we should go.	I think we should go.
+I think hmmmm we should go.	I think we should go.
+I think Uh we should go.	I think we should go.
+I think uM we should go.	I think we should go.
+# Commas and spaces left behind
+So, um, the plan is simple.	So the plan is simple.
+Okay, um let's start.	Okay, let's start.
+We can, uh, maybe wait.	We can maybe wait.
+Is that ready, uh?	Is that ready?
+The plan is fine, um.	The plan is fine.
+The plan is fine um	The plan is fine
+Bring the cups, um, uh, and the plates.	Bring the cups and the plates.
+I was going to... um... wait.	I was going to... wait.
+We need the green one — uh — not the blue.	We need the green one — not the blue.
+# Sentence starts
+Um, let's go.	Let's go.
+Uh let's go.	Let's go.
+Um, uh, let's go.	Let's go.
+That works. Um, send it now.	That works. Send it now.
+That works. Uh. Send it now.	That works. Send it now.
+Um what about the iPhone?	What about the iPhone?
+Um iPhone first.	iPhone first.
+um let's go	let's go
+Is it ready? Uh, yes.	Is it ready? Yes.
+Um, Sam will call.	Sam will call.
+# Only fillers: nothing to paste
+Um.	
+Uh	
+Um, uh.	
+Hmm...	
+# Words that contain a filler stay
+Bring an umbrella and some hummus.	Bring an umbrella and some hummus.
+That error is ahead of us.	That error is ahead of us.
+The summer was humid.	The summer was humid.
+Erma and Ahmed said hmmph.	Erma and Ahmed said hmmph.
+To err is human.	To err is human.
+# Real words and phrases that are left alone
+It was like, you know, so good. I mean it.	It was like, you know, so good. I mean it.
+Uh-huh, that one.	Uh-huh, that one.
+Mm-hmm, sounds good.	Mm-hmm, sounds good.
+Uh-oh, it broke.	Uh-oh, it broke.
+She went to the ER last night.	She went to the ER last night.
+Use a 5 mm bolt.	Use a 5 mm bolt.
+A 20 Ah battery.	A 20 Ah battery.
+He said "um" a lot.	He said "um" a lot.
+Open the file um.txt now.	Open the file um.txt now.
+Run `uh` in the shell.	Run `uh` in the shell.
+# With spoken numbers and punctuation
+I need twenty uh five of them.	I need 25 of them.
+so comma um the plan	so, the plan
+Um, is it ready question mark	Is it ready?

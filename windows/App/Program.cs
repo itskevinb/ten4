@@ -73,7 +73,7 @@ static class Program
             {
                 var clock = Stopwatch.StartNew();
                 var text = t.Transcribe(samples);
-                Say($"run {run}: {clock.ElapsedMilliseconds} ms ({samples.Length / 16000.0:F1} s audio) → {SpokenPunctuation.Apply(SpokenNumbers.Apply(text))}");
+                Say($"run {run}: {clock.ElapsedMilliseconds} ms ({samples.Length / 16000.0:F1} s audio) → {Dictation.Text(text, config.RemoveFillers ? config.FillerWords : null)}");
             }
         }
         catch (Exception e)

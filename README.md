@@ -7,6 +7,7 @@ Push-to-talk dictation with on-device speech-to-text, plus a voice front end for
   locally (NVIDIA's Parakeet TDT models: on the Neural Engine via [FluidAudio](https://github.com/FluidInference/FluidAudio)
   on macOS; sherpa-onnx on the CPU or OpenVINO on an Intel NPU on Windows). Spoken numbers become digits
   ("fifty percent" → 50%, "at four thirty" → 4:30) and "comma", "question mark" etc. become punctuation.
+  Filler sounds ("um", "uh", "er") are left out of what's pasted; "like", "so" and "you know" stay.
 - **Ask Claude:** a second hotkey (macOS) or "Hey Claude, …" (Windows) sends the request to the Claude Code CLI
   (`claude -p`) running on your machine, with your own Claude Code settings and connectors, and shows the
   reply in a small floating panel.
@@ -56,6 +57,8 @@ API billing.
 | `polishModel`, `quickModel`, `agentModel` | `sonnet`, `haiku`, CLI default | models for polish, the quick agent tier and the full agent tier |
 | `agentPermissionMode` | `auto` | Claude Code permission mode for voice requests |
 | `replacements` | a few examples | whole-word, case-insensitive fixes applied to the local text, e.g. `{"cloud code": "Claude Code"}` |
+| `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them) |
+| `fillerWords` | `["um", "uh", "er", "erm", "ah", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
@@ -82,6 +85,8 @@ answered), but any process running as you can use it.
 ```sh
 .build/release/Ten4 --transcribe file.wav [--polish]       # transcribe a WAV (and optionally polish it)
 .build/release/Ten4 --ha-match "turn off the office lights"  # what the Home Assistant path would do; no service calls
+.build/release/Ten4 --dictation "so, um, the plan"           # what a local dictation of a phrase pastes
+.build/release/Ten4 --check-phrases test-phrases/fillers.tsv # shared phrase list; Windows' `check test` runs it too
 ```
 
 ## Windows
