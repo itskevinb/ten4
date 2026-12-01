@@ -9,9 +9,11 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.7"),
     ],
     targets: [
+        // The quit-signal handler, in C so it stays async-signal-safe in debug builds too.
+        .target(name: "Ten4Signal"),
         .executableTarget(
             name: "Ten4",
-            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            dependencies: ["Ten4Signal", .product(name: "FluidAudio", package: "FluidAudio")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

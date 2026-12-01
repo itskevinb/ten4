@@ -759,6 +759,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
+    /// Every way out (menu, a quit signal, logout) comes through here: don't leave a `claude` run behind.
+    func applicationWillTerminate(_ note: Notification) { Claude.stopAll() }
+
     @objc private func toggleLogin() {
         config.launchAtLogin = SMAppService.mainApp.status != .enabled
         config.save()
@@ -956,6 +959,16 @@ if let i = CommandLine.arguments.firstIndex(of: "--ha-match") {
     }
     done.wait()
     exit(0)
+}
+
+// Test hook: `Ten4 --quit-watch-test <file>` installs the quit-signal recorder with <file> in place of
+// exits.jsonl, prints its pid and waits; send it SIGTERM/SIGHUP/SIGINT and read <file>. No app, hotkeys or mic.
+if let i = CommandLine.arguments.firstIndex(of: "--quit-watch-test"), i + 1 < CommandLine.arguments.count {
+    QuitWatch.url = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    QuitWatch.install()
+    print("quit watch test: pid \(getpid()), writing \(QuitWatch.url.path)")
+    fflush(stdout)
+    dispatchMain()
 }
 
 // One Ten4 at a time, whichever copy of the app or binary is launched: hold an exclusive

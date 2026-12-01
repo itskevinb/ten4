@@ -1,16 +1,20 @@
 import AppKit
 import Darwin
 import os
+import Ten4Signal
 
 /// Names whoever tells Ten4 to quit with a signal. A plain SIGTERM leaves no crash report and nothing in
 /// Ten4's own log, so each one is recorded with the sender's PID and program in
-/// ~/Library/Application Support/Ten4/exits.jsonl and in the system log
+/// ~/Library/Application Support/Ten4/exits.jsonl (last 200 kept) and in the system log
 /// (`log show --last 1d --predicate 'process == "Ten4" AND category == "quit"'`).
 ///
-/// The signal handler only writes the raw sender PID to a pipe (async-signal-safe). A thread blocked on that
-/// pipe looks the sender up while it is most likely still running, records it, then quits the app normally.
+/// The signal handler (Ten4Signal, in C) only writes the raw sender PID to a non-blocking pipe. A thread
+/// blocked on that pipe looks the sender up while it is most likely still running, records it, then quits
+/// the app normally.
 enum QuitWatch {
-    static let url = Config.supportDir.appendingPathComponent("exits.jsonl")
+    /// Changed only by the `--quit-watch-test` hook, before install().
+    static var url = Config.supportDir.appendingPathComponent("exits.jsonl")
+    static let keepLines = 200
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Ten4", category: "quit")
 
     struct Entry: Codable {
@@ -24,7 +28,7 @@ enum QuitWatch {
         var senderParent: String?
     }
 
-    /// One handler for every signal that means "please quit".
+    /// One handler for every signal that means "please quit". Ones already ignored (nohup) stay ignored.
     static let signals: [Int32] = [SIGTERM, SIGHUP, SIGINT]
 
     static func install() {
@@ -32,28 +36,25 @@ enum QuitWatch {
         guard pipe(&fds) == 0 else { log.error("quit watch off: pipe failed (errno \(errno))"); return }
         _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
         _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
-        quitPipeWrite = fds[1]
+        // The handler must never block: a full pipe drops the extra signal instead.
+        _ = fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL) | O_NONBLOCK)
         let reader = Thread { waitForSignal(fds[0]) }
         reader.name = "ten4.quit-watch"
         reader.start()
-
-        var action = sigaction()
-        action.__sigaction_u.__sa_sigaction = onQuitSignal
-        action.sa_flags = SA_SIGINFO
-        sigemptyset(&action.sa_mask)
-        for sig in signals { sigaction(sig, &action, nil) }
+        _ = ten4_install_quit_handler(fds[1], signals, Int32(signals.count))
     }
 
     private static func waitForSignal(_ fd: Int32) {
-        var msg = SignalMessage()
-        let size = MemoryLayout<SignalMessage>.size
+        var msg = ten4_quit_message()
+        let size = MemoryLayout<ten4_quit_message>.size
         while true {
             let n = withUnsafeMutableBytes(of: &msg) { read(fd, $0.baseAddress, size) }
             if n == size { break }
             if n < 0, errno == EINTR { continue }
             return // pipe closed or broken: nothing to wait for
         }
-        let name = msg.signal == SIGTERM ? "SIGTERM" : msg.signal == SIGHUP ? "SIGHUP" : msg.signal == SIGINT ? "SIGINT" : "signal \(msg.signal)"
+        let sig = msg.signal
+        let name = sig == SIGTERM ? "SIGTERM" : sig == SIGHUP ? "SIGHUP" : sig == SIGINT ? "SIGINT" : "signal \(sig)"
         var entry = Entry(signal: name, senderPID: msg.pid, senderUID: msg.uid)
         if msg.pid > 0 {
             entry.sender = path(of: msg.pid)
@@ -71,10 +72,15 @@ enum QuitWatch {
             (\(entry.senderParent ?? "?", privacy: .public)); quitting
             """)
         append(entry)
-        // Quit the usual way on the main thread; if that is stuck, still go within 2 s, as the signal asked.
-        DispatchQueue.main.async { NSApp.terminate(nil) }
+        // Quit the usual way on the main thread (applicationWillTerminate stops any `claude` run).
+        // Without an app (test hooks) just exit. If the main thread is stuck, still go within 2 s.
+        DispatchQueue.main.async {
+            if let app = NSApp { app.terminate(nil) } else { Claude.stopAll(); exit(0) }
+        }
         Thread.sleep(forTimeInterval: 2)
-        _exit(0)
+        log.error("main thread didn't quit within 2 s of \(name, privacy: .public); forcing exit")
+        Claude.stopAll()
+        _exit(1)
     }
 
     private static func path(of pid: Int32) -> String? {
@@ -83,33 +89,29 @@ enum QuitWatch {
         return n > 0 ? String(cString: buf) : nil
     }
 
+    /// One O_APPEND write per line, after trimming the file to the last keepLines - 1 lines.
     private static func append(_ e: Entry) {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         guard var line = try? enc.encode(e) else { return }
         line.append(0x0A)
-        if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile(); h.write(line); try? h.close()
-        } else {
-            try? line.write(to: url)
+        trim()
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        _ = line.withUnsafeBytes { buf in
+            var n: Int
+            repeat { n = write(fd, buf.baseAddress, buf.count) } while n < 0 && errno == EINTR
+            return n
         }
     }
-}
 
-/// What the handler hands the reader thread. Fixed size and well under PIPE_BUF, so one write is atomic.
-private struct SignalMessage {
-    var signal: Int32 = 0
-    var pid: Int32 = 0
-    var uid: UInt32 = 0
-}
-
-/// Set once by QuitWatch.install() before any handler is installed; only read afterwards.
-private var quitPipeWrite: Int32 = -1
-
-/// Runs in signal context: only write(2), which is async-signal-safe. errno is saved and restored.
-private let onQuitSignal: @convention(c) (Int32, UnsafeMutablePointer<__siginfo>?, UnsafeMutableRawPointer?) -> Void = { sig, info, _ in
-    let saved = errno
-    var msg = SignalMessage(signal: sig, pid: info?.pointee.si_pid ?? 0, uid: info?.pointee.si_uid ?? 0)
-    _ = withUnsafeBytes(of: &msg) { write(quitPipeWrite, $0.baseAddress, $0.count) }
-    errno = saved
+    private static func trim() {
+        guard let data = try? Data(contentsOf: url) else { return }
+        let lines = data.split(separator: 0x0A)
+        guard lines.count >= keepLines else { return }
+        var kept = Data()
+        for l in lines.suffix(keepLines - 1) { kept.append(l); kept.append(0x0A) }
+        try? kept.write(to: url, options: .atomic)
+    }
 }

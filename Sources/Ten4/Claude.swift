@@ -165,6 +165,18 @@ enum Claude {
         return true
     }
 
+    /// Every `claude` this app has running (polish and agent), so quitting can stop them all.
+    private static var running: [ObjectIdentifier: Process] = [:]
+
+    /// On quit: SIGTERM every running `claude` and everything it started, so none outlive Ten4.
+    static func stopAll() {
+        agentLock.lock(); let procs = Array(running.values); agentLock.unlock()
+        for proc in procs where proc.isRunning {
+            for p in descendants(of: proc.processIdentifier) { kill(p, SIGTERM) }
+            proc.terminate()
+        }
+    }
+
     /// SIGTERM the process and all its descendants (a hung osascript, a shell), SIGKILL whatever is left after 3 s.
     private static func stop(_ proc: Process) {
         let pid = proc.processIdentifier
@@ -219,7 +231,10 @@ enum Claude {
                 // pipe open, so never wait for EOF here.
                 collector.appendOut(drain(outPipe.fileHandleForReading.fileDescriptor))
                 collector.appendErr(drain(errPipe.fileHandleForReading.fileDescriptor))
-                if trackAsAgent { agentLock.lock(); agentRun = nil; agentLock.unlock() }
+                agentLock.lock()
+                running[ObjectIdentifier(p)] = nil
+                if trackAsAgent { agentRun = nil }
+                agentLock.unlock()
                 let (out, err) = collector.strings()
                 if collector.cancelled {
                     cont.resume(throwing: Ten4Error.claude("cancelled"))
@@ -239,7 +254,10 @@ enum Claude {
                 cont.resume(throwing: Ten4Error.claude("could not launch \(claudePath): \(error.localizedDescription)"))
                 return
             }
-            if trackAsAgent { agentLock.lock(); agentRun = (proc, collector); agentLock.unlock() }
+            agentLock.lock()
+            if proc.isRunning { running[ObjectIdentifier(proc)] = proc }
+            if trackAsAgent { agentRun = (proc, collector) }
+            agentLock.unlock()
             // SIGPIPE is ignored app-wide, so this fails quietly if claude already exited.
             try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
             try? inPipe.fileHandleForWriting.close()
