@@ -115,7 +115,8 @@ struct Config: Codable {
         replacements = try c.decodeIfPresent([String: String].self, forKey: .replacements) ?? d.replacements
         vocabulary = try c.decodeIfPresent([String].self, forKey: .vocabulary) ?? d.vocabulary
         removeFillers = try c.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? d.removeFillers
-        fillerWords = try c.decodeIfPresent([String].self, forKey: .fillerWords) ?? d.fillerWords
+        // A null entry is skipped rather than failing the whole file.
+        fillerWords = try c.decodeIfPresent([String?].self, forKey: .fillerWords).map { $0.compactMap { $0 } } ?? d.fillerWords
     }
 
     static let supportDir: URL = {

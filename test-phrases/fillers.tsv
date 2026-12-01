@@ -1,5 +1,6 @@
 # Local dictation pipeline: word-fixed transcript<TAB>what gets pasted (default filler words, then spoken numbers and punctuation).
 # Mac: Ten4 --check-phrases test-phrases/fillers.tsv   Windows: cd windows/Check && dotnet run -- test
+# Optional third column: the filler words to use, split by |, or - for none. \n and \r stand for a line break and a carriage return.
 # Every phrase here is made up. Never add a real dictation.
 # Each filler
 I think um we should go.	I think we should go.
@@ -66,3 +67,42 @@ Run `uh` in the shell.	Run `uh` in the shell.
 I need twenty uh five of them.	I need 25 of them.
 so comma um the plan	so, the plan
 Um, is it ready question mark	Is it ready?
+# Fillers next to each other are one stretch
+The plan is fine, um uh.	The plan is fine.
+Is that ready, um uh?	Is that ready?
+The plan is fine, um uh	The plan is fine
+So, um uh, the plan.	So the plan.
+# Quotes, brackets, colons and semicolons
+He said "let's go, um."	He said "let's go."
+He said “let's go, um.”	He said “let's go.”
+He said 'let's go, um.'	He said 'let's go.'
+Wait (um, maybe).	Wait (maybe).
+He said (um) nothing.	He said nothing.
+(Um.)	
+(wait, um)	(wait)
+Look at this, um: the plan	Look at this: the plan
+Look at this um: the plan	Look at this: the plan
+Let's go, um; now	Let's go; now
+He said "Um, let's go."	He said "Um, let's go."
+Wait." Um, let's go.	Wait." Let's go.
+I was going to… um.	I was going to…
+# An acronym next to a filler
+Go to the ER, um.	Go to the ER.
+Go to the ER, um	Go to the ER
+The ER, um, was full.	The ER was full.
+# Real answers that look like stutters
+Mm-mm, no way.	Mm-mm, no way.
+Uh-uh, not that one.	Uh-uh, not that one.
+Mm-hmm, that one.	Mm-hmm, that one.
+# Line breaks (both platforms see the same characters)
+Hello.\r\nUm, let's go.	Hello.\r\nLet's go.
+Hello.\nUh, let's go.	Hello.\nLet's go.
+# Own word lists
+It's like, you know, fine.	It's fine.	you know|like
+It's like, you know, fine.	It's like fine.	you know
+It's like  you   know fine.	It's fine.	like|you  know
+Um, fine.	Um, fine.	-
+Ah, never mind.	Never mind.	ah
+A 20 Ah battery.	A 20 Ah battery.	ah
+Aaaaaaaaaaaaaaaaaaaaaaaaab.	Aaaaaaaaaaaaaaaaaaaaaaaaab.	aaaaaaaaaa
+Aaaaaaaaaaaa, done.	Done.	aaaaaaaaaa

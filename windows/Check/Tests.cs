@@ -135,6 +135,14 @@ static class Tests
         var own = Config.Parse("""{ "fillerWords": ["like"] }""");
         Expect("config, own filler list used", "it's fine", Dictation.Text("it's like fine", own.FillerWords));
         Expect("config, empty filler list removes nothing", "um, fine", Dictation.Text("um, fine", new List<string>()));
+        string parsed;
+        try
+        {
+            var nulls = Config.Parse("""{ "removeFillers": null, "fillerWords": ["um", null, "uh"], "speechDevice": "cpu" }""");
+            parsed = $"{nulls.RemoveFillers}|{string.Join(",", nulls.FillerWords)}|{nulls.SpeechDevice}|{Fillers.Apply("Um, uh, hello", nulls.FillerWords)}";
+        }
+        catch (Exception e) { parsed = e.GetType().Name; }
+        Expect("config, null removeFillers = on, null filler entries skipped, rest kept", "True|um,uh|cpu|Hello", parsed);
 
         var legacy = Config.Parse("""{ "modelDir": "/data/ten4/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
         Expect("config, 0.2 modelDir → modelsDir", "/data/ten4", legacy.ModelsDir);
@@ -341,16 +349,27 @@ static class Tests
     // MARK: Dictation phrases
 
     /// test-phrases/fillers.tsv, shared with the Mac (`Ten4 --check-phrases`): both must paste exactly this.
+    /// "heard<TAB>pasted[<TAB>word|word]": default filler words unless the third column lists them ("-" = none).
     static void Phrases()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "test-phrases", "fillers.tsv");
         var lines = File.ReadAllLines(path).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
         Expect("phrases, file read", "True", (lines.Count > 0).ToString());
+        // The file writes a line break as \n and a carriage return as \r.
+        static string Unescape(string s) => s.Replace("\\r", "\r").Replace("\\n", "\n");
         foreach (var line in lines)
         {
             var cols = line.Split('\t');
-            if (cols.Length != 2) { Expect("phrases, line format", "heard<TAB>pasted", line); continue; }
-            Expect("phrase: " + cols[0], cols[1], Dictation.Text(cols[0], Fillers.Defaults));
+            if (cols.Length is not (2 or 3)) { Expect("phrases, line format", "heard<TAB>pasted[<TAB>words]", line); continue; }
+            IReadOnlyList<string> words = cols.Length == 3 ? (cols[2] == "-" ? Array.Empty<string>() : cols[2].Split('|')) : Fillers.Defaults;
+            Expect("phrase: " + cols[0], Unescape(cols[1]), Dictation.Text(Unescape(cols[0]), words));
         }
+
+        // Repeated letters once made the Mac's regex backtrack for seconds; the scanner must stay linear.
+        var hostile = new[] { "aaaaaaaaaa", "a-a-a-a", "ab ab ab ab", "mmmmmmmmmmmmmmmmmmmm" };
+        var text = string.Concat(Enumerable.Repeat("aaaaaaaaaaaaaaaaaaaaaaaaab a-a-a-a-a-ab ab ab ab abx ", 400));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Fillers.Apply(text, hostile);
+        Expect($"phrases, hostile word list under 1 s ({text.Length} characters)", "True", (clock.ElapsedMilliseconds < 1000).ToString());
     }
 }
