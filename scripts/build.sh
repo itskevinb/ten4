@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build Ten4.app, sign it with a stable identity (so macOS keeps the Mic/Accessibility grants across rebuilds),
-# install it to ~/Applications and relaunch it. Identity: $SIGN_ID if set, else the one that signed the installed
-# app, else the only "Apple Development" identity in the keychain.
+# install it to ~/Applications and relaunch it (not under an agent IDE; see the end). Identity: $SIGN_ID if set,
+# else the one that signed the installed app, else the only "Apple Development" identity in the keychain.
 set -e
 cd "$(dirname "$0")/.."
 INSTALLED=~/Applications/Ten4.app
@@ -70,4 +70,10 @@ rm -rf "$INSTALLED"
 mkdir -p ~/Applications
 cp -R "$APP" ~/Applications/
 echo "Installed $INSTALLED"
+# Under an agent IDE (Orca sets ORCA_* variables), a copy launched from here is stopped when the agent
+# ends, so leave the relaunch to a person. TEN4_RELAUNCH=1 relaunches anyway.
+if [ "${TEN4_RELAUNCH:-}" != 1 ] && env | grep -q '^ORCA_'; then
+    echo "Ten4 installed: reopen it from Applications (an agent-launched copy is stopped when the agent ends)"
+    exit 0
+fi
 open "$INSTALLED" || echo "Note: couldn't relaunch Ten4 (no GUI session?); open $INSTALLED yourself."
