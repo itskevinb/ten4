@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ten4;
 
 /// <summary>`check test`: fast checks that need no model files. Prints each case; exit code 1 if any failed.</summary>
@@ -13,6 +14,7 @@ static class Tests
         var real = Transcriber.FakeDevices;
         try
         {
+            Transcriber.ForgetDevices();
             Transcriber.FakeDevices = () => new() { "CPU" };
             Stitching();
             ConfigParsing();
@@ -156,18 +158,20 @@ static class Tests
     // MARK: OpenVINO
 
     /// The rest fakes the device list; this calls the real binding once so a broken P/Invoke (renamed entry point,
-    /// wrong struct layout) still shows up. It only asserts that the calls return.
+    /// wrong struct layout, error status) still shows up. It only asserts that the calls return. Skipped only when
+    /// the native library itself can't load (no OpenVINO package for this OS/arch).
     static void RealOpenVino()
     {
-        var version = OpenVino.RuntimeVersion();
-        if (version == null)
+        if (!NativeLibrary.TryLoad("openvino_c", typeof(OpenVino).Assembly, null, out var lib))
         {
             Console.WriteLine("skip  openvino, real runtime: native library not loadable here");
             return;
         }
+        NativeLibrary.Free(lib);
         var outcome = "returned";
         try
         {
+            var version = OpenVino.RuntimeVersion() ?? throw new Exception("RuntimeVersion() returned null with the library loaded");
             using var core = new OpenVino.Core();
             var devices = core.Devices();
             Console.WriteLine($"      OpenVINO {version.Split('-')[0]}: {string.Join(", ", devices)}");

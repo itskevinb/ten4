@@ -21,7 +21,7 @@ Requires macOS 14+, Apple Silicon, Xcode / Swift 6 toolchain.
 
 ```sh
 swift build -c release          # binary at .build/release/Ten4
-sh scripts/build.sh             # builds Ten4.app, signs it and installs it to ~/Applications
+sh scripts/build.sh             # builds Ten4.app, signs it, installs it to ~/Applications and relaunches it
 ```
 
 `scripts/build.sh` signs with `SIGN_ID` if you set it (a name or SHA-1 from `security find-identity -v -p codesigning`);
