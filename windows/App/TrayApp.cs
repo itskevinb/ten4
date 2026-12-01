@@ -1,0 +1,371 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+namespace Ten4;
+
+/// <summary>
+/// Tray icon + the dictation loop: hold Right Ctrl → record → release → transcribe → paste, or
+/// "Hey Claude, …" → Claude Code. Everything here runs on the UI thread; heavy work goes to Task.Run.
+/// </summary>
+sealed class TrayApp : ApplicationContext
+{
+    const double TailSeconds = 0.15;      // keep the mic open a beat so the last syllable isn't clipped
+    const double MinSeconds = 0.3;        // shorter = an accidental tap
+    const int MaxRecordingMs = 5 * 60_000;
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    readonly Config config = Config.Load();
+    readonly Hud hud = new();
+    readonly NotifyIcon tray = new();
+    readonly Recorder recorder = new();
+    readonly KeyHook keys;
+    readonly Icon idleIcon = LoadIcon("idle"), listeningIcon = LoadIcon("listening"), workingIcon = LoadIcon("working");
+    readonly System.Windows.Forms.Timer maxTimer = new() { Interval = MaxRecordingMs };
+    readonly ToolStripMenuItem statusItem = new("Starting…") { Enabled = false };
+    readonly ToolStripMenuItem speechMenu = new("Speech model");
+    readonly ToolStripMenuItem activeSpeechItem = new("Loading…") { Enabled = false };
+    Transcriber? transcriber;
+    int loadGeneration;
+    CancellationTokenSource? loadCancel;
+    readonly SemaphoreSlim loadLock = new(1, 1);
+    bool processing;              // between key release and the paste / Claude hand-off
+    DateTime hudHeldUntil;        // a Claude reply stays readable
+    bool runtimeFallbackDone;     // the NPU/GPU failed mid-dictation once; now on the CPU until the next pick
+    string? frontApp;
+    bool stopping;
+
+    public TrayApp()
+    {
+        _ = hud.Handle;  // creates the UI SynchronizationContext before anything awaits
+        var menu = new ContextMenuStrip();
+        var startup = new ToolStripMenuItem("Start with Windows") { Checked = StartsWithWindows(), CheckOnClick = true };
+        startup.CheckedChanged += (_, _) => SetStartsWithWindows(startup.Checked);
+        BuildSpeechMenu();
+        menu.Items.AddRange(new ToolStripItem[]
+        {
+            statusItem,
+            new ToolStripSeparator(),
+            speechMenu,
+            new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
+            new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
+            new ToolStripMenuItem("History log…", null, (_, _) => Open(Log.FilePath)),
+            startup,
+            new ToolStripSeparator(),
+            new ToolStripMenuItem("Quit Ten4", null, (_, _) => Quit()),
+        });
+        tray.ContextMenuStrip = menu;
+        tray.Icon = idleIcon;
+        tray.Text = "Ten4";
+        tray.Visible = true;
+
+        keys = new KeyHook();
+        keys.Pressed += Start;
+        keys.Released += () => _ = StopAndProcess();
+        keys.Cancelled += CancelRecording;
+        maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(); };
+        // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
+        SystemEvents.SessionEnding += (_, _) => CrashMarkers.ReleaseAll();
+
+        _ = LoadModel();
+    }
+
+    // MARK: Model
+
+    /// Loads config's speechModel/speechDevice (downloading on first use) and swaps it in. The current
+    /// transcriber keeps working until the new one is ready. Loads run one at a time: a newer choice cancels
+    /// the older load's download and waits for it to stop (an NPU compile in progress can't be interrupted).
+    /// <paramref name="deviceOverride"/>: this load only (the runtime fallback to the CPU), config unchanged.
+    async Task LoadModel(bool retryAfterCrash = false, string? deviceOverride = null, string? note = null)
+    {
+        var gen = ++loadGeneration;
+        loadCancel?.Cancel();
+        var cancel = (loadCancel = new CancellationTokenSource()).Token;
+        await loadLock.WaitAsync();
+        try
+        {
+            if (gen != loadGeneration) return;  // superseded while waiting
+            await LoadModelNow(gen, retryAfterCrash, deviceOverride, note, cancel);
+        }
+        finally { loadLock.Release(); }
+    }
+
+    async Task LoadModelNow(int gen, bool retryAfterCrash, string? deviceOverride, string? note, CancellationToken cancel)
+    {
+        var (modelId, device, modelsDir) = (config.SpeechModel, deviceOverride ?? config.SpeechDevice, config.ModelsDir);
+        // Background progress goes to the tray; the HUD only while there's nothing else to say (no model yet).
+        void Status(string s) => Ui(() =>
+        {
+            if (gen != loadGeneration) return;
+            SetStatus(s);
+            if (transcriber == null && HudFree) hud.ShowText(s);
+        });
+        void Ensure(SpeechModel m, ModelFiles files) =>
+            ModelDownload.Ensure(files, modelsDir, m.Title, Status, cancel).GetAwaiter().GetResult();
+        try
+        {
+            // First start with the NPU build still to download: get going on the CPU build if it's already here.
+            var model = SpeechModels.Find(modelId) ?? SpeechModels.V2;
+            if (transcriber == null && model.Sherpa.Present(modelsDir) && !model.Accelerated.Present(modelsDir))
+            {
+                try
+                {
+                    if (await Task.Run(() => Transcriber.PlannedDevice(model, device, modelsDir)) != "cpu")
+                        Install(gen, await Task.Run(() => Transcriber.Load(model.Id, "cpu", modelsDir, config.SpeechThreads, (_, _) => { })));
+                }
+                catch (Exception e)
+                {
+                    Log.Append(new Record { Mode = "model", SpeechModel = model.Id, SpeechDevice = "cpu", Text = "", Error = "quick start: " + e.Message });
+                }
+            }
+
+            var t = await Task.Run(() => Transcriber.Load(modelId, device, modelsDir, config.SpeechThreads, Ensure, Status,
+                retryAfterCrash, note: note, cancel: cancel));
+            if (!Install(gen, t)) return;
+            var message = t.Fallback == null
+                ? $"Ten4 is ready ({t.Model.Title} on the {t.Device.ToUpperInvariant()}). Hold Right Ctrl and talk."
+                : $"Ten4 is running {t.Model.Title} on the {t.Device.ToUpperInvariant()}.\n{t.Fallback}";
+            if (HudFree) hud.ShowText(message, t.Fallback == null ? 4 : 12);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }  // a newer choice took over
+        catch (Exception e)
+        {
+            Log.Append(new Record { Mode = "model", SpeechModel = modelId, SpeechDevice = device, Text = "", Error = e.Message });
+            if (gen != loadGeneration) return;
+            SetStatus(transcriber == null ? "Speech model failed to load" : StatusReady());
+            if (transcriber == null || HudFree) hud.ShowText($"Ten4 couldn't load the speech model: {e.Message}", 12);
+        }
+    }
+
+    /// The HUD isn't showing something the user is waiting on (recording, transcribing, a Claude reply).
+    bool HudFree => !recorder.IsRecording && !stopping && !processing && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
+
+    /// Swaps in a loaded transcriber unless a newer load superseded it. Logs what loaded and any fallback.
+    bool Install(int gen, Transcriber t)
+    {
+        if (gen != loadGeneration)
+        {
+            _ = Task.Run(t.Dispose);
+            return false;
+        }
+        var old = transcriber;
+        transcriber = t;
+        if (old != null) _ = Task.Run(old.Dispose);  // waits for a dictation in flight
+        Log.Append(new Record
+        {
+            Mode = "model", SpeechModel = t.Model.Id, SpeechDevice = t.Device, SttMs = (int)t.LoadMs,
+            Text = t.DeviceDetail, Error = t.Fallback,
+        });
+        SetStatus(StatusReady());
+        UpdateSpeechMenu();
+        return true;
+    }
+
+    string StatusReady() => $"Ready ({transcriber?.Device.ToUpperInvariant()}): hold Right Ctrl to talk";
+
+    void BuildSpeechMenu()
+    {
+        foreach (var m in SpeechModels.All)
+            speechMenu.DropDownItems.Add(new ToolStripMenuItem(m.Title, null, (_, _) => Choose(m.Id, config.SpeechDevice))
+                { Tag = "model:" + m.Id, ToolTipText = m.Note });
+        speechMenu.DropDownItems.Add(new ToolStripSeparator());
+        foreach (var (d, label) in new[] { ("auto", "Device: auto (NPU if present)"), ("npu", "Device: NPU"), ("gpu", "Device: Intel GPU"), ("cpu", "Device: CPU") })
+            speechMenu.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Choose(config.SpeechModel, d)) { Tag = "device:" + d });
+        speechMenu.DropDownItems.Add(new ToolStripSeparator());
+        speechMenu.DropDownItems.Add(activeSpeechItem);
+        UpdateSpeechMenu();
+    }
+
+    void UpdateSpeechMenu()
+    {
+        foreach (var item in speechMenu.DropDownItems.OfType<ToolStripMenuItem>())
+            if (item.Tag is string tag)
+                item.Checked = tag == "model:" + (SpeechModels.Find(config.SpeechModel)?.Id ?? SpeechModels.V2.Id)
+                               || tag == "device:" + (config.SpeechDevice ?? "auto").ToLowerInvariant();
+        activeSpeechItem.Text = transcriber == null ? "Loading…" : $"Running: {transcriber.Model.Title} on {transcriber.DeviceDetail}";
+        activeSpeechItem.ToolTipText = transcriber?.Fallback;
+    }
+
+    void Choose(string modelId, string device)
+    {
+        config.SpeechModel = modelId;
+        config.SpeechDevice = device;
+        config.Save();
+        runtimeFallbackDone = false;
+        UpdateSpeechMenu();
+        _ = LoadModel(retryAfterCrash: true);
+    }
+
+    // MARK: Recording
+
+    void Start()
+    {
+        if (recorder.IsRecording || stopping) return;
+        if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
+        frontApp = ForegroundApp();
+        try { recorder.Start(); }
+        catch (Exception e) { hud.ShowText($"Mic error: {e.Message}", 4); return; }
+        tray.Icon = listeningIcon;
+        hud.ShowText("● Listening");
+        maxTimer.Start();
+    }
+
+    void CancelRecording()
+    {
+        if (!recorder.IsRecording) return;
+        maxTimer.Stop();
+        recorder.Stop();
+        RestoreIcon();
+        hud.Hide();
+    }
+
+    async Task StopAndProcess()
+    {
+        if (!recorder.IsRecording || stopping) return;
+        processing = true;
+        try { await TranscribeAndDeliver(); }
+        finally { processing = false; }
+    }
+
+    async Task TranscribeAndDeliver()
+    {
+        maxTimer.Stop();
+        stopping = true;
+        var released = Stopwatch.StartNew();
+        await Task.Delay(TimeSpan.FromSeconds(TailSeconds));
+        var samples = recorder.Stop();
+        stopping = false;
+        RestoreIcon();
+        var seconds = samples.Length / (double)Transcriber.SampleRate;
+        if (seconds < MinSeconds) { hud.Hide(); return; }
+        hud.ShowText("Transcribing…");
+        string text;
+        var t = transcriber!;
+        var (speechModel, speechDevice) = (t.Model.Id, t.Device);
+        try
+        {
+            text = await Task.Run(() => SpokenPunctuation.Apply(SpokenNumbers.Apply(config.ApplyReplacements(t.Transcribe(samples)))));
+        }
+        catch (Exception e)
+        {
+            Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, Text = "", Error = e.Message, SpeechModel = speechModel, SpeechDevice = speechDevice });
+            if (speechDevice != "cpu" && e is not ModelSwitchedException && !runtimeFallbackDone)
+            {
+                // Once: the NPU/GPU loaded fine but failed on real speech (fp16 overflow, a lost device after sleep).
+                runtimeFallbackDone = true;
+                var where = $"{t.Model.Title} on the {speechDevice.ToUpperInvariant()}";
+                hud.ShowText($"{where} failed: {e.Message}\nSwitching to the CPU; say it again in a moment.", 8);
+                _ = LoadModel(deviceOverride: "cpu", note: $"{where} failed during a dictation: {e.Message}");
+            }
+            else hud.ShowText($"Transcription failed: {e.Message}", 4);
+            return;
+        }
+        var sttMs = (int)released.ElapsedMilliseconds;
+        if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
+
+        if (Wake.Request(text) is { } request)
+        {
+            if (Wake.IsCancel(request)) { CancelAgent(); return; }
+            if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
+            await RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice });
+            return;
+        }
+        hud.Hide();
+        await Paster.Paste(text + " ");
+        Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = text, SpeechModel = speechModel, SpeechDevice = speechDevice });
+    }
+
+    // MARK: Claude
+
+    async Task RunAgent(Record rec)
+    {
+        if (ClaudeAgent.Busy)
+        {
+            hud.ShowText("Claude is still working on the last request.\nSay “Hey Claude, stop” to cancel.", 4);
+            return;
+        }
+        var header = $"Claude: “{rec.Text}”";
+        tray.Icon = workingIcon;
+        hud.ShowText(header + "\nWorking…");
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            var reply = await ClaudeAgent.Ask(rec.Text, rec.App, config, label => Ui(() => hud.ShowText($"{header}\n{label}…")));
+            rec.Reply = reply;
+            hud.ShowText(reply.Length > 0 ? reply : "Done.", 20);
+            hudHeldUntil = DateTime.UtcNow.AddSeconds(20);
+        }
+        catch (Exception e)
+        {
+            rec.Error = e.Message;
+            hud.ShowText(e.Message == "Cancelled" ? "Cancelled the Claude request" : $"Claude: {e.Message}", 8);
+        }
+        rec.ClaudeMs = (int)clock.ElapsedMilliseconds;
+        RestoreIcon();
+        Log.Append(rec);
+    }
+
+    void CancelAgent() =>
+        hud.ShowText(ClaudeAgent.Cancel() ? "Cancelling the Claude request…" : "Claude isn't working on anything", 3);
+
+    // MARK: Helpers
+
+    void RestoreIcon() => tray.Icon = recorder.IsRecording ? listeningIcon : ClaudeAgent.Busy ? workingIcon : idleIcon;
+
+    void SetStatus(string s)
+    {
+        statusItem.Text = s;
+        tray.Text = s.Length > 60 ? "Ten4" : $"Ten4: {s}";
+    }
+
+    void Ui(Action a) => hud.BeginInvoke(a);
+
+    static void Open(string path)
+    {
+        if (!File.Exists(path)) File.WriteAllText(path, "");
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    static Icon LoadIcon(string name)
+    {
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream($"Ten4.Icons.{name}.ico")!;
+        return new Icon(s, SystemInformation.SmallIconSize);
+    }
+
+    static bool StartsWithWindows()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+        return key?.GetValue("Ten4") is string;
+    }
+
+    static void SetStartsWithWindows(bool on)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (on) key.SetValue("Ten4", $"\"{Environment.ProcessPath}\"");
+        else key.DeleteValue("Ten4", false);
+    }
+
+    static string? ForegroundApp()
+    {
+        try
+        {
+            GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
+            return Process.GetProcessById((int)pid).ProcessName;
+        }
+        catch (Exception) { return null; }
+    }
+
+    void Quit()
+    {
+        loadCancel?.Cancel();
+        CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
+        ClaudeAgent.Cancel();
+        keys.Dispose();
+        tray.Visible = false;
+        ExitThread();
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}

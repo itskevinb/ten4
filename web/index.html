@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ten4</title>
+<style>
+:root {
+  --bg: #f5f5f7; --card: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e8;
+  --accent: #0a66d8; --accent-soft: #e6f0fc; --ok: #1f8a4c; --rec: #d70015; --busy: #b25e00;
+  --ins: #d9f5e3; --ins-fg: #11632f; --del: #fde2e1; --del-fg: #a1150e; --input: #f2f2f5;
+  --radius: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111113; --card: #1c1c1f; --fg: #f2f2f5; --muted: #9a9aa2; --line: #2e2e33;
+    --accent: #4b9bff; --accent-soft: #16263d; --ok: #4cc77d; --rec: #ff453a; --busy: #ff9f0a;
+    --ins: #12351f; --ins-fg: #7ee2a1; --del: #3d1715; --del-fg: #ff8f87; --input: #26262a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1180px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 17px; }
+.logo svg { color: var(--accent); }
+#statusText { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.ready .dot { background: var(--ok); }
+.pill.rec .dot { background: var(--rec); animation: pulse 1s infinite; }
+.pill.busy .dot { background: var(--busy); animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.spacer { flex: 1; }
+.keys { color: var(--muted); font-size: 12.5px; }
+kbd { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--card); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px; display: grid; grid-template-columns: 360px 1fr; gap: 20px; align-items: start; }
+main > * { min-width: 0; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } .keys { display: none; } .bar { padding: 12px 16px; }
+  select, input[type=text] { font-size: 16px; } /* stops iOS zooming on focus */ }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+.card + .card { margin-top: 16px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+.field { margin-bottom: 14px; }
+.field:last-child { margin-bottom: 0; }
+label.l { display: block; font-weight: 550; margin-bottom: 6px; }
+.hint { color: var(--muted); font-size: 12px; margin-top: 5px; }
+select, input[type=text] { width: 100%; font: inherit; color: var(--fg); background: var(--input); border: 1px solid transparent; border-radius: 9px; padding: 8px 10px; outline: none; }
+select:focus, input[type=text]:focus { border-color: var(--accent); }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--input); border-radius: 10px; padding: 3px; gap: 3px; }
+.seg button { font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--fg); padding: 7px 4px; border-radius: 8px; cursor: pointer; }
+.seg button.on { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.15); font-weight: 600; }
+.row { display: flex; gap: 8px; align-items: center; }
+.toggle { display: flex; justify-content: space-between; align-items: center; }
+.switch { position: relative; width: 40px; height: 24px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 999px; transition: .15s; cursor: pointer; }
+.switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: .15s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch input:checked + span { background: var(--ok); }
+.switch input:checked + span::after { transform: translateX(16px); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 12.5px; }
+.chip button, .x { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 5px; opacity: .7; }
+.chip button:hover, .x:hover { opacity: 1; }
+.rep { display: grid; grid-template-columns: 1fr 16px 1fr 24px; gap: 6px; align-items: center; margin-bottom: 6px; }
+.rep .arrow { color: var(--muted); text-align: center; }
+.btn { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 9px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.stat b { display: block; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat small { color: var(--muted); font-size: 12px; }
+.toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar .seg { grid-template-columns: repeat(3, auto); }
+.toolbar .seg button { padding: 6px 12px; }
+.toolbar input { flex: 1; min-width: 160px; }
+.list { display: flex; flex-direction: column; gap: 10px; }
+.item { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.meta { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; background: var(--input); color: var(--fg); }
+.tag.agent { background: var(--accent-soft); color: var(--accent); }
+.texts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.texts.single { grid-template-columns: 1fr; }
+@media (max-width: 640px) { .texts { grid-template-columns: 1fr; } }
+.tx .who { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
+.tx p { margin: 0; white-space: pre-wrap; word-wrap: break-word; }
+.tx .copy { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 11px; padding: 0; }
+.tx .copy:hover { color: var(--accent); }
+ins { background: var(--ins); color: var(--ins-fg); text-decoration: none; border-radius: 3px; padding: 0 1px; }
+del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding: 0 1px; }
+.err { color: var(--rec); }
+.same { color: var(--muted); font-size: 12px; }
+.empty { text-align: center; color: var(--muted); padding: 40px 0; }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(80px); background: var(--fg); color: var(--bg); padding: 8px 16px; border-radius: 999px; font-size: 13px; transition: transform .2s; }
+.toast.show { transform: translateX(-50%) translateY(0); }
+.more { display: block; margin: 12px auto 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="logo">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>
+      Ten4
+    </div>
+    <span class="pill" id="status"><span class="dot"></span><span id="statusText">Connecting…</span></span>
+    <button class="btn" id="cancelAgent" hidden>Cancel</button>
+    <span class="spacer"></span>
+    <span class="keys"><kbd>fn</kbd> dictate &nbsp; <kbd>fn</kbd><kbd>⇧</kbd> lock &nbsp; <kbd>⌃</kbd><kbd>⌥</kbd> ask Claude</span>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <section class="card">
+      <h2>Dictation</h2>
+      <div class="field">
+        <label class="l">Output</label>
+        <div class="seg" id="outputMode">
+          <button data-v="local">Local</button>
+          <button data-v="compare">Compare</button>
+          <button data-v="claude">Claude</button>
+        </div>
+        <div class="hint" id="outputHint"></div>
+      </div>
+      <div class="field">
+        <label class="l" for="speechModel">Speech model</label>
+        <select id="speechModel"></select>
+        <div class="hint" id="speechHint"></div>
+      </div>
+      <div class="field">
+        <label class="l" for="polishModel">Polish model</label>
+        <select id="polishModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
+        <div class="hint">Used in Compare and Claude modes. Every polish uses subscription usage.</div>
+      </div>
+      <div class="field">
+        <label class="l" for="preferredMic">Microphone</label>
+        <select id="preferredMic"></select>
+        <div class="hint" id="micHint"></div>
+      </div>
+      <div class="field toggle">
+        <div><label class="l" style="margin:0">Start/stop sounds</label><div class="hint">Off by default; plays on the Mac's current output.</div></div>
+        <label class="switch"><input type="checkbox" id="sounds"><span></span></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Agent</h2>
+      <div class="field">
+        <label class="l" for="quickModel">Quick model</label>
+        <select id="quickModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
+        <div class="hint">Tries every request first, from an empty folder (no project memory).</div>
+      </div>
+      <div class="field">
+        <label class="l" for="agentModel">Deep model</label>
+        <select id="agentModel"><option value="">Claude Code default</option><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
+        <div class="hint">Takes over when the quick model hands off, with full memory and tools.</div>
+      </div>
+      <div class="field">
+        <label class="l" for="agentPermissionMode">Permissions</label>
+        <select id="agentPermissionMode">
+          <option value="auto">Auto (Claude Code's safety classifier)</option>
+          <option value="dontAsk">Don't ask (deny anything not pre-allowed)</option>
+          <option value="acceptEdits">Accept edits</option>
+          <option value="plan">Plan only (read, no changes)</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Word fixes</h2>
+      <div class="hint" style="margin:-6px 0 10px">Applied to every local transcript, free. Case-insensitive.</div>
+      <div id="reps"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="addRep">Add fix</button>
+        <span class="spacer"></span>
+        <button class="btn" id="saveReps">Save</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Vocabulary</h2>
+      <div class="hint" style="margin:-6px 0 10px">Spellings the Claude polish prefers.</div>
+      <div class="chips" id="vocab"></div>
+      <input type="text" id="vocabInput" placeholder="Add a word, press Enter">
+    </section>
+  </aside>
+
+  <section>
+    <div class="stats">
+      <div class="stat"><b id="sToday">–</b><small>dictations today</small></div>
+      <div class="stat"><b id="sPaste">–</b><small>median release → paste</small></div>
+      <div class="stat"><b id="sClaude">–</b><small>median Claude polish</small></div>
+      <div class="stat"><b id="sChanged">–</b><small>Claude changed the text</small></div>
+    </div>
+    <div class="toolbar">
+      <div class="seg" id="filter">
+        <button data-v="all" class="on">All</button>
+        <button data-v="dictate">Dictation</button>
+        <button data-v="agent">Agent</button>
+      </div>
+      <input type="text" id="search" placeholder="Search history">
+    </div>
+    <div class="list" id="list"><div class="empty">Loading…</div></div>
+    <button class="btn more" id="more" hidden>Show more</button>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { ...opts, signal: AbortSignal.timeout(5000), headers: { "X-Ten4": "1", "Content-Type": "application/json" } });
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.status);
+  return body;
+};
+
+let state = null, history = [], filter = "all", shown = 60, lastSig = "";
+let repsDirty = false;            // unsaved edits in the word-fixes editor
+let saving = Promise.resolve();   // saves run one at a time so quick edits don't overwrite each other
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+// `patch` may be a function of the current config, evaluated when this save's turn comes.
+function save(patch, msg = "Saved") {
+  saving = saving.then(async () => {
+    if (!state) { toast("Ten4 isn't running"); return false; }
+    try {
+      const body = typeof patch === "function" ? patch(state.config) : patch;
+      const c = await api("/api/config", { method: "PUT", body: JSON.stringify(body) });
+      if (state) { state.config = c; pollState.sig = null; }
+      renderSettings(); toast(msg);
+      return true;
+    } catch (e) { toast("Not saved: " + e.message); return false; }
+  });
+  return saving;
+}
+
+const hints = {
+  local: "Pastes the on-device text in ~0.4 s. No Claude calls.",
+  compare: "Pastes local text instantly, runs Claude in the background for the history.",
+  claude: "Waits for Claude's cleaned-up text (~1.5–3 s) before pasting.",
+};
+
+const speechModels = {
+  "parakeet-v2": ["Parakeet v2", "English, 0.6B. The original and tested default."],
+  "parakeet-v3": ["Parakeet v3", "25 European languages, 0.6B."],
+  "parakeet-ultra": ["Parakeet Ultra", "v3 with extra full-precision training (moondream), 0.6B."],
+  "phonon-2": ["Phonon-2", "English-only re-training of v3 (Fermion Research), 0.6B."],
+  "parakeet-110m": ["Parakeet 110M", "English, 110M. Smallest and fastest, least accurate."],
+};
+$("#speechModel").innerHTML = Object.entries(speechModels).map(([v, [t]]) => `<option value="${v}">${t}</option>`).join("");
+
+function renderSettings() {
+  const c = state.config;
+  $("#speechModel").value = c.speechModel;
+  $("#speechHint").textContent = speechModels[c.speechModel]?.[1] + " On-device and free. First use downloads it; dictation keeps the current model until the new one is ready.";
+  document.querySelectorAll("#outputMode button").forEach((b) => b.classList.toggle("on", b.dataset.v === c.outputMode));
+  $("#outputHint").textContent = hints[c.outputMode];
+  $("#polishModel").value = c.polishModel;
+  $("#agentModel").value = c.agentModel ?? "";
+  $("#quickModel").value = c.quickModel;
+  $("#agentPermissionMode").value = c.agentPermissionMode;
+  $("#sounds").checked = c.sounds;
+
+  if (document.activeElement !== $("#preferredMic")) renderMics(c);
+
+  if (!repsDirty) {
+    const reps = Object.entries(c.replacements);
+    $("#reps").innerHTML = (reps.length ? reps : [["", ""]]).map(([f, r]) => repRow(f, r)).join("");
+  }
+  $("#vocab").innerHTML = c.vocabulary.map((w, i) => `<span class="chip">${esc(w)}<button data-i="${i}" title="Remove">×</button></span>`).join("");
+}
+
+function renderMics(c) {
+  const mics = [...state.mics];
+  if (c.preferredMic && !mics.some((m) => m.toLowerCase().includes(c.preferredMic.toLowerCase()))) mics.unshift(c.preferredMic);
+  $("#preferredMic").innerHTML = `<option value="">System default</option>` +
+    mics.map((m) => `<option value="${esc(m)}">${esc(m)}${state.mics.includes(m) ? "" : " (not connected)"}</option>`).join("");
+  const match = mics.find((m) => c.preferredMic && m.toLowerCase().includes(c.preferredMic.toLowerCase()));
+  $("#preferredMic").value = match || "";
+  $("#micHint").textContent = state.activeMic ? `Using ${state.activeMic}` : (c.preferredMic ? `${c.preferredMic} not connected; using the system default` : "Using the system default input");
+}
+
+const repRow = (f = "", r = "") => `<div class="rep"><input type="text" class="f" value="${esc(f)}" placeholder="heard"><span class="arrow">→</span><input type="text" class="r" value="${esc(r)}" placeholder="becomes"><button class="x" title="Remove">×</button></div>`;
+
+function renderStatus() {
+  const p = $("#status");
+  p.className = "pill";
+  let text;
+  if (!state) { text = "Ten4 not running"; }
+  else if (state.recording) { p.classList.add("rec"); text = state.recording === "agent" ? "Listening for Claude" : "Listening"; }
+  else if (state.agentBusy) { p.classList.add("busy"); text = state.agentRequest ? `Claude: “${state.agentRequest}”` : "Claude is working"; }
+  else if (state.ready) { p.classList.add("ready"); text = /^Switching|failed to load/.test(state.status) ? state.status : "Ready"; }
+  else { text = state.status; }
+  $("#statusText").textContent = text;
+  $("#cancelAgent").hidden = !(state && state.agentBusy);
+}
+
+// Word-level diff (LCS) for local vs Claude.
+const diffCache = new Map();
+function diff(a, b) {
+  const key = a + "\u0000" + b;
+  if (!diffCache.has(key)) diffCache.set(key, diffUncached(a, b));
+  return diffCache.get(key);
+}
+function diffUncached(a, b) {
+  const A = a.split(/\s+/).filter(Boolean), B = b.split(/\s+/).filter(Boolean);
+  if (A.length * B.length > 4e6) return [esc(a), esc(b)]; // too long to diff cheaply
+  const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const left = [], right = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && A[i] === B[j]) { left.push(esc(A[i])); right.push(esc(B[j])); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { right.push(`<ins>${esc(B[j])}</ins>`); j++; }
+    else { left.push(`<del>${esc(A[i])}</del>`); i++; }
+  }
+  return [left.join(" "), right.join(" ")];
+}
+
+const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+const fmtMs = (ms) => ms == null ? "–" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+
+function renderStats() {
+  const d = history.filter((r) => r.mode === "dictate");
+  const today = new Date().toDateString();
+  $("#sToday").textContent = d.filter((r) => new Date(r.date).toDateString() === today).length;
+  $("#sPaste").textContent = fmtMs(median(d.map((r) => r.releaseToPasteMs).filter((x) => x != null)));
+  $("#sClaude").textContent = fmtMs(median(d.map((r) => r.claudeMs).filter((x) => x != null)));
+  const compared = d.filter((r) => r.claudeText != null);
+  $("#sChanged").textContent = compared.length ? `${compared.filter((r) => r.claudeText !== r.localText).length}/${compared.length}` : "–";
+}
+
+function renderHistory() {
+  const q = $("#search").value.trim().toLowerCase();
+  const rows = history.filter((r) => (filter === "all" || r.mode === filter) &&
+    (!q || (r.localText + " " + (r.claudeText || "") + " " + (r.app || "")).toLowerCase().includes(q)));
+  const list = $("#list");
+  if (!rows.length) { list.innerHTML = `<div class="empty">${history.length ? "Nothing matches." : "No dictations yet. Hold fn and talk."}</div>`; $("#more").hidden = true; return; }
+
+  list.innerHTML = rows.slice(0, shown).map((r) => {
+    const when = new Date(r.date).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const agent = r.mode === "agent";
+    const meta = `<div class="meta"><span class="tag ${agent ? "agent" : ""}">${agent ? "Agent" : "Dictation"}</span>
+      <span>${when}</span><span>${esc(r.app || "")}</span><span>${r.audioSeconds.toFixed(1)} s audio</span>
+      <span>STT ${fmtMs(r.sttMs)}</span>${r.releaseToPasteMs != null ? `<span>pasted in ${fmtMs(r.releaseToPasteMs)} (${esc(r.pasted || "")})</span>` : ""}
+      ${r.claudeMs != null ? `<span>Claude ${fmtMs(r.claudeMs)}</span>` : ""}
+      ${r.agentTier ? `<span class="tag">${r.agentTier === "deep" ? `Deep (quick try ${fmtMs(r.quickMs)})` : r.outputMode === "quick command" ? "Instant" : "Quick"}</span>` : r.outputMode === "quick command" ? `<span class="tag">Instant</span>` : ""}</div>`;
+    let local = esc(r.localText), claude;
+    if (r.claudeError) claude = `<p class="err">${esc(r.claudeError)}</p>`;
+    else if (r.claudeText == null) claude = null;
+    else if (agent) claude = `<p>${esc(r.claudeText)}</p>`;
+    else if (r.claudeText === r.localText) claude = `<p class="same">Same as local</p>`;
+    else { const [a, b] = diff(r.localText, r.claudeText); local = a; claude = `<p>${b}</p>`; }
+    const tx = (who, html, raw) => `<div class="tx"><div class="who">${who}${raw != null ? `<button class="copy" data-copy="${esc(raw)}">Copy</button>` : ""}</div>${html}</div>`;
+    return `<div class="item">${meta}<div class="texts ${claude ? "" : "single"}">
+      ${tx(agent ? "You asked" : "Local", `<p>${local}</p>`, r.localText)}
+      ${claude ? tx(agent ? "Claude replied" : "Claude polish", claude, r.claudeText) : ""}</div></div>`;
+  }).join("");
+  $("#more").hidden = rows.length <= shown;
+}
+
+async function pollState() {
+  try {
+    const s = await api("/api/state");
+    const sig = JSON.stringify([s.config, s.mics, s.activeMic]);
+    state = s;
+    if (sig !== pollState.sig) { pollState.sig = sig; renderSettings(); }
+  } catch { state = null; pollState.sig = null; }
+  renderStatus();
+}
+
+async function pollHistory() {
+  try {
+    const h = await api("/api/history?limit=2000");
+    const sig = h.length + (h[0]?.date || "") + (h[0]?.claudeMs ?? "");
+    if (sig !== lastSig) { lastSig = sig; history = h; renderStats(); renderHistory(); }
+  } catch {}
+}
+
+// Events
+$("#outputMode").addEventListener("click", (e) => { const v = e.target.dataset.v; if (v) save({ outputMode: v }, "Output: " + v); });
+$("#speechModel").addEventListener("change", (e) => save({ speechModel: e.target.value }, "Switching to " + speechModels[e.target.value][0] + "…"));
+$("#polishModel").addEventListener("change", (e) => save({ polishModel: e.target.value }));
+$("#agentModel").addEventListener("change", (e) => save({ agentModel: e.target.value }));
+$("#quickModel").addEventListener("change", (e) => save({ quickModel: e.target.value }));
+$("#agentPermissionMode").addEventListener("change", (e) => save({ agentPermissionMode: e.target.value }));
+$("#preferredMic").addEventListener("change", (e) => save({ preferredMic: e.target.value }));
+$("#sounds").addEventListener("change", (e) => save({ sounds: e.target.checked }));
+
+$("#reps").addEventListener("input", () => { repsDirty = true; });
+$("#addRep").addEventListener("click", () => { repsDirty = true; $("#reps").insertAdjacentHTML("beforeend", repRow()); $("#reps .rep:last-child .f").focus(); });
+$("#reps").addEventListener("click", (e) => { if (e.target.classList.contains("x")) { repsDirty = true; e.target.closest(".rep").remove(); } });
+$("#saveReps").addEventListener("click", () => {
+  const out = {};
+  document.querySelectorAll("#reps .rep").forEach((row) => {
+    const f = row.querySelector(".f").value.trim(), r = row.querySelector(".r").value;
+    if (f) out[f] = r;
+  });
+  save({ replacements: out }, "Word fixes saved").then((ok) => { if (ok) { repsDirty = false; renderSettings(); } });
+});
+
+$("#vocab").addEventListener("click", (e) => {
+  const i = e.target.dataset.i; if (i == null || !state) return;
+  const word = state.config.vocabulary[+i];
+  save((c) => ({ vocabulary: c.vocabulary.filter((w) => w !== word) }), "Removed " + word);
+});
+$("#vocabInput").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const input = e.target, w = input.value.trim(); if (!w) return;
+  save((c) => ({ vocabulary: c.vocabulary.includes(w) ? c.vocabulary : [...c.vocabulary, w] }), "Added " + w)
+    .then((ok) => { if (ok && input.value.trim() === w) input.value = ""; });
+});
+
+$("#filter").addEventListener("click", (e) => {
+  const v = e.target.dataset.v; if (!v) return;
+  filter = v; shown = 60;
+  document.querySelectorAll("#filter button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  renderHistory();
+});
+$("#search").addEventListener("input", () => { shown = 60; renderHistory(); });
+$("#more").addEventListener("click", () => { shown += 60; renderHistory(); });
+$("#list").addEventListener("click", async (e) => {
+  const raw = e.target.dataset.copy; if (raw == null) return;
+  try { await navigator.clipboard.writeText(raw); toast("Copied"); } catch { toast("Copy failed"); }
+});
+
+$("#cancelAgent").addEventListener("click", async () => {
+  try { const r = await api("/api/agent/cancel", { method: "POST", body: "{}" }); toast(r.cancelled ? "Cancelled" : "Nothing to cancel"); }
+  catch (e) { toast("Cancel failed: " + e.message); }
+  pollState();
+});
+
+pollState(); pollHistory();
+setInterval(pollState, 1500);
+setInterval(pollHistory, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,916 @@
+import AppKit
+import AVFoundation
+import ServiceManagement
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var config = Config.load()
+    private let hotkeys = Hotkeys()
+    private let recorder = Recorder()
+    private let transcriber = Transcriber()
+    private let hud = HUD()
+    private lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
+                                                     maxKelvin: config.maxColorTempKelvin)
+    private var statusItem: NSStatusItem!
+    private var statusLine = NSMenuItem(title: "Loading speech model…", action: nil, keyEquivalent: "")
+    private var activeMode: Mode?
+    private var frontApp: String?
+    private var frontPID: pid_t?
+    private var agentBusy = false { didSet { if agentBusy != oldValue { refreshChrome() } } }
+    /// What the running agent request is, for the busy message, menu and web page.
+    private var agentRequest: String?
+    private var isRecording = false
+    /// Watches hands-free recordings for silence (and a 5-minute cap).
+    private var silenceTimer: Timer?
+    /// The delayed stop of the previous recording, if it hasn't run yet.
+    private var pendingStop: DispatchWorkItem?
+    private var modelReady = false
+    private var webServer: WebServer?
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        // A `claude` child that exits before reading stdin must not kill us with SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        setIcon(recording: false)
+        rebuildMenu()
+
+        let ha = homeAssistant
+        let server = WebServer { [weak self] req in
+            if let refused = Self.webGuard(req) { return refused }
+            if req.path.hasPrefix("/api/ha/") { return await ha.proxy(req) }
+            guard let self else { return .error(500, "gone") }
+            return self.handleWeb(req)
+        }
+        do { try server.start(); webServer = server } catch { NSLog("Ten4 web UI failed to start: \(error)") }
+
+        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        if !trusted { hud.show("Ten4 needs Accessibility: System Settings → Privacy & Security → Accessibility", seconds: 8) }
+        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+
+        hotkeys.onStart = { [weak self] in self?.start($0) }
+        hotkeys.onStop = { [weak self] in self?.stop($0) }
+        hotkeys.onCancel = { [weak self] in self?.cancel($0) }
+        hotkeys.start()
+        applyLaunchAtLogin()
+        Task.detached {
+            do { try await ha.refresh() } catch { NSLog("Ten4 Home Assistant unavailable: \(error)") }
+        }
+
+        loadSpeechModel()
+    }
+
+    /// Loads config.speechModel in the background. While switching, dictation keeps using the
+    /// model that's already loaded. If the new one fails, the setting goes back to the loaded one.
+    private func loadSpeechModel() {
+        let model = config.speechModel
+        statusLine.title = modelReady ? "Switching to \(model.title)… (first use downloads it)" : "Loading \(model.title)…"
+        let transcriber = transcriber
+        Task {
+            do {
+                let t0 = Date()
+                guard try await transcriber.load(model) else { return } // a newer switch took over
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                await MainActor.run {
+                    Log.setSpeechModel(model)
+                    self.modelReady = true
+                    self.statusLine.title = "Ready · \(model.title) loaded in \(ms) ms"
+                    self.rebuildMenu()
+                }
+            } catch {
+                let loaded = await transcriber.loaded
+                await MainActor.run {
+                    guard self.config.speechModel == model else { return } // a newer switch is in charge
+                    NSLog("Ten4 speech model \(model.rawValue) failed: \(error)")
+                    if let loaded {
+                        self.config.speechModel = loaded
+                        self.config.save()
+                        self.statusLine.title = "Ready · \(loaded.title) (\(model.title) failed to load)"
+                        self.hud.show("Ten4: \(model.title) failed to load, still on \(loaded.title)", seconds: 6)
+                    } else {
+                        self.statusLine.title = "Speech model failed: \(error.localizedDescription)"
+                        self.hud.show("Ten4: speech model failed to load", seconds: 6)
+                    }
+                    self.rebuildMenu()
+                }
+            }
+        }
+    }
+
+    /// Keeps the audio of the last dictation that produced no text (last-failed.wav) so it can be
+    /// replayed offline with `--transcribe` against each speech model. Overwritten each time.
+    nonisolated private static func saveFailedAudio(_ samples: [Float], rate: Double) {
+        let url = Config.supportDir.appendingPathComponent("last-failed.wav")
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+        buf.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+        try? FileManager.default.removeItem(at: url)
+        guard let file = try? AVAudioFile(forWriting: url, settings: fmt.settings) else { return }
+        try? file.write(from: buf)
+    }
+
+    private func setSpeechModel(_ model: SpeechModel) {
+        guard model != config.speechModel else { return }
+        config.speechModel = model
+        config.save()
+        loadSpeechModel()
+        rebuildMenu()
+    }
+
+    // MARK: Recording
+
+    private func start(_ mode: Mode) {
+        // A quick re-press right after a release: finish the previous recording now instead of dropping this one.
+        if let p = pendingStop { pendingStop = nil; p.perform(); p.cancel() }
+        if mode == .agent && agentBusy && activeMode == nil {
+            hotkeys.reset(mode)
+            showBusy()
+            return
+        }
+        guard activeMode == nil else { hotkeys.reset(mode); return }
+        (frontApp, frontPID) = Self.focusedApp()
+        do {
+            try recorder.start(preferredMic: config.preferredMic)
+        } catch {
+            hotkeys.reset(mode)
+            hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
+            return
+        }
+        activeMode = mode
+        setIcon(recording: true)
+        watchForSilence(mode)
+        if config.sounds { NSSound(named: "Tink")?.play() }
+        hud.show(mode == .dictate ? "● Listening" : "● Ask Claude")
+    }
+
+    private func cancel(_ mode: Mode) {
+        guard activeMode == mode else { return }
+        silenceTimer?.invalidate()
+        _ = recorder.stop()
+        activeMode = nil
+        setIcon(recording: false)
+        hud.hide()
+    }
+
+    private func stop(_ mode: Mode) {
+        guard activeMode == mode else { return }
+        let released = Date()
+        silenceTimer?.invalidate()
+        // This recording is over as far as the hotkeys are concerned; only the mic tail is still running.
+        activeMode = nil
+        if mode == .agent { agentBusy = true }
+        let cfg = config, app = frontApp, pid = frontPID
+        // Keep the mic open a beat so the last syllable isn't clipped.
+        let work = DispatchWorkItem { [self] in
+            pendingStop = nil
+            let stopping = Date()
+            let samples = recorder.stop()
+            let stages = "tail \(ms(since: released) - ms(since: stopping)) stop \(ms(since: stopping))"
+            let rate = recorder.sampleRate
+            let mic = recorder.deviceName
+            setIcon(recording: false)
+            if cfg.sounds { NSSound(named: "Pop")?.play() }
+            let seconds = Double(samples.count) / rate
+            guard seconds >= 0.3 else {
+                var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+                               audioSeconds: seconds, sttMs: 0, localText: "")
+                r.sttError = samples.isEmpty ? "no audio from mic" : "too short"
+                Log.append(r)
+                // An empty capture is the mic failing (not a quick tap, which still records a few buffers): say so.
+                if samples.isEmpty {
+                    hud.show("No audio from \(mic). Try again.", seconds: 3)
+                } else {
+                    hud.hide()
+                }
+                if mode == .agent { agentBusy = false }
+                return
+            }
+            hud.show("Transcribing…")
+            Task { await self.process(mode, samples: samples, rate: rate, seconds: seconds, mic: mic,
+                                      released: released, stages: stages, app: app, pid: pid, cfg: cfg) }
+        }
+        pendingStop = work
+        // Up to 150 ms, but stop early once a buffer recorded after the release shows the mic already
+        // quiet: people often let go mid-word, never early then.
+        let framesAtRelease = recorder.capturedFrames
+        func poll() {
+            guard pendingStop === work else { return }
+            let quiet = recorder.capturedFrames > framesAtRelease && (recorder.silenceAfterSpeech ?? 0) >= 0.2
+            if quiet || Date().timeIntervalSince(released) >= 0.15 { work.perform() } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { poll() }
+            }
+        }
+        poll()
+    }
+
+    private func watchForSilence(_ mode: Mode) {
+        silenceTimer?.invalidate()
+        let started = Date()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
+            guard let self, self.activeMode == mode else { timer.invalidate(); return }
+            guard self.hotkeys.isHandsFree(mode) else { return }
+            let limit = self.config.silenceStopSeconds
+            let quiet = limit > 0 && (self.recorder.silenceAfterSpeech ?? 0) >= limit
+            if quiet || Date().timeIntervalSince(started) > 300 {
+                timer.invalidate()
+                self.hotkeys.endHandsFree(mode)
+                self.stop(mode)
+            }
+        }
+    }
+
+    private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
+                         released: Date, stages: String, app: String?, pid: pid_t?, cfg: Config) async {
+        let text: String
+        let asrStart = Date()
+        do {
+            text = SpokenPunctuation.apply(SpokenNumbers.apply(cfg.applyReplacements(try await transcriber.transcribe(samples: samples, sampleRate: rate))))
+        } catch {
+            var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+                           audioSeconds: seconds, sttMs: ms(since: released), localText: "")
+            r.sttError = "\(error)"
+            Log.append(r)
+            Self.saveFailedAudio(samples, rate: rate)
+            await MainActor.run {
+                hud.show(error.localizedDescription, seconds: 3)
+                if mode == .agent { agentBusy = false }
+            }
+            return
+        }
+        let sttMs = ms(since: released)
+        // Where release → text went; read with `log show --last 1h --predicate 'process == "Ten4"'`.
+        let asrMs = ms(since: asrStart)
+        NSLog("Ten4 timing: \(stages) asr-start \(sttMs - asrMs) asr \(asrMs) total \(sttMs) (ms after release)")
+        guard !text.isEmpty else {
+            var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+                           audioSeconds: seconds, sttMs: sttMs, localText: "")
+            r.sttError = "empty transcript"
+            Log.append(r)
+            Self.saveFailedAudio(samples, rate: rate)
+            await MainActor.run {
+                hud.hide()
+                if mode == .agent { agentBusy = false }
+            }
+            return
+        }
+
+        // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
+        if mode == .dictate, let request = Self.wakeRequest(text) {
+            if Self.isCancel(request) {
+                await MainActor.run {
+                    hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
+                }
+                return
+            }
+            if QuickCommands.match(request) != nil {
+                await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs)
+                return
+            }
+            if await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs) { return }
+            let busy = await MainActor.run { () -> Bool in
+                if agentBusy { return true }
+                agentBusy = request.isEmpty ? false : true
+                return false
+            }
+            if busy { await MainActor.run { showBusy() }; return }
+            if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
+            let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
+                             audioSeconds: seconds, sttMs: sttMs, localText: request)
+            await runAgent(request, app: app, pid: pid, cfg: cfg, rec: rec)
+            return
+        }
+
+        var rec = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+                         audioSeconds: seconds, sttMs: sttMs, localText: text)
+
+        if mode == .agent {
+            if QuickCommands.match(text) != nil {
+                await MainActor.run { agentBusy = false }
+                await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs)
+            } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs) {
+                await MainActor.run { agentBusy = false }
+            } else {
+                await runAgent(text, app: app, pid: pid, cfg: cfg, rec: rec)
+            }
+            return
+        }
+
+        switch cfg.outputMode {
+        case .local:
+            rec = await paste(text, rec: rec, released: released, pid: pid, source: "local")
+            Log.append(rec)
+        case .claude:
+            await MainActor.run { hud.show("Polishing with Claude…") }
+            let t0 = Date()
+            do {
+                let polished = try await Claude.polish(text, app: app, config: cfg)
+                rec.claudeText = polished
+                rec.claudeMs = ms(since: t0)
+                rec = await paste(polished, rec: rec, released: released, pid: pid, source: "claude")
+            } catch {
+                rec.claudeError = error.localizedDescription
+                rec.claudeMs = ms(since: t0)
+                rec = await paste(text, rec: rec, released: released, pid: pid, source: "local (Claude failed)")
+            }
+            Log.append(rec)
+        case .compare:
+            rec = await paste(text, rec: rec, released: released, pid: pid, source: "local")
+            let t0 = Date()
+            do {
+                rec.claudeText = try await Claude.polish(text, app: app, config: cfg)
+            } catch {
+                rec.claudeError = error.localizedDescription
+            }
+            rec.claudeMs = ms(since: t0)
+            Log.append(rec)
+        }
+    }
+
+    /// The last dictation pasted, to space the next one after it.
+    private var lastPaste: (pid: pid_t, at: Date, text: String)?
+
+    /// Back-to-back dictations into the same app get a space between them ("…3. This is…"), but only
+    /// when nothing was typed or clicked since the last paste (so a fresh prompt or moved cursor
+    /// doesn't start with a stray space). Ten4's own ⌘V lands just after the paste, hence the grace.
+    private func joinedToPreviousPaste(_ text: String, pid: pid_t?) -> String {
+        guard let pid, let last = lastPaste, last.pid == pid,
+              Date().timeIntervalSince(last.at) < 120,
+              hotkeys.lastInput < last.at.addingTimeInterval(0.3),
+              let end = last.text.last, !end.isWhitespace,
+              let first = text.first, !first.isWhitespace, !",.;:!?)]}'\"".contains(first)
+        else { return text }
+        return " " + text
+    }
+
+    /// Pastes only if the app that was in front when recording started is still in front;
+    /// otherwise leaves the text on the clipboard so nothing lands in the wrong window.
+    private func paste(_ text: String, rec: Record, released: Date, pid: pid_t?, source: String) async -> Record {
+        let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
+            if let pid, let now = Self.focusedApp().1, now != pid {
+                Paster.copy(text)
+                hud.show("You switched apps, so the text is on the clipboard instead", seconds: 4)
+                return ("clipboard (app changed)", ms(since: released))
+            }
+            hud.hide()
+            let out = joinedToPreviousPaste(text, pid: pid)
+            Paster.paste(out)
+            if let pid { lastPaste = (pid, Date(), out) }
+            return (source, ms(since: released))
+        }
+        var rec = rec
+        rec.pasted = pasted
+        rec.releaseToPasteMs = msToPaste
+        return rec
+    }
+
+    /// Spotify transport controls without a round trip to Claude.
+    private func runQuick(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int) async {
+        guard let command = QuickCommands.match(request) else { return }
+        var rec = Record(mode: .agent, outputMode: "quick command", app: app, mic: mic,
+                         audioSeconds: seconds, sttMs: sttMs, localText: request)
+        let t0 = Date()
+        do {
+            let msg = try await QuickCommands.run(command)
+            rec.claudeText = msg
+            await MainActor.run { hud.show(msg, seconds: 3) }
+        } catch {
+            rec.claudeError = error.localizedDescription
+            await MainActor.run { hud.show(error.localizedDescription, seconds: 5) }
+        }
+        rec.claudeMs = ms(since: t0)
+        Log.append(rec)
+    }
+
+    /// Light commands straight to Home Assistant. Returns false if the request isn't one.
+    private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int) async -> Bool {
+        let ha = await MainActor.run { homeAssistant }
+        await ha.refreshIfStale()
+        guard let command = ha.match(request) else { return false }
+        var rec = Record(mode: .agent, outputMode: "home assistant", app: app, mic: mic,
+                         audioSeconds: seconds, sttMs: sttMs, localText: request)
+        let t0 = Date()
+        // Confirm as soon as the command is sent; the call waits on the slowest light (cloud bulbs, up to ~3 s).
+        await MainActor.run { hud.show(command.label, seconds: 3) }
+        do {
+            rec.claudeText = try await ha.run(command)
+        } catch {
+            rec.claudeError = error.localizedDescription
+            await MainActor.run { hud.show(error.localizedDescription, seconds: 6) }
+        }
+        rec.claudeMs = ms(since: t0)
+        Log.append(rec)
+        return true
+    }
+
+    private func runAgent(_ request: String, app: String?, pid: pid_t?, cfg: Config, rec: Record) async {
+        var rec = rec
+        let selection = await Selection.read()
+        rec.selectionChars = selection?.count
+        await MainActor.run {
+            agentRequest = request
+            refreshChrome()
+            hud.show("Claude: “\(request)”\nWorking…")
+        }
+        let t0 = Date()
+        do {
+            let hud = self.hud
+            let show: @Sendable (String) -> Void = { label in
+                DispatchQueue.main.async { hud.show("Claude: “\(request)”\n\(label)…") }
+            }
+            var reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: false, progress: show)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            rec.agentTier = "quick"
+            if reply.uppercased().hasPrefix(Claude.escalate) {
+                rec.quickMs = ms(since: t0)
+                show("Thinking harder")
+                reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: true, progress: show)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                rec.agentTier = "deep"
+            }
+            let final = reply
+            rec.claudeText = final
+            if selection != nil, final.hasPrefix(Claude.replaceMarker) {
+                let newText = String(final.dropFirst(Claude.replaceMarker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                rec.claudeText = newText
+                rec.pasted = await replaceSelection(with: newText, pid: pid)
+            } else {
+                let words = final.split(separator: " ").count
+                await MainActor.run { hud.show(final.isEmpty ? "Done." : final, seconds: max(6, Double(words) / 3)) }
+            }
+        } catch {
+            rec.claudeError = error.localizedDescription
+            await MainActor.run { hud.show("Claude failed: \(error.localizedDescription)", seconds: 8) }
+        }
+        rec.claudeMs = ms(since: t0)
+        Log.append(rec)
+        await MainActor.run {
+            agentRequest = nil
+            agentBusy = false
+        }
+    }
+
+    /// Pastes Claude's rewrite over the still-highlighted selection, unless focus moved meanwhile.
+    private func replaceSelection(with text: String, pid: pid_t?) async -> String {
+        await MainActor.run {
+            if let pid, let now = Self.focusedApp().1, now != pid {
+                Paster.copy(text)
+                hud.show("You switched apps, so Claude's version is on the clipboard", seconds: 5)
+                return "clipboard (app changed)"
+            }
+            Paster.paste(text)
+            hud.show("Replaced the selection", seconds: 3)
+            return "replaced selection"
+        }
+    }
+
+    private func ms(since d: Date) -> Int { Int(Date().timeIntervalSince(d) * 1000) }
+
+    /// The app with keyboard focus, per Accessibility. NSWorkspace.frontmostApplication has been
+    /// reporting "loginwindow" while Terminal was focused.
+    private static func focusedApp() -> (String?, pid_t?) {
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+           let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(value as! AXUIElement, &pid) == .success,
+               let app = NSRunningApplication(processIdentifier: pid) {
+                return (app.localizedName, pid)
+            }
+        }
+        let front = NSWorkspace.shared.frontmostApplication
+        return (front?.localizedName, front?.processIdentifier)
+    }
+
+    /// "Hey Claude, …" (plus how Parakeet tends to hear it: "hate Claude", "hey cloud", "okay Claude"; Ultra: "hey Clark")
+    /// → the request after the wake phrase. nil if the dictation doesn't start with it.
+    private static let wakeRegex = try! NSRegularExpression(
+        pattern: #"^\s*(?:hey|hi|hay|hate|heh|okay|ok|yo)[\s,.!]+(?:claude|cloud|clawed|claud|clod|clyde|clock|cloak|cload|claw|claws|clark|claro)\b[\s,.!?:;-]*(.*)$"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+    static func wakeRequest(_ text: String) -> String? {
+        let ns = text as NSString
+        guard let m = wakeRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: Web UI (http://127.0.0.1:47823)
+
+    private struct WebState: Encodable {
+        let ready: Bool
+        let status: String
+        let recording: String?
+        let agentBusy: Bool
+        let agentRequest: String?
+        let config: Config
+        let mics: [String]
+        let activeMic: String?
+        let launchAtLogin: Bool
+    }
+
+    /// Settings the page may change. claudePath is deliberately not here.
+    private struct WebSettings: Decodable {
+        var outputMode: OutputMode?
+        var speechModel: SpeechModel?
+        var polishModel: String?
+        /// "" = back to Claude Code's default model.
+        var agentModel: String?
+        var quickModel: String?
+        var agentPermissionMode: String?
+        var preferredMic: String?
+        var sounds: Bool?
+        var replacements: [String: String]?
+        var vocabulary: [String]?
+    }
+
+    private static let models = ["haiku", "sonnet", "opus"]
+    // bypassPermissions is intentionally not offered for voice commands.
+    private static let permissionModes = ["auto", "dontAsk", "acceptEdits", "plan"]
+
+    private static let indexHTML: Data = {
+        if let url = Bundle.main.url(forResource: "index", withExtension: "html"), let d = try? Data(contentsOf: url) { return d }
+        // `swift run` from the repo: fall back to the source file.
+        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../web/index.html")
+        return (try? Data(contentsOf: src)) ?? Data("index.html missing".utf8)
+    }()
+
+    private static func cleanField(_ s: String) -> Bool {
+        s.count < 100 && !s.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
+    /// Checks every web request before routing. Returns the refusal, or nil if it may proceed.
+    private static func webGuard(_ req: WebServer.Request) -> WebServer.Response? {
+        // DNS-rebinding guard: only our own origin.
+        let host = req.headers["host"] ?? ""
+        guard host == "127.0.0.1:\(WebServer.port)" || host == "localhost:\(WebServer.port)" else {
+            return .error(403, "bad host")
+        }
+        // Cross-site pages can't send a custom header without a CORS preflight, which we never answer.
+        // The Home Assistant proxy needs it on reads too.
+        if (req.method != "GET" || req.path.hasPrefix("/api/ha/")) && req.headers["x-ten4"] != "1" {
+            return .error(403, "missing X-Ten4 header")
+        }
+        return nil
+    }
+
+    /// Usually runs on main: the server closure is formed in applicationDidFinishLaunching, so it inherits
+    /// main-actor isolation. A bare DispatchQueue.main.sync here traps ("queue already owned by current thread").
+    private static func onMain<T>(_ work: () -> T) -> T {
+        Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
+    }
+
+    private func handleWeb(_ req: WebServer.Request) -> WebServer.Response {
+
+        switch (req.method, req.path) {
+        case ("GET", "/"):
+            return .init(status: 200, contentType: "text/html; charset=utf-8", body: Self.indexHTML)
+        case ("GET", "/api/state"):
+            let mics = Recorder.inputDeviceNames()
+            return Self.onMain {
+                .json(WebState(ready: modelReady, status: statusLine.title, recording: activeMode?.rawValue,
+                               agentBusy: agentBusy, agentRequest: agentRequest, config: config, mics: mics,
+                               activeMic: Recorder.inputDevice(matching: config.preferredMic)?.1,
+                               launchAtLogin: SMAppService.mainApp.status == .enabled))
+            }
+        case ("GET", "/api/history"):
+            let limit = min(max(Int(req.query["limit"] ?? "") ?? 500, 1), 5000)
+            return .json(Array(Log.readAll().suffix(limit).reversed()))
+        case ("POST", "/api/agent/cancel"):
+            let cancelled = Claude.cancelAgent()
+            return .json(["cancelled": cancelled])
+        case ("PUT", "/api/config"):
+            guard let s = try? JSONDecoder().decode(WebSettings.self, from: req.body) else { return .error(400, "bad JSON") }
+            if let m = s.polishModel, !Self.models.contains(m) { return .error(400, "unknown polish model") }
+            if let m = s.agentModel, !m.isEmpty, !Self.models.contains(m) { return .error(400, "unknown agent model") }
+            if let m = s.quickModel, !Self.models.contains(m) { return .error(400, "unknown quick model") }
+            if let r = s.replacements, r.count > 200 || r.contains(where: { !Self.cleanField($0.key) || !Self.cleanField($0.value) }) {
+                return .error(400, "word fixes: max 200, each under 100 characters, one line")
+            }
+            if let v = s.vocabulary, v.count > 200 || v.contains(where: { !Self.cleanField($0) }) {
+                return .error(400, "vocabulary: max 200 words, each under 100 characters, one line")
+            }
+            if let m = s.preferredMic, !Self.cleanField(m) { return .error(400, "bad mic name") }
+            if let p = s.agentPermissionMode, !Self.permissionModes.contains(p) { return .error(400, "permission mode not allowed") }
+            return Self.onMain {
+                if let v = s.speechModel { setSpeechModel(v) }
+                if let v = s.outputMode { config.outputMode = v }
+                if let v = s.polishModel { config.polishModel = v }
+                if let v = s.agentModel { config.agentModel = v.isEmpty ? nil : v }
+                if let v = s.quickModel { config.quickModel = v }
+                if let v = s.agentPermissionMode { config.agentPermissionMode = v }
+                if let v = s.preferredMic { config.preferredMic = v }
+                if let v = s.sounds { config.sounds = v }
+                if let v = s.replacements { config.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
+                if let v = s.vocabulary { config.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+                config.save()
+                rebuildMenu()
+                return .json(config)
+            }
+        default:
+            return .error(404, "not found")
+        }
+    }
+
+    // MARK: Menu
+
+    private func setIcon(recording: Bool) {
+        isRecording = recording
+        refreshChrome()
+    }
+
+    /// Menu-bar icon + menu: recording, Claude working, or idle.
+    private func refreshChrome() {
+        guard statusItem != nil else { return }
+        statusItem.button?.image = isRecording ? Self.radioIcon(tint: .systemRed)
+            : agentBusy ? Self.radioIcon(tint: .systemOrange) : Self.radioIcon(tint: nil)
+        rebuildMenu()
+    }
+
+    /// Font Awesome Free "walkie-talkie" (CC BY 4.0), 18 pt tall. Untinted = template, so it
+    /// follows the menu bar's light/dark appearance; tinted for recording / Claude working.
+    private static let radioSVG: NSImage? = {
+        let url = Bundle.main.url(forResource: "walkie-talkie", withExtension: "svg")
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/walkie-talkie.svg")
+        return NSImage(contentsOf: url)
+    }()
+
+    private static func radioIcon(tint: NSColor?) -> NSImage? {
+        guard let svg = radioSVG else { return NSImage(systemSymbolName: "radio", accessibilityDescription: "Ten4") }
+        let size = NSSize(width: 13.5, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            svg.draw(in: rect)
+            if let tint {
+                tint.set()
+                rect.fill(using: .sourceAtop)
+            }
+            return true
+        }
+        img.isTemplate = tint == nil
+        img.accessibilityDescription = "Ten4"
+        return img
+    }
+
+    private func showBusy() {
+        let what = agentRequest.map { "“\($0)”" } ?? "your last request"
+        hud.show("Claude is still working on \(what).\nSay “Hey Claude, stop” to cancel.", seconds: 4)
+    }
+
+    @objc private func cancelAgent() {
+        hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
+    }
+
+    private static let cancelRegex = try! NSRegularExpression(
+        pattern: #"^(?:stop|cancel|never ?mind|forget it|abort)\b[\s.!]*(?:that|it|this)?[\s.!]*$"#, options: .caseInsensitive)
+
+    static func isCancel(_ request: String) -> Bool {
+        cancelRegex.firstMatch(in: request, range: NSRange(location: 0, length: (request as NSString).length)) != nil
+    }
+
+    private func rebuildMenu() {
+        let menu = NSMenu()
+        statusLine.menu?.removeItem(statusLine) // an item can only live in one menu
+        menu.addItem(statusLine)
+        menu.addItem(.separator())
+        let hint = NSMenuItem(title: "Hold fn: dictate · fn+⇧: lock · Hold ⌃⌥: ask Claude", action: nil, keyEquivalent: "")
+        menu.addItem(hint)
+        if agentBusy {
+            let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Claude is working…"
+            menu.addItem(NSMenuItem(title: req, action: nil, keyEquivalent: ""))
+            add(menu, "Cancel Claude request", #selector(cancelAgent), key: ".")
+        }
+        menu.addItem(.separator())
+        for m in OutputMode.allCases {
+            let item = NSMenuItem(title: m.title, action: #selector(setOutputMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = m.rawValue
+            item.state = config.outputMode == m ? .on : .off
+            menu.addItem(item)
+        }
+        let speech = NSMenuItem(title: "Speech model", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for m in SpeechModel.allCases {
+            let item = NSMenuItem(title: m.title, action: #selector(pickSpeechModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = m.rawValue
+            item.toolTip = m.note
+            item.state = config.speechModel == m ? .on : .off
+            sub.addItem(item)
+        }
+        speech.submenu = sub
+        menu.addItem(speech)
+        menu.addItem(.separator())
+        add(menu, "Open Ten4…", #selector(openWeb), key: ",")
+        add(menu, "Open comparison report", #selector(openReport))
+        add(menu, "Open config…", #selector(openConfig))
+        add(menu, "Reload config", #selector(reloadConfig))
+        let login = add(menu, "Launch at login", #selector(toggleLogin))
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(.separator())
+        add(menu, "Quit Ten4", #selector(quit), key: "q")
+        statusItem.menu = menu
+    }
+
+    @discardableResult
+    private func add(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        menu.addItem(item)
+        return item
+    }
+
+    @objc private func setOutputMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = OutputMode(rawValue: raw) else { return }
+        config.outputMode = m
+        config.save()
+        rebuildMenu()
+    }
+
+    @objc private func pickSpeechModel(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = SpeechModel(rawValue: raw) else { return }
+        setSpeechModel(m)
+    }
+
+    @objc private func openWeb() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(WebServer.port)/")!) }
+    @objc private func openReport() { NSWorkspace.shared.open(Report.write()) }
+    @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }
+    @objc private func reloadConfig() {
+        let before = config.speechModel
+        config = Config.load()
+        if config.speechModel != before { loadSpeechModel() }
+        rebuildMenu()
+    }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func toggleLogin() {
+        config.launchAtLogin = SMAppService.mainApp.status != .enabled
+        config.save()
+        applyLaunchAtLogin()
+    }
+
+    /// Makes the login item match config.launchAtLogin (on by default).
+    private func applyLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if config.launchAtLogin, service.status != .enabled { try service.register() }
+            if !config.launchAtLogin, service.status == .enabled { try service.unregister() }
+        } catch {
+            hud.show("Launch at login: \(error.localizedDescription)", seconds: 4)
+        }
+        if config.launchAtLogin, service.status == .requiresApproval {
+            hud.show("Allow Ten4 under Login Items in System Settings", seconds: 6)
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        rebuildMenu()
+    }
+}
+
+// Test hook: `Ten4 --transcribe file.wav [--polish]` runs the pipeline without the mic or UI.
+// Test hook: `Ten4.app --args --stop-test out.txt` records 1 s from the preferred mic (input only)
+// five times and writes how long each part of stopping takes. Run through the app for its mic grant.
+if let i = CommandLine.arguments.firstIndex(of: "--stop-test"), i + 1 < CommandLine.arguments.count {
+    var lines: [String] = []
+    let cfg = Config.load()
+    for _ in 1...5 {
+        let r = Recorder()
+        do { try r.start(preferredMic: cfg.preferredMic) } catch { lines.append("start failed: \(error)"); break }
+        Thread.sleep(forTimeInterval: 1)
+        let t0 = Date()
+        let samples = r.stop()
+        lines.append("\(r.deviceName): stop \(Int(Date().timeIntervalSince(t0) * 1000)) ms, \(samples.count) frames @ \(Int(r.sampleRate))")
+    }
+    try? lines.joined(separator: "\n").write(toFile: CommandLine.arguments[i + 1], atomically: true, encoding: .utf8)
+    exit(0)
+}
+
+// Test hook: `Ten4 --numbers "number four" ...` prints each phrase after the spoken-number pass.
+if let i = CommandLine.arguments.firstIndex(of: "--numbers") {
+    for phrase in CommandLine.arguments[(i + 1)...] { print("\(phrase) → \(SpokenNumbers.apply(phrase))") }
+    exit(0)
+}
+
+/// Test hooks: `--speech-model parakeet-v3` picks the model (default: the one in config.json).
+func testSpeechModel() -> SpeechModel {
+    guard let i = CommandLine.arguments.firstIndex(of: "--speech-model"), i + 1 < CommandLine.arguments.count else {
+        return Config.load().speechModel
+    }
+    guard let m = SpeechModel(rawValue: CommandLine.arguments[i + 1]) else {
+        print("unknown speech model; one of: " + SpeechModel.allCases.map(\.rawValue).joined(separator: ", "))
+        exit(2)
+    }
+    return m
+}
+
+// Test hook: `Ten4 --batch list.txt [--trim-ms N]` transcribes every WAV listed (one path per line)
+// and prints "path<TAB>text". --trim-ms drops the last N ms first, to test a shorter mic tail.
+if let i = CommandLine.arguments.firstIndex(of: "--batch"), i + 1 < CommandLine.arguments.count {
+    let paths = ((try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? "")
+        .split(separator: "\n").map(String.init)
+    let trimMs = CommandLine.arguments.firstIndex(of: "--trim-ms").flatMap { Int(CommandLine.arguments[$0 + 1]) } ?? 0
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let t = Transcriber()
+            try await t.load(testSpeechModel())
+            for path in paths {
+                let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+                let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+                try file.read(into: buf)
+                let rate = file.processingFormat.sampleRate
+                let keep = max(0, Int(buf.frameLength) - Int(rate * Double(trimMs) / 1000))
+                let samples = Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: keep))
+                print("\(path)\t\(try await t.transcribe(samples: samples, sampleRate: rate))")
+            }
+        } catch {
+            print("error: \(error)")
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < CommandLine.arguments.count {
+    let url = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    let polish = CommandLine.arguments.contains("--polish")
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let t = Transcriber()
+            var t0 = Date()
+            try await t.load(testSpeechModel())
+            print("model load: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            let file = try AVAudioFile(forReading: url)
+            let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+            try file.read(into: buf)
+            let samples = Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: Int(buf.frameLength)))
+            print(String(format: "audio: %.1f s", Double(samples.count) / file.processingFormat.sampleRate))
+            for run in 1...3 {
+                t0 = Date()
+                let text = try await t.transcribe(samples: samples, sampleRate: file.processingFormat.sampleRate)
+                print("run \(run): \(Int(Date().timeIntervalSince(t0) * 1000)) ms → \(text)")
+            }
+            if polish {
+                let text = try await t.transcribe(samples: samples, sampleRate: file.processingFormat.sampleRate)
+                t0 = Date()
+                let p = try await Claude.polish(text, app: "Terminal", config: Config.load())
+                print("claude polish: \(Int(Date().timeIntervalSince(t0) * 1000)) ms → \(p)")
+            }
+        } catch {
+            print("error: \(error)")
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+// Test hook: `Ten4 --ha-match "turn off the office lights" ...` prints what the instant
+// Home Assistant path would do with each phrase, without calling any service.
+if let i = CommandLine.arguments.firstIndex(of: "--ha-match") {
+    let cfg = Config.load()
+    let ha = HomeAssistant(base: cfg.homeAssistantURL, tokenFile: cfg.homeAssistantTokenFile, maxKelvin: cfg.maxColorTempKelvin)
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        guard ha.isEnabled else { print("Home Assistant is off: set homeAssistantURL in \(Config.fileURL.path)"); exit(1) }
+        do { try await ha.refresh() } catch { print("error: \(error)") }
+        print("\(ha.lightCount) lights")
+        for phrase in CommandLine.arguments[(i + 1)...] {
+            if let c = ha.match(phrase) {
+                let calls = ha.bodies(c).map { b in
+                    let ids = (b["entity_id"] as? [String])?.joined(separator: ", ") ?? ""
+                    return "[\(c.service)\(b["transition"] != nil ? " transition 0" : "") \(ids)]"
+                }
+                print("\(phrase) → \(c.label) \(calls.joined(separator: " "))")
+            } else {
+                print("\(phrase) → Claude")
+            }
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+// One Ten4 at a time, whichever copy of the app or binary is launched: hold an exclusive
+// flock on a file in the support dir for the life of the process. The kernel drops it
+// when the process exits or crashes, so there is never a stale lock to clean up.
+// Placed after the test hooks so they still run alongside a live instance.
+try? FileManager.default.createDirectory(at: Config.supportDir, withIntermediateDirectories: true)
+let instanceLock = open(Config.supportDir.appendingPathComponent("instance.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+// Only "someone else holds it" stops the launch; any other failure starts without the guard (fail open).
+if instanceLock < 0 {
+    NSLog("Ten4 instance lock unavailable (open errno \(errno)); starting without the single-instance guard.")
+} else if flock(instanceLock, LOCK_EX | LOCK_NB) != 0 {
+    let err = errno
+    if err == EWOULDBLOCK {
+        NSLog("Ten4 is already running; this copy (pid \(getpid())) exits.")
+        exit(0)
+    }
+    NSLog("Ten4 instance lock failed (flock errno \(err)); starting without the single-instance guard.")
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

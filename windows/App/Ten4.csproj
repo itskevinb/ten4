@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Ten4</RootNamespace>
+    <AssemblyName>Ten4</AssemblyName>
+    <ApplicationIcon>Icons\idle.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <Version>0.3.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Ten4.Core.csproj" />
+    <PackageReference Include="NAudio.WinMM" Version="3.3.0" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <!-- Intel's OpenVINO 2026.4.1 runtime (CPU/GPU/NPU plugins + NPU compiler), repackaged from
+         storage.openvinotoolkit.org; Core/OpenVino.cs binds its C API for the NPU path. -->
+    <PackageReference Include="OpenVINO.runtime.win" Version="2026.4.1" />
+    <EmbeddedResource Include="Icons\*.ico" />
+  </ItemGroup>
+</Project>

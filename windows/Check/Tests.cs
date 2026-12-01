@@ -1,0 +1,247 @@
+using Ten4;
+
+/// <summary>`check test`: fast checks that need no model files. Prints each case; exit code 1 if any failed.</summary>
+static class Tests
+{
+    static int failures;
+
+    public static int Run()
+    {
+        Stitching();
+        ConfigParsing();
+        Markers();
+        FreshModelsDir();
+        ProbeCrash();
+        Timeouts();
+        Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+
+    static void Expect(string name, string expected, string actual)
+    {
+        var ok = expected == actual;
+        if (!ok) failures++;
+        Console.WriteLine(ok ? $"ok    {name}" : $"FAIL  {name}\n      expected: {expected}\n      actual:   {actual}");
+    }
+
+    // MARK: TokenStitch
+
+    const long Frame = 1280;                     // samples per encoder frame
+    const long OverlapStart = 13 * 16000;        // window 2 starts at 13 s (frame 162.5)
+    const long OverlapEnd = 15 * 16000;          // window 1 ends at 15 s (frame 187.5); middle = frame 175
+
+    static readonly List<string> Pieces = new();
+
+    static int Id(string piece)
+    {
+        var i = Pieces.IndexOf(piece);
+        if (i >= 0) return i;
+        Pieces.Add(piece);
+        return Pieces.Count - 1;
+    }
+
+    static List<(int Id, long At)> Tokens(IEnumerable<(string Piece, double Frame)> spec) =>
+        spec.Select(t => (Id(t.Piece), (long)(t.Frame * Frame))).ToList();
+
+    static string Text(IEnumerable<(int Id, long At)> tokens) =>
+        string.Concat(tokens.Select(t => Pieces[t.Id])).Replace('▁', ' ').Trim();
+
+    /// The speech, as (piece, frame); window 1 hears frames < 187.5, window 2 frames ≥ 162.5.
+    static readonly (string, double)[] Sentence =
+    {
+        ("▁so", 100), ("▁the", 160), ("▁quick", 164), ("▁bro", 168), ("wn", 170), ("▁fox", 172),
+        ("▁jump", 174), ("s", 176),  // straddles the middle (frame 175)
+        ("▁over", 180), ("▁the", 184), ("▁la", 189), ("zy", 191), ("▁dog", 195), ("▁today", 200),
+    };
+
+    static void Stitching()
+    {
+        var full = Text(Tokens(Sentence));
+        foreach (var drift in new[] { 0, 1, -1, 2, -2 })
+        {
+            var a = Tokens(Sentence.Where(t => t.Item2 < 187.5));
+            var b = Tokens(Sentence.Where(t => t.Item2 >= 162.5).Select(t => (t.Item1, t.Item2 + drift)));
+            TokenStitch.Join(a, b, OverlapStart, OverlapEnd, IsWordStart, Frame);
+            Expect($"stitch, {drift:+0;-0;0}-frame drift, word straddling the cut", full, Text(a));
+        }
+
+        // Gemini's case: "in" one frame before the middle, "the" on it, identical timestamps in both windows.
+        (string, double)[] inThe = { ("▁sat", 150), ("▁in", 174), ("▁the", 175), ("▁sun", 179), ("▁all", 190), ("▁day", 194) };
+        {
+            var a = Tokens(inThe.Where(t => t.Item2 < 187.5));
+            var b = Tokens(inThe.Where(t => t.Item2 >= 162.5));
+            TokenStitch.Join(a, b, OverlapStart, OverlapEnd, IsWordStart, Frame);
+            Expect("stitch, 'in the' at the middle, no drift", "sat in the sun all day", Text(a));
+        }
+
+        // Window 1 garbles its last word at the edge (cut-off audio); window 2 has it right.
+        {
+            var a = Tokens(Sentence.Where(t => t.Item2 < 185).Append(("▁lay", 186.5)));
+            var b = Tokens(Sentence.Where(t => t.Item2 >= 162.5));
+            TokenStitch.Join(a, b, OverlapStart, OverlapEnd, IsWordStart, Frame);
+            Expect("stitch, first window garbles its edge", full, Text(a));
+        }
+
+        // Silence across the overlap: nothing in common, the two halves just join.
+        {
+            var a = Tokens(new[] { ("▁hello", 120.0), ("▁there", 140.0) });
+            var b = Tokens(new[] { ("▁general", 196.0), ("▁ken", 200.0), ("obi", 202.0) });
+            TokenStitch.Join(a, b, OverlapStart, OverlapEnd, IsWordStart, Frame);
+            Expect("stitch, silence in the overlap", "hello there general kenobi", Text(a));
+        }
+
+        // No common tokens but speech in the overlap (the windows disagree): cut both at the middle on a word.
+        {
+            var a = Tokens(new[] { ("▁alpha", 150.0), ("▁beta", 170.0), ("▁gam", 178.0), ("ma", 180.0) });
+            var b = Tokens(new[] { ("▁bet", 169.0), ("▁gamma", 177.0), ("▁delta", 192.0) });
+            TokenStitch.Join(a, b, OverlapStart, OverlapEnd, IsWordStart, Frame);
+            Expect("stitch, windows disagree in the overlap", "alpha beta gamma delta", Text(a));
+        }
+    }
+
+    static bool IsWordStart(int id) => Pieces[id].StartsWith('▁');
+
+    // MARK: Config
+
+    static void ConfigParsing()
+    {
+        var c = Config.Parse("""{ "speechDevice": null, "speechModel": null, "modelsDir": null, "replacements": null, "claudePath": null }""");
+        var d = new Config();
+        Expect("config, nulls get defaults",
+            $"{d.SpeechDevice}|{d.SpeechModel}|{d.ModelsDir}|0|", $"{c.SpeechDevice}|{c.SpeechModel}|{c.ModelsDir}|{c.Replacements.Count}|{c.ClaudePath}");
+
+        var legacy = Config.Parse("""{ "modelDir": "/data/ten4/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+        Expect("config, 0.2 modelDir → modelsDir", "/data/ten4", legacy.ModelsDir);
+        Expect("config, modelDir isn't written back", "False", legacy.ToJson().Contains("\"modelDir\"").ToString());
+
+        var renamed = Config.Parse("""{ "modelDir": "/data/my-parakeet" }""");
+        Expect("config, renamed 0.2 folder left alone", d.ModelsDir, renamed.ModelsDir);
+
+        var both = Config.Parse("""{ "modelDir": "/old/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "modelsDir": "/new" }""");
+        Expect("config, modelsDir wins over modelDir", "/new", both.ModelsDir);
+    }
+
+    // MARK: Crash markers
+
+    static void Markers()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ten4-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var v2npu = CrashMarkers.Key(SpeechModels.V2, "npu");
+            File.WriteAllLines(Path.Combine(dir, $"openvino-loading-{v2npu}.txt"), new[] { "999999 1", "Parakeet v2 on the NPU" });
+            Expect("marker, left by a dead process = crashed", "Parakeet v2 on the NPU", CrashMarkers.Crashed(dir, v2npu) ?? "null");
+            Expect("marker, only blocks its own model+device", "null", CrashMarkers.Crashed(dir, CrashMarkers.Key(SpeechModels.V2, "gpu")) ?? "null");
+
+            var v3npu = CrashMarkers.Key(SpeechModels.V3, "npu");
+            using (CrashMarkers.Hold(dir, v3npu, "Parakeet v3 on the NPU"))
+                Expect("marker, held by this process isn't a crash", "null", CrashMarkers.Crashed(dir, v3npu) ?? "null");
+            Expect("marker, removed when the load ends", "False", File.Exists(Path.Combine(dir, $"openvino-loading-{v3npu}.txt")).ToString());
+
+            CrashMarkers.Hold(dir, v3npu, "Parakeet v3 on the NPU");  // a load still running at Quit
+            CrashMarkers.ReleaseAll();
+            Expect("marker, removed on Quit/shutdown", "False", File.Exists(Path.Combine(dir, $"openvino-loading-{v3npu}.txt")).ToString());
+
+            // Load skips the crashed attempt and says why; picking the device again (retryAfterCrash) clears it.
+            var tried = new List<string>();
+            var reason = "";
+            try
+            {
+                Transcriber.Load("parakeet-v2", "npu", dir, 0, (m, f) => { tried.Add(f.Dir); throw new Ten4Exception("not downloaded"); });
+            }
+            catch (Ten4Exception e) { reason = e.Message; }
+            Expect("load, crashed NPU attempt skipped", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", string.Join(",", tried));
+            Expect("load, says it crashed last time", "True", reason.Contains("crashed while loading Parakeet v2 on the NPU").ToString());
+            tried.Clear();
+            try { Transcriber.Load("parakeet-v2", "npu", dir, 0, (m, f) => { tried.Add(f.Dir); throw new Ten4Exception("not downloaded"); }, retryAfterCrash: true); }
+            catch (Ten4Exception e) { reason = e.Message; }
+            // This machine has no NPU: the retried attempt runs and fails on that, before fetching the NPU build.
+            Expect("load, retry after crash tries the NPU again", "True", (reason.Contains("Parakeet v2 on the NPU failed: OpenVINO found no NPU")
+                                                                         && !reason.Contains("crashed")).ToString());
+            Expect("load, no NPU = NPU build not downloaded", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", string.Join(",", tried));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    /// The device enumeration itself crashed last time: neither auto nor a named npu/gpu may run it again
+    /// (or fetch the NPU build) until the device is picked again.
+    static void ProbeCrash()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ten4-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var marker = Path.Combine(dir, "openvino-loading-npu-check.txt");
+        try
+        {
+            foreach (var device in new[] { "npu", "gpu", "auto" })
+            {
+                Transcriber.ForgetDevices();
+                File.WriteAllLines(marker, new[] { "999999 1", "the NPU check" });
+                var tried = new List<string>();
+                var reason = "";
+                try { Transcriber.Load("parakeet-v2", device, dir, 0, (m, f) => { tried.Add(f.Dir); throw new Ten4Exception("not downloaded"); }); }
+                catch (Ten4Exception e) { reason = e.Message; }
+                Expect($"probe crash, {device}: says so", "True", reason.Contains("crashed during the NPU check").ToString());
+                Expect($"probe crash, {device}: no NPU build fetched", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", string.Join(",", tried));
+                Expect($"probe crash, {device}: enumeration not rerun (marker untouched)", "999999 1", File.ReadLines(marker).First());
+            }
+            Transcriber.ForgetDevices();
+            File.WriteAllLines(marker, new[] { "999999 1", "the NPU check" });
+            Expect("probe crash, PlannedDevice npu → cpu", "cpu", Transcriber.PlannedDevice(SpeechModels.V2, "npu", dir));
+            var retried = "";
+            try { Transcriber.Load("parakeet-v2", "npu", dir, 0, (m, f) => throw new Ten4Exception("not downloaded"), retryAfterCrash: true); }
+            catch (Ten4Exception e) { retried = e.Message; }
+            Expect("probe crash, retry asks OpenVINO again", "True", (!retried.Contains("crashed") && retried.Contains("OpenVINO found no NPU")).ToString());
+            Expect("probe crash, retry leaves no marker", "False", File.Exists(marker).ToString());
+            Expect("PlannedDevice, named npu with no NPU here → cpu", "cpu", Transcriber.PlannedDevice(SpeechModels.V2, "npu", dir));
+        }
+        finally
+        {
+            Transcriber.ForgetDevices();
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// HttpClient's timeout is a TaskCanceledException with nothing cancelled: a failure that falls back, not a
+    /// user cancel. A real cancel still stops the load.
+    static void Timeouts()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ten4-check-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var tried = new List<string>();
+            var reason = "";
+            try
+            {
+                Transcriber.Load("parakeet-ultra", "cpu", dir, 0, (m, f) =>
+                {
+                    tried.Add(f.Dir);
+                    if (m == SpeechModels.Ultra) throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 1800 seconds elapsing.");
+                    throw new Ten4Exception("not downloaded");
+                });
+            }
+            catch (Ten4Exception e) { reason = e.Message; }
+            Expect("timeout, falls back to v2 on the CPU", "sherpa-onnx-nemo-parakeet-ultra-int8,sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", string.Join(",", tried));
+            Expect("timeout, reported", "True", reason.Contains("Parakeet Ultra on the CPU failed: The request was canceled due to the configured HttpClient.Timeout").ToString());
+
+            using var cts = new CancellationTokenSource();
+            var outcome = "";
+            try { Transcriber.Load("parakeet-ultra", "cpu", dir, 0, (m, f) => { cts.Cancel(); cts.Token.ThrowIfCancellationRequested(); }, cancel: cts.Token); }
+            catch (OperationCanceledException) { outcome = "cancelled"; }
+            catch (Exception e) { outcome = e.GetType().Name; }
+            Expect("cancel, stops the load (no fallback)", "cancelled", outcome);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    /// Finding 1: a models dir that doesn't exist yet (fresh machine) must not blow up before the download.
+    static void FreshModelsDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ten4-check-" + Guid.NewGuid().ToString("N"), "models");
+        var error = "";
+        try { Transcriber.Load("parakeet-v2", "npu", dir, 0, (m, f) => throw new Ten4Exception("not downloaded"), retryAfterCrash: true); }
+        catch (Exception e) { error = e.GetType().Name; }
+        Expect("load, fresh machine with no models dir reaches the download", "Ten4Exception", error);
+        Directory.Delete(Path.GetDirectoryName(dir)!, true);
+    }
+}

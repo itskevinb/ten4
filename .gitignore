@@ -1,0 +1,7 @@
+.build/
+build/
+.swiftpm/
+windows/models/
+windows/**/bin/
+windows/**/obj/
+windows/dist/

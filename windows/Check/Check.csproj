@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Ten4.Core.csproj" />
+  </ItemGroup>
+  <!-- OpenVINO's native runtime so `check stt` can run the OpenVINO path on this machine's CPU. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">
+    <PackageReference Include="OpenVINO.runtime.win" Version="2026.4.1" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != 'win-x64' And $([MSBuild]::IsOSPlatform('OSX'))">
+    <PackageReference Include="OpenVINO.runtime.macos-arm64" Version="2026.4.1" />
+  </ItemGroup>
+</Project>

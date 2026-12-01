@@ -1,0 +1,160 @@
+import Foundation
+import FluidAudio
+
+/// What a dictation pastes.
+/// - local:   on-device Parakeet text, pasted straight away
+/// - claude:  Parakeet text cleaned up by `claude -p`, pasted when Claude answers
+/// - compare: pastes the local text, runs Claude in the background, logs both for the report
+enum OutputMode: String, Codable, CaseIterable {
+    case local, claude, compare
+
+    var title: String {
+        switch self {
+        case .local: return "Local only (Parakeet)"
+        case .claude: return "Claude polish (waits for Claude)"
+        case .compare: return "Compare (paste local, log Claude)"
+        }
+    }
+}
+
+/// On-device speech-to-text model. All are Parakeet TDT variants that FluidAudio runs on the
+/// Neural Engine through the same AsrManager path; each downloads once from HuggingFace on first use.
+enum SpeechModel: String, Codable, CaseIterable {
+    case parakeetV2 = "parakeet-v2"
+    case parakeetV3 = "parakeet-v3"
+    case parakeetUltra = "parakeet-ultra"
+    case phonon2 = "phonon-2"
+    case parakeet110m = "parakeet-110m"
+
+    var title: String {
+        switch self {
+        case .parakeetV2: return "Parakeet v2"
+        case .parakeetV3: return "Parakeet v3"
+        case .parakeetUltra: return "Parakeet Ultra"
+        case .phonon2: return "Phonon-2"
+        case .parakeet110m: return "Parakeet 110M"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .parakeetV2: return "English, 0.6B. The original and tested default."
+        case .parakeetV3: return "25 European languages, 0.6B."
+        case .parakeetUltra: return "v3 with extra full-precision training (moondream), 0.6B."
+        case .phonon2: return "English-only re-training of v3 (Fermion Research), 0.6B."
+        case .parakeet110m: return "English, 110M. Smallest and fastest, least accurate."
+        }
+    }
+
+    var version: AsrModelVersion {
+        switch self {
+        case .parakeetV2: return .v2
+        case .parakeetV3: return .v3
+        case .parakeetUltra: return .ultra
+        case .phonon2: return .phonon2
+        case .parakeet110m: return .tdtCtc110m
+        }
+    }
+}
+
+struct Config: Codable {
+    var outputMode: OutputMode = .compare
+    var speechModel: SpeechModel = .parakeetV2
+    var claudePath: String = NSHomeDirectory() + "/.local/bin/claude"
+    var polishModel: String = "sonnet"
+    /// nil = whatever Claude Code's default model is.
+    var agentModel: String? = nil
+    /// First, fast attempt at agent requests; hands off to agentModel with full context when needed.
+    var quickModel: String = "haiku"
+    var agentPermissionMode: String = "auto"
+    /// Substring match against input device names; empty = the system default input.
+    var preferredMic: String = ""
+    /// Start/stop sounds. Off by default.
+    var sounds: Bool = false
+    var launchAtLogin: Bool = true
+    /// Light commands go straight to Home Assistant (no Claude). Empty = Home Assistant features off.
+    /// The long-lived access token lives in homeAssistantTokenFile (chmod 600), never in this file.
+    var homeAssistantURL: String = ""
+    var homeAssistantTokenFile: String = "~/.config/ten4/ha-token"
+    /// Colour temperatures Ten4 sends to Home Assistant are capped at this many kelvin (warm light). 0 = no cap.
+    var maxColorTempKelvin: Int = 3500
+    /// Hands-free (double-tap) recordings stop after this much quiet once you've spoken. 0 = off.
+    var silenceStopSeconds: Double = 2.5
+    /// Case-insensitive find → replace applied to local text.
+    var replacements: [String: String] = [
+        "claude code": "Claude Code", "home assistant": "Home Assistant",
+    ]
+    /// Spellings the Claude polish should prefer.
+    var vocabulary: [String] = ["Claude", "Claude Code", "Home Assistant"]
+
+    init() {}
+
+    // Every key optional so an older config.json still loads after new settings are added.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Config()
+        outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? d.outputMode
+        // An unknown name (hand-edited, or from a newer build) falls back to the default instead of failing the whole file.
+        speechModel = (try? c.decodeIfPresent(SpeechModel.self, forKey: .speechModel)) ?? d.speechModel
+        claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? d.claudePath
+        polishModel = try c.decodeIfPresent(String.self, forKey: .polishModel) ?? d.polishModel
+        agentModel = try c.decodeIfPresent(String.self, forKey: .agentModel) ?? d.agentModel
+        quickModel = try c.decodeIfPresent(String.self, forKey: .quickModel) ?? d.quickModel
+        agentPermissionMode = try c.decodeIfPresent(String.self, forKey: .agentPermissionMode) ?? d.agentPermissionMode
+        preferredMic = try c.decodeIfPresent(String.self, forKey: .preferredMic) ?? d.preferredMic
+        sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? d.sounds
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        homeAssistantURL = try c.decodeIfPresent(String.self, forKey: .homeAssistantURL) ?? d.homeAssistantURL
+        homeAssistantTokenFile = try c.decodeIfPresent(String.self, forKey: .homeAssistantTokenFile) ?? d.homeAssistantTokenFile
+        maxColorTempKelvin = try c.decodeIfPresent(Int.self, forKey: .maxColorTempKelvin) ?? d.maxColorTempKelvin
+        silenceStopSeconds = try c.decodeIfPresent(Double.self, forKey: .silenceStopSeconds) ?? d.silenceStopSeconds
+        replacements = try c.decodeIfPresent([String: String].self, forKey: .replacements) ?? d.replacements
+        vocabulary = try c.decodeIfPresent([String].self, forKey: .vocabulary) ?? d.vocabulary
+    }
+
+    static let supportDir: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Ten4", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    static var fileURL: URL { supportDir.appendingPathComponent("config.json") }
+
+    static func load() -> Config {
+        if let data = try? Data(contentsOf: fileURL),
+           let cfg = try? JSONDecoder().decode(Config.self, from: data) {
+            cfg.save() // writes back any newly added keys
+            return cfg
+        }
+        let cfg = Config()
+        cfg.save()
+        return cfg
+    }
+
+    func save() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(self) { try? data.write(to: Config.fileURL, options: .atomic) }
+    }
+
+    /// Whole words only, longest phrase first, so "claude code" wins over "claude"
+    /// and "claude" never touches "Claudette". Each fix sees the original wording, not earlier fixes.
+    func applyReplacements(_ text: String) -> String {
+        let fixes = replacements.filter { !$0.key.isEmpty }
+            .sorted { $0.key.count != $1.key.count ? $0.key.count > $1.key.count : $0.key < $1.key }
+        guard !fixes.isEmpty else { return text }
+        let pattern = fixes.map { "\\b" + NSRegularExpression.escapedPattern(for: $0.key) + "\\b" }.joined(separator: "|")
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return text }
+        let ns = text as NSString
+        var out = ""
+        var last = 0
+        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            let found = ns.substring(with: m.range)
+            out += fixes.first { $0.key.compare(found, options: .caseInsensitive) == .orderedSame }?.value ?? found
+            last = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: last)
+    }
+}
