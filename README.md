@@ -24,9 +24,11 @@ swift build -c release          # binary at .build/release/Ten4
 sh scripts/build.sh             # builds Ten4.app, signs it and installs it to ~/Applications
 ```
 
-`scripts/build.sh` signs with the identity in `SIGN_ID` (default `Apple Development`). A stable signing identity
-keeps the Microphone and Accessibility permissions across rebuilds; an ad-hoc build (`SIGN_ID=-`) works but macOS
-asks again after every rebuild. On first launch, grant Microphone and Accessibility (used to paste and to read
+`scripts/build.sh` signs with `SIGN_ID` if you set it (a name or SHA-1 from `security find-identity -v -p codesigning`);
+otherwise with the identity that signed the installed `~/Applications/Ten4.app`, otherwise with your only "Apple
+Development" identity (with several it lists them and stops: set `SIGN_ID`). A stable signing identity keeps the
+Microphone and Accessibility permissions across rebuilds; an ad-hoc build (`SIGN_ID=-`) works but macOS asks again
+after every rebuild. On first launch, grant Microphone and Accessibility (used to paste and to read
 the hotkeys). The speech model downloads from Hugging Face on first use.
 
 - **Hold fn**: dictate into the focused app. **fn+Shift** (or add Shift while holding fn): lock, so it keeps

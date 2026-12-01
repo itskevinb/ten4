@@ -7,16 +7,26 @@ static class Tests
 
     public static int Run()
     {
+        RealOpenVino();
         // The load checks below are written for a machine with no NPU/GPU; a real one (Intel AI Boost) would change
         // every answer, so OpenVINO's device list is faked. NpuPresent swaps in one with an NPU.
-        Transcriber.FakeDevices = () => new() { "CPU" };
-        Stitching();
-        ConfigParsing();
-        Markers();
-        FreshModelsDir();
-        ProbeCrash();
-        NpuPresent();
-        Timeouts();
+        var real = Transcriber.FakeDevices;
+        try
+        {
+            Transcriber.FakeDevices = () => new() { "CPU" };
+            Stitching();
+            ConfigParsing();
+            Markers();
+            FreshModelsDir();
+            ProbeCrash();
+            NpuPresent();
+            Timeouts();
+        }
+        finally
+        {
+            Transcriber.FakeDevices = real;
+            Transcriber.ForgetDevices();
+        }
         Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
     }
@@ -126,13 +136,44 @@ static class Tests
 
         var atRoot = Config.Parse("""{ "modelDir": "/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/" }""");
         Expect("config, 0.2 modelDir at the root → /", "/", atRoot.ModelsDir);
+        var doubled = Config.Parse("""{ "modelDir": "//sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+        Expect("config, 0.2 modelDir under // → /", "/", doubled.ModelsDir);
+        var inner = Config.Parse("""{ "modelDir": "/data//ten4/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+        Expect("config, 0.2 modelDir keeps the rest as written", "/data//ten4", inner.ModelsDir);
         if (OperatingSystem.IsWindows())
         {
             var windows = Config.Parse("""{ "modelDir": "D:\\data\\ten4\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
             Expect(@"config, 0.2 Windows modelDir → modelsDir", @"D:\data\ten4", windows.ModelsDir);
             var drive = Config.Parse("""{ "modelDir": "D:\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
             Expect(@"config, 0.2 modelDir at a drive root → D:\", @"D:\", drive.ModelsDir);
+            var driveDoubled = Config.Parse("""{ "modelDir": "D:\\\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+            Expect(@"config, 0.2 modelDir under D:\\ → D:\", @"D:\", driveDoubled.ModelsDir);
+            var mixed = Config.Parse("""{ "modelDir": "D:/\\sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
+            Expect(@"config, 0.2 modelDir under D:/\ → D:/", "D:/", mixed.ModelsDir);
         }
+    }
+
+    // MARK: OpenVINO
+
+    /// The rest fakes the device list; this calls the real binding once so a broken P/Invoke (renamed entry point,
+    /// wrong struct layout) still shows up. It only asserts that the calls return.
+    static void RealOpenVino()
+    {
+        var version = OpenVino.RuntimeVersion();
+        if (version == null)
+        {
+            Console.WriteLine("skip  openvino, real runtime: native library not loadable here");
+            return;
+        }
+        var outcome = "returned";
+        try
+        {
+            using var core = new OpenVino.Core();
+            var devices = core.Devices();
+            Console.WriteLine($"      OpenVINO {version.Split('-')[0]}: {string.Join(", ", devices)}");
+        }
+        catch (Exception e) { outcome = $"{e.GetType().Name}: {e.Message}"; }
+        Expect("openvino, real RuntimeVersion + Core.Devices", "returned", outcome);
     }
 
     // MARK: Crash markers

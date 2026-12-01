@@ -72,12 +72,14 @@ public sealed class Config
     }
 
     /// The folder above a 0.2 modelDir, cut from the text as written: Path.GetDirectoryName would turn '/' into '\'
-    /// on Windows. "/data/ten4/x" → "/data/ten4", "C:\x" → "C:\", "/x" → "/", "x" → "" (none).
+    /// on Windows. "/data/ten4/x" → "/data/ten4", "C:\x" → "C:\", "/x" → "/", "x" → "" (none). A root keeps only
+    /// its first separator ("D:\\x" → "D:\", "//x" → "/").
     static string LegacyParent(string path)
     {
         var withSeparator = path[..^Path.GetFileName(path).Length];
         var parent = withSeparator.TrimEnd('\\', '/');
-        return parent.Length == 0 || parent.EndsWith(':') ? withSeparator : parent;
+        if (parent.Length > 0 && !parent.EndsWith(':')) return parent;
+        return withSeparator.Length > parent.Length ? withSeparator[..(parent.Length + 1)] : withSeparator;
     }
 
     public void Save()
