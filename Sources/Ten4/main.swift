@@ -976,6 +976,13 @@ if instanceLock < 0 {
     NSLog("Ten4 instance lock failed (flock errno \(err)); starting without the single-instance guard.")
 }
 
+QuitWatch.install()
+// With no windows open, AppKit counts Ten4 as idle and lets the system quit it whenever it likes
+// (automatic termination). Ten4 sits in the menu bar waiting for a hotkey, so opt out of that and of
+// sudden termination; Info.plist says the same.
+ProcessInfo.processInfo.disableAutomaticTermination("Ten4 waits in the menu bar for the dictation hotkey")
+ProcessInfo.processInfo.disableSuddenTermination()
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

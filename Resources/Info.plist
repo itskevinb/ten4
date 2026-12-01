@@ -24,5 +24,9 @@
 	<string>Ten4 lets Claude control apps like Spotify when you ask it to by voice.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ten4 listens while you hold the dictation key and transcribes on this Mac.</string>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
 </dict>
 </plist>
