@@ -38,9 +38,12 @@ protocol Pasteboard {
 extension NSPasteboard: Pasteboard {}
 
 final class Paster {
+    private let hotkeys: Hotkeys
+    init(hotkeys: Hotkeys) { self.hotkeys = hotkeys }
+
     lazy var board: Pasteboard = NSPasteboard.general
     var post = Paster.postKey
-    var tick: () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }
+    var tick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }
     var schedule: (DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: $0) }
 
     static let eventTag: Int64 = 0x54454e34
@@ -66,7 +69,8 @@ final class Paster {
 
     @MainActor static func probe(count: () -> Int, validate: () -> Bool, copy: () -> Bool,
                                   read: () -> String?, restoreOriginal: (Int) -> Void,
-                                  tick: () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) async -> String? {
+                                  unsettled: (Int) -> Void = { _ in },
+                                  tick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) async -> String? {
         let before = count()
         guard validate(), count() == before, copy() else { return nil }
         // Copy may clear, declare types and supply data in separate steps.
@@ -86,24 +90,79 @@ final class Paster {
             restoreOriginal(observed)
             return text
         }
+        if observed != before { unsettled(observed) }
         return nil
     }
 
-    @MainActor func copySelection(_ validate: () -> Bool) async -> String? {
+    private struct ClipboardChanged: Error {}
+
+    @MainActor func copySelection(_ validate: @escaping () -> Bool) async throws -> String? {
+        revision += 1
         let pb = board
         let before = pb.changeCount, ticket = revision
         let original = lease.original(before) { snapshot(pb) }
-        guard pb.changeCount == before else { return nil }
+        guard pb.changeCount == before else { throw ClipboardChanged() }
         // A pending paste restoration must not be mistaken for a late Copy.
         let pending = restoreWork
         pending?.cancel()
-        defer { if pending != nil && revision == ticket { restore() } }
-        return await Self.probe(count: { pb.changeCount }, validate: {
-            ticket == revision && validate()
-        }, copy: { post(8) }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
+        var atTyping: Int?
+        var shortcut = false
+        hotkeys.duringCopy = { possibleCopy in
+            if possibleCopy { shortcut = true }
+            else if atTyping == nil { atTyping = pb.changeCount }
+        }
+        defer { hotkeys.duringCopy = nil }
+        var posted = false, restored = false, unsettled: Int?
+        let text = await Self.probe(count: { pb.changeCount }, validate: {
+            ticket == revision && !shortcut && validate()
+        }, copy: {
+            posted = post(8)
+            return posted
+        }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
             lease.own(observed, original: original)
             restore()
-        }, tick: tick)
+            restored = true
+        }, unsettled: { unsettled = $0 }, tick: tick)
+        if restored { return text }
+        guard ticket == revision else { throw ClipboardChanged() }
+        let current = pb.changeCount
+        if current == unsettled && !shortcut && atTyping == nil {
+            watchLateCopy(before: before, original: original, validate: validate)
+        } else if current != before {
+            // Restore only the exact change already present at the first typed key.
+            guard posted, !shortcut, current == atTyping else { throw ClipboardChanged() }
+            lease.own(current, original: original)
+            restore()
+        } else {
+            if pending != nil { restore() }
+            if posted && !shortcut && atTyping == nil {
+                watchLateCopy(before: pb.changeCount, original: pending == nil ? original : nil, validate: validate)
+            }
+        }
+        if shortcut { throw ClipboardChanged() }
+        return nil
+    }
+
+    // The request has finished waiting. Never read or forward a late selection.
+    @MainActor private func watchLateCopy(before: Int, original: [NSPasteboardItem]?, validate: @escaping () -> Bool) {
+        let ticket = revision, input = hotkeys.lastInput
+        Task { @MainActor in
+            // Items already written by a pending restore cannot be written twice.
+            guard ticket == revision, original != nil || board.changeCount == before else { return }
+            let saved = original ?? snapshot(board)
+            for _ in 0..<400 {
+                await tick()
+                guard revision == ticket, hotkeys.lastInput == input else { return }
+                let observed = board.changeCount
+                guard observed != before else { continue }
+                for _ in 0..<3 { await tick() }
+                guard revision == ticket, hotkeys.lastInput == input, validate(),
+                      board.changeCount == observed else { return }
+                lease.own(observed, original: saved)
+                restore()
+                return
+            }
+        }
     }
 
     func paste(_ text: String, validate: () -> Bool) -> Delivery {
