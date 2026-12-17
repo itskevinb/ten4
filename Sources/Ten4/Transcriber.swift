@@ -14,7 +14,6 @@ actor Transcriber {
     private static let configureRegistry: Void = { ModelRegistry.revisionOverrides = revisions }()
 
     private var manager: AsrManager?
-    private let converter = AudioConverter()
     /// The model dictations are using right now.
     private(set) var loaded: SpeechModel?
     /// The most recent load request; an older load that finishes later is thrown away.
@@ -48,6 +47,15 @@ actor Transcriber {
     }
 
     func recognize(samples: [Float], sampleRate: Double) async throws -> (text: String, model: String) {
+        var s16 = try Self.convert(samples, sampleRate: sampleRate)
+        // Parakeet wants at least a second of audio; pad short clips with silence.
+        if s16.count < 16_000 { s16 += [Float](repeating: 0, count: 16_000 - s16.count) }
+        guard let manager, let loaded else { throw Ten4Error.notReady }
+        return (try await Self.transcribe16k(s16, with: manager), loaded.rawValue)
+    }
+
+    static func convert(_ samples: [Float], sampleRate: Double) throws -> [Float] {
+        if samples.isEmpty || sampleRate == 16_000 { return samples }
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
         else { throw Ten4Error.audio("could not build buffer") }
@@ -55,11 +63,7 @@ actor Transcriber {
         samples.withUnsafeBufferPointer { src in
             buffer.floatChannelData![0].update(from: src.baseAddress!, count: samples.count)
         }
-        var s16 = try converter.resampleBuffer(buffer)
-        // Parakeet wants at least a second of audio; pad short clips with silence.
-        if s16.count < 16_000 { s16 += [Float](repeating: 0, count: 16_000 - s16.count) }
-        guard let manager, let loaded else { throw Ten4Error.notReady }
-        return (try await Self.transcribe16k(s16, with: manager), loaded.rawValue)
+        return try AudioConverter().resampleBuffer(buffer)
     }
 
     private static func transcribe16k(_ s16: [Float], with manager: AsrManager) async throws -> String {

@@ -6,7 +6,7 @@ import CoreAudio
 final class Recorder {
     private var generation = 0
     private(set) var interrupted = false
-    static func compatible(frames: Int, old: Double, new: Double) -> Bool { frames == 0 || old == new }
+    private var segments: [([Float], Double)] = []
 
     private var engine: AVAudioEngine?
     private let lock = NSLock()
@@ -31,7 +31,7 @@ final class Recorder {
                                               &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
             if status == noErr { deviceName = name }
         }
-        lock.lock(); samples.removeAll(keepingCapacity: true); vad = VoiceActivity(); restarts = 0; lock.unlock()
+        lock.lock(); segments.removeAll(); samples.removeAll(keepingCapacity: true); vad = VoiceActivity(); restarts = 0; lock.unlock()
         try installAndStart(engine)
         self.engine = engine
         // Belt and braces: if the engine still stops itself mid-recording (device reconfigured), restart it
@@ -41,15 +41,18 @@ final class Recorder {
         ) { [weak self, weak engine] _ in
             guard let self, let engine, self.engine === engine, !engine.isRunning else { return }
             engine.inputNode.removeTap(onBus: 0)
-            do {
-                try self.installAndStart(engine)
-                self.lock.lock(); self.restarts += 1; self.lock.unlock()
-                NSLog("Ten4 mic: engine stopped by a device configuration change; restarted")
-            } catch {
-                self.interrupted = true
-                self.engine = nil
-                NSLog("Ten4 mic: restart after configuration change failed: \(error)")
-            }
+            self.restart { try self.installAndStart(engine) }
+        }
+    }
+
+    func restart(_ start: () throws -> Void) {
+        do {
+            try start()
+            restarts += 1
+        } catch {
+            interrupted = true
+            engine = nil
+            NSLog("Ten4 mic: restart after configuration change failed: \(error)")
         }
     }
 
@@ -66,9 +69,9 @@ final class Recorder {
         lock.lock()
         generation += 1
         let ticket = generation
-        guard Self.compatible(frames: samples.count, old: sampleRate, new: format.sampleRate) else {
-            lock.unlock()
-            throw Ten4Error.audio("microphone rate changed")
+        if sampleRate != format.sampleRate && !samples.isEmpty {
+            segments.append((samples, sampleRate))
+            samples = []
         }
         sampleRate = format.sampleRate
         lock.unlock()
@@ -104,7 +107,7 @@ final class Recorder {
     /// Frames captured so far; grows each time the tap delivers a buffer.
     var capturedFrames: Int {
         lock.lock(); defer { lock.unlock() }
-        return samples.count
+        return segments.reduce(samples.count) { $0 + $1.0.count }
     }
 
     /// Stops and returns everything captured.
@@ -119,9 +122,20 @@ final class Recorder {
         engine = nil
         lock.lock(); defer { lock.unlock() }
         generation += 1
-        let out = samples
-        samples.removeAll()
-        return out
+        defer { samples = []; segments = [] }
+        guard !segments.isEmpty else { return samples }
+        do {
+            let joined = try Self.join(segments + [(samples, sampleRate)])
+            sampleRate = 16_000
+            return joined
+        } catch {
+            interrupted = true
+            return []
+        }
+    }
+
+    static func join(_ segments: [([Float], Double)]) throws -> [Float] {
+        try segments.flatMap { try Transcriber.convert($0.0, sampleRate: $0.1) }
     }
 
     // MARK: CoreAudio device lookup

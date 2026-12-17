@@ -37,9 +37,15 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(events, [1, 2])
     }
 
-    func testRateChange() {
-        XCTAssertTrue(Recorder.compatible(frames: 0, old: 48000, new: 44100))
-        XCTAssertFalse(Recorder.compatible(frames: 1024, old: 48000, new: 44100))
+    func testRateChange() throws {
+        let samples = try Recorder.join([([Float](repeating: 0.5, count: 4800), 48000),
+                                         ([Float](repeating: -0.5, count: 4410), 44100)])
+        XCTAssertEqual(samples.count, 3200, accuracy: 50)
+        XCTAssertGreaterThan(samples[800], 0.1)
+        XCTAssertLessThan(samples[2400], -0.1)
+        let recorder = Recorder()
+        recorder.restart { throw Ten4Error.audio("fake failure") }
+        XCTAssertTrue(recorder.interrupted)
     }
 
     func testChildDeadline() async {
