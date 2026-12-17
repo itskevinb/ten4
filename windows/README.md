@@ -14,6 +14,8 @@ No Home Assistant or Spotify control on Windows yet.
 - **Tray → Disable spoken trigger** keeps spoken greetings in dictation. By default the trigger
   accepts misheard names only with “hey”, “hay”, “hate” or “heh”. “Claude” still accepts all greetings.
 - If the foreground app, window or identifiable control changed, the result stays on the clipboard.
+  Ten4 retries a missing foreground window during recording and briefly before paste. If either
+  window is still unknown, it leaves the result on the clipboard.
   **Copy last result** retries copying after a failed paste. A sent shortcut cannot confirm insertion.
   If a press comes while the previous recording is stopping, the panel asks you to try again.
 - **Tray → Speech model** picks the model (Parakeet v2, v3, Ultra) and where it runs (auto, NPU, Intel GPU,
