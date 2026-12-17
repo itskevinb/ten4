@@ -133,7 +133,8 @@ public static class SpokenNumbers
                     || (Joins(i+1) && Word(i+2) is "am" or "pm");
                 var age = Joins(i+1) && Word(i+2) == "year" && Joins(i+2) && Word(i+3) is "old" or "olds";
                 var past = i > 0 && Joins(i-1) && Word(i-1) == "past";
-                if (!age && !past) found = (clock ? "10:04" : "10-4", i + 2);
+                if (age) found = ("10 four-year-" + Word(i+3), i + 4);
+                else if (!past) found = (clock ? "10:04" : "10-4", i + 2);
             }
             if (found is null && Number(i) is var (value, next))
             {

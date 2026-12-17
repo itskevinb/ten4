@@ -103,7 +103,8 @@ enum SpokenNumbers {
                     || (joins(k+1) && ["am", "pm"].contains(word(k+2) ?? ""))
                 let age = joins(k+1) && word(k+2) == "year" && joins(k+2) && ["old", "olds"].contains(word(k+3) ?? "")
                 let past = k > 0 && joins(k-1) && word(k-1) == "past"
-                if !age && !past { found = (clock ? "10:04" : "10-4", k + 2) }
+                if age { found = ("10 four-year-" + tokens[k+3].word, k + 4) }
+                else if !past { found = (clock ? "10:04" : "10-4", k + 2) }
             }
             if found == nil, let (value, next) = number(k) {
                 var text = String(value), end = next
