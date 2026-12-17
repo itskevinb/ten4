@@ -58,6 +58,8 @@ final class Settings: XCTestCase {
         }
         try data.write(to: file)
         let page = try Log.page(file, before: nil, limit: 2)
+        let delta = try Log.page(file, before: nil, limit: 2000, since: page.before, fileID: page.fileID)
+        XCTAssertEqual(delta.rows.map(\.sttMs), [5, 4])
         XCTAssertEqual(page.rows.map(\.sttMs), [5, 4])
         XCTAssertEqual(page.rows.compactMap(\.speechModel), ["parakeet-v3", "parakeet-v2"])
         XCTAssertEqual(try Log.page(file, before: page.before, limit: 3).rows.map(\.sttMs), [3, 2, 1])

@@ -67,7 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if req.method == "GET", req.path == "/api/history" {
                 let cursor = req.query["before"].flatMap(UInt64.init)
                 return await Task.detached {
-                    WebServer.Response.json((try? Log.page(Log.url, before: cursor, limit: 200)) ?? Log.Page())
+                    WebServer.Response.json((try? Log.page(Log.url, before: cursor, limit: 2000,
+                                                        since: req.query["since"].flatMap(UInt64.init), fileID: req.query["file"])) ?? Log.Page())
                 }.value
             }
             return self.handleWeb(req)

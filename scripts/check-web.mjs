@@ -29,9 +29,15 @@ await new Promise(setImmediate);
 assert.equal(vm.runInContext("repsDirty", ui), false);
 vm.runInContext("pollHistory(); pollHistory()", ui);
 assert.equal(requests, 1);
-complete({ rows: [], size: 0, before: 0 });
+complete({ rows: [], size: 0, before: 0, fileID: "" });
 await new Promise(setImmediate);
 assert.equal(vm.runInContext("polling", ui), false);
+for (const [older, rows, size, before] of [[false, Array(2000).fill(3), 3, 2], [true, [2,1], 3, 0], [false, [4], 4, 3]]) {
+  const work = vm.runInContext("pollHistory(" + older + ")", ui);
+  complete({rows, size, before, fileID: "a"});
+  await work;
+}
+assert.equal(vm.runInContext("[history[0], ...history.slice(-3)].join()", ui), "4,3,2,1");
 let stored, cleared, calls = 0;
 const sessionUI = vm.createContext({
   location: { hash: "#once", pathname: "/" }, AbortSignal,

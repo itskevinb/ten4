@@ -98,18 +98,23 @@ enum Log {
         var rows: [Record] = []
         var before: UInt64 = 0
         var size: UInt64 = 0
+        var fileID = ""
     }
 
     /// Scan a bounded tail backwards. The cursor is the byte offset of the oldest returned row.
-    static func page(_ file: URL, before: UInt64?, limit: Int) throws -> Page {
+    static func page(_ file: URL, before: UInt64?, limit: Int, since: UInt64? = nil, fileID: String? = nil) throws -> Page {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         let end = min(before ?? size, size)
-        let start = end - min(end, 2 << 20)
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+        let identity = String(info.st_ino)
+        let floor = fileID == identity && (since ?? 0) <= size ? (since ?? 0) : 0
+        let start = max(floor, end - min(end, 2 << 20))
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var result = Page(size: size)
+        var result = Page(size: size, fileID: identity)
         var offset = end
         var remainder = Data()
         while offset > start {
@@ -131,11 +136,11 @@ enum Log {
             }
             remainder = bytes.prefix(stop)
         }
-        if start == 0, let first = try? decoder.decode(Record.self, from: remainder) {
+        if start == floor, let first = try? decoder.decode(Record.self, from: remainder) {
             result.rows.append(first)
         }
         result.before = start + UInt64(remainder.count)
-        if start == 0 || result.before >= end { result.before = start }
+        if start == floor || result.before >= end { result.before = start }
         return result
     }
 

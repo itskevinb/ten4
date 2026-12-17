@@ -253,7 +253,7 @@ const session = code ? request("/api/session", { method: "POST" }, code).then(({
 }) : sessionStorage.getItem("ten4") || "";
 const api = async (path, opts = {}) => request(path, opts, await session);
 
-let state = null, history = [], filter = "all", shown = 60, lastSig = "";
+let state = null, history = [], filter = "all", shown = 60, lastSig = 0, fileID = "";
 let editGeneration = 0;
 let repsDirty = false;            // unsaved edits in the word-fixes editor
 let saving = Promise.resolve();   // saves run one at a time so quick edits don't overwrite each other
@@ -425,11 +425,27 @@ async function pollHistory(older = false) {
   if (polling || (older && !before)) return;
   polling = true;
   try {
-    const page = await api("/api/history" + (older ? "?before=" + before : ""));
-    if (!older && page.size === lastSig) return;
-    history = older ? history.concat(page.rows) : page.rows;
-    if (!older) lastSig = page.size;
-    before = page.before;
+    let cursor = older ? before : 0;
+    const rows = [];
+    let page, append, rowsFile, initialSize;
+    do {
+      const query = older ? "since=0" : "since=" + lastSig;
+      page = await api("/api/history?" + query + "&file=" + fileID + (cursor ? "&before=" + cursor : ""));
+      append = fileID === page.fileID && page.size >= lastSig;
+      if (cursor && (!append && older || (rows.length && page.fileID !== rowsFile))) return;
+      if (!older && append && lastSig === page.size) return;
+      initialSize ??= page.size;
+      rowsFile = page.fileID;
+      rows.push(...page.rows);
+      cursor = page.before;
+    } while (!older && cursor && (append ? cursor > lastSig : rows.length < 2000));
+    if (older) history.push(...rows);
+    else {
+      history = append ? rows.concat(history) : rows;
+      lastSig = initialSize;
+      fileID = page.fileID;
+    }
+    if (older || !append) before = cursor;
     $("#older").hidden = !before;
     renderStats();
     renderHistory();
