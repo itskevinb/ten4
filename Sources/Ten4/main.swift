@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var transport: Claude.Transport?
     var polish = Claude.polish
     lazy var recognize = transcriber.recognize
-    let paster = Paster()
+    lazy var paster = Paster(hotkeys: hotkeys)
     lazy var sendPaste = paster.paste
     var focusReader = FocusReader()
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
@@ -508,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
-            case .unsupported: highlight = await readByCopy(target)
+            case .unsupported: highlight = try? await readByCopy(target)
             }
             if highlight == nil && scope != .optional {
                 await MainActor.run {
@@ -590,10 +590,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func readByCopy(_ target: Focus) async -> Selection? {
+    @MainActor private func readByCopy(_ target: Focus) async throws -> Selection? {
         let input = hotkeys.lastInput
         guard target.confirmedWindow(currentFocus()),
-              let text = await copySelection({
+              let text = try await copySelection({
                   self.hotkeys.lastInput == input && target.confirmedWindow(self.currentFocus())
               }), !text.isEmpty else { return nil }
         return Selection(text: text, range: nil, copied: true)
@@ -601,13 +601,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
         let input = hotkeys.lastInput
-        let check = selection.copied ? await readByCopy(target) : nil
-        if selection.copied && hotkeys.lastInput != input {
+        let check: Selection?
+        do { check = selection.copied ? try await readByCopy(target) : nil }
+        catch {
             paster.lastResult = text
-            hud.show("Input changed. Use Copy last result in the menu.", seconds: 5)
+            hud.show("Clipboard changed. Use Copy last result in the menu.", seconds: 5)
             return Delivery.failed.rawValue
         }
         let result = sendPaste(text) {
+            guard self.hotkeys.lastInput == input else { return false }
             let now = self.currentFocus()
             if selection.copied {
                 guard target.confirmedWindow(now), let check else { return false }

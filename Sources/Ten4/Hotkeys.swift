@@ -54,8 +54,13 @@ final class Hotkeys {
 
     static func isUserKey(_ tag: Int64?) -> Bool { tag != Paster.eventTag }
 
-    func keyDown(tag: Int64?) {
+    // During Copy, ordinary typing cancels an edit but a shortcut or click
+    // may also indicate that the next pasteboard write belongs to the user.
+    var duringCopy: ((_ possibleCopy: Bool) -> Void)?
+
+    func keyDown(tag: Int64?, shortcut: Bool = false) {
         guard Self.isUserKey(tag) else { return }
+        duringCopy?(shortcut)
         lastInput = Date()
         otherKeyPressed()
     }
@@ -63,10 +68,12 @@ final class Hotkeys {
     func start() {
         let flags: (NSEvent) -> Void = { [weak self] e in self?.flagsChanged(e) }
         let keys: (NSEvent) -> Void = { [weak self] event in
-            self?.keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData))
+            self?.keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData),
+                          shortcut: !event.modifierFlags.intersection([.command, .control]).isEmpty)
         }
         // Clicks move the cursor, so they count as input for spacing back-to-back dictations.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.duringCopy?(true)
             self?.lastInput = Date()
         } as Any)
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: flags) as Any)
