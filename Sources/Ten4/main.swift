@@ -465,6 +465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        var agentConfig = cfg
+        if await MainActor.run(body: { webServer?.ready != true }) { agentConfig.homeAssistantURL = "" }
         let job = Claude.begin()
         defer { Claude.end(job) }
         let selection = highlight?.text
@@ -481,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let show: @Sendable (String) -> Void = { label in
                 DispatchQueue.main.async { hud.show("\(banner): “\(request)”\n\(label)…") }
             }
-            var reply = try await Claude.agent(job, request, selection: selection, app: app, config: cfg, deep: false, progress: show)
+            var reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: false, progress: show)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
@@ -498,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard allowed else { throw Ten4Error.claude("tool use declined") }
                 }
                 show("Thinking harder")
-                reply = try await Claude.agent(job, request, selection: selection, app: app, config: cfg, deep: true, progress: show)
+                reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: true, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 rec.agentTier = "deep"
             }
@@ -794,7 +796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func openWeb() {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
-        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(WebServer.port)/#\(WebAccess.settings)")!)
+        NSWorkspace.shared.open(URL(string: "\(WebServer.origin)/#\(WebAccess.settings)")!)
     }
     @objc private func openReport() { NSWorkspace.shared.open(Report.write()) }
     @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }

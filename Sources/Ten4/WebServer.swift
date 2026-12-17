@@ -5,6 +5,8 @@ import Network
 /// Its mutable state is touched only on `queue`.
 final class WebServer: @unchecked Sendable {
     static let port: UInt16 = 47823
+    static let host = IPv4Address.loopback.rawValue.map(String.init).joined(separator: ".") + ":\(port)"
+    static let origin = "http://" + host
 
     struct Request {
         var method: String
@@ -149,9 +151,9 @@ enum WebAccess {
     static let proxy = UUID().uuidString + UUID().uuidString
 
     static func allows(_ req: WebServer.Request) -> Bool {
-        let host = "127.0.0.1:\(WebServer.port)"
+        let host = WebServer.host
         guard req.headers["host"] == host else { return false }
-        if let origin = req.headers["origin"], origin != "http://" + host { return false }
+        if let origin = req.headers["origin"], origin != WebServer.origin { return false }
         if req.path == "/" && req.method == "GET" { return true }
         return req.headers["x-ten4"] == (req.path.hasPrefix("/api/ha/") ? proxy : settings)
     }

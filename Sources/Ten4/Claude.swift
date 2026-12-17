@@ -62,12 +62,12 @@ enum Claude {
         let homeAssistant = config.homeAssistantURL.trimmingCharacters(in: .whitespaces).isEmpty ? "" : """
         Home Assistant (lights, switches, plugs, climate, covers, sensors, media players): use ONLY Ten4's \
         local proxy, which adds the credentials itself. Never look for, read or ask about a Home Assistant \
-        token. Find entities: `printf 'X-Ten4: %s\\n' "$TEN4_PROXY" | curl -s -m 9 -H @- 'http://127.0.0.1:47823/api/ha/states?domain=light&q=office'` \
-        (returns id, state, name and area; q words all have to match, both parameters are optional). \
-        One entity's attributes: GET `http://127.0.0.1:47823/api/ha/states/<entity_id>`. Call a service: \
+        token. Find entities: `printf 'X-Ten4: %s\\n' "$TEN4_PROXY" | curl -s -m 9 -H @- '\(WebServer.origin)/api/ha/states?domain=light'` \
+        (returns id, state, name and area. Optional filters are domain and q. All q words must match). \
+        One entity's attributes: GET `\(WebServer.origin)/api/ha/states/<entity_id>`. Call a service: \
         `printf 'X-Ten4: %s\\n' "$TEN4_PROXY" | curl -s -m 9 -X POST -H @- -H 'Content-Type: application/json' -d '{"entity_id":"light.x"}' \
-        http://127.0.0.1:47823/api/ha/services/<domain>/<service>`. Render a template: POST \
-        `{"template":"..."}` to `http://127.0.0.1:47823/api/ha/template`. Always pipe the header as shown. Never display the variable or put its value in arguments. \
+        \(WebServer.origin)/api/ha/services/<domain>/<service>`. Render a template: POST \
+        `{"template":"..."}` to `\(WebServer.origin)/api/ha/template`. Always pipe the header as shown. Never display the variable or put its value in arguments. \
         \(cap)Only change a volume or start media \
         playback on a Home Assistant media player when this request explicitly asks for that.\u{20}
         """

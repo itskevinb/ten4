@@ -162,7 +162,7 @@ static class Tests
             using var http = new HttpClient(new FakeHttp());
             try
             {
-                ModelTransfer.Fetch(http, "https://invalid.invalid/", Path.Combine(root.FullName, "test"),
+                ModelTransfer.Fetch(http, "urn:ten4:test", Path.Combine(root.FullName, "test"),
                     "", _ => { }, default, TimeSpan.FromMilliseconds(100)).GetAwaiter().GetResult();
                 Expect("stalled body", "timeout", "completed");
             }

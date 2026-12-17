@@ -4,7 +4,7 @@ import XCTest
 final class Settings: XCTestCase {
     func testAuthorization() {
         var request = WebServer.Request(method: "GET", path: "/api/history", query: [:],
-                                        headers: ["host": "127.0.0.1:\(WebServer.port)"], body: Data())
+                                        headers: ["host": WebServer.host], body: Data())
         XCTAssertFalse(WebAccess.allows(request))
         request.headers["x-ten4"] = WebAccess.settings
         XCTAssertTrue(WebAccess.allows(request))
