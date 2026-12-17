@@ -29,6 +29,23 @@ final class Settings: XCTestCase {
         XCTAssertFalse(HomeAssistant.hasDecimal("75%."))
     }
 
+    func testHistory() throws {
+        XCTAssertFalse(Config().keepFailedAudio)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = dir.appendingPathComponent("log.jsonl")
+        let old = Data("{\"date\":\"2000-01-01T00:00:00Z\"}\nunknown\n".utf8)
+        try old.write(to: log)
+        try Log.maintain(in: dir, days: 0, delete: false)
+        XCTAssertEqual(try Data(contentsOf: log), old)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: log.path)[.posixPermissions] as? Int, 0o600)
+        try Log.maintain(in: dir, days: 1, delete: false)
+        XCTAssertEqual(try Data(contentsOf: log), Data("unknown\n".utf8))
+        try Log.maintain(in: dir, days: 0, delete: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+    }
+
     func testPreservation() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

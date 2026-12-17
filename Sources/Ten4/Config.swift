@@ -70,6 +70,8 @@ struct Config: Codable {
     /// Substring match against input device names; empty = the system default input.
     var preferredMic: String = ""
     /// Start/stop sounds. Off by default.
+    var keepFailedAudio = false
+    var historyDays = 0
     var disableWake = false
     var sounds: Bool = false
     var launchAtLogin: Bool = true
@@ -107,6 +109,8 @@ struct Config: Codable {
         quickModel = try c.decodeIfPresent(String.self, forKey: .quickModel) ?? d.quickModel
         agentPermissionMode = try c.decodeIfPresent(String.self, forKey: .agentPermissionMode) ?? d.agentPermissionMode
         preferredMic = try c.decodeIfPresent(String.self, forKey: .preferredMic) ?? d.preferredMic
+        keepFailedAudio = try c.decodeIfPresent(Bool.self, forKey: .keepFailedAudio) ?? false
+        historyDays = try c.decodeIfPresent(Int.self, forKey: .historyDays) ?? 0
         disableWake = try c.decodeIfPresent(Bool.self, forKey: .disableWake) ?? false
         sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? d.sounds
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
@@ -125,6 +129,7 @@ struct Config: Codable {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Ten4", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir
     }()
 

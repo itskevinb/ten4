@@ -90,6 +90,23 @@ static class Tests
                 }
                 catch (Ten4Exception e) { Expect("blocked stdin", "Claude timed out", e.Message); }
             }
+            var historyFile = Path.GetTempFileName();
+            bool reported = false;
+            Log.Failed = () => reported = true;
+            Log.Append(new Record { Text = "", Mode = "model" }, Path.Combine(historyFile, "log"));
+            Log.Failed = null;
+            Expect("log storage failure reported", "True", reported.ToString());
+            try
+            {
+                Log.Write(new Record { Date = DateTime.UnixEpoch, Text = "old", Mode = "dictate" }, historyFile);
+                Log.Maintain(historyFile, 0, false);
+                Expect("history retained", "1", File.ReadAllLines(historyFile).Length.ToString());
+                Log.Maintain(historyFile, 1, false);
+                Expect("history expired", "0", File.ReadAllLines(historyFile).Length.ToString());
+                Log.Maintain(historyFile, 0, true);
+                Expect("history deleted", "False", File.Exists(historyFile).ToString());
+            }
+            finally { File.Delete(historyFile); }
             Downloads();
             Stitching();
             ConfigParsing();

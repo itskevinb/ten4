@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult private func save(_ next: Config) -> Bool {
         do {
             try settings.save(next)
+            if config.historyDays != next.historyDays { Log.maintain(days: next.historyDays) }
             config = next
             return true
         } catch {
@@ -44,6 +45,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN)
         do { config = try settings.read() }
         catch { hud.show("Cannot load config.json. Using Local defaults. Fix the file and reload.", seconds: 10) }
+        Log.failed = { [weak self] in
+            DispatchQueue.main.async { self?.hud.show("Could not update history", seconds: 5) }
+        }
+        Log.maintain(days: config.historyDays)
+        Timer.scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in
+            if let self { Log.maintain(days: self.config.historyDays) }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setIcon(recording: false)
         rebuildMenu()
@@ -122,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
         try? FileManager.default.removeItem(at: url)
         guard let file = try? AVAudioFile(forWriting: url, settings: fmt.settings) else { return }
+        guard chmod(url.path, 0o600) == 0 else { try? FileManager.default.removeItem(at: url); return }
         try? file.write(from: buf)
     }
 
@@ -194,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if cfg.sounds { NSSound(named: "Pop")?.play() }
             let seconds = Double(samples.count) / rate
             if recorder.interrupted {
+                if cfg.keepFailedAudio && !samples.isEmpty { Self.saveFailedAudio(samples, rate: rate) }
                 if mode == .agent { agentBusy = false }
                 hud.show("Microphone changed or stopped. Recording interrupted. Please repeat.", seconds: 6)
                 return
@@ -266,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
             r.sttError = "\(error)"
             Log.append(r)
-            Self.saveFailedAudio(samples, rate: rate)
+            if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
             await MainActor.run {
                 hud.show(error.localizedDescription, seconds: 3)
                 if mode == .agent { agentBusy = false }
@@ -284,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            audioSeconds: seconds, sttMs: sttMs, localText: "", speechModel: model)
             r.sttError = "empty transcript"
             Log.append(r)
-            Self.saveFailedAudio(samples, rate: rate)
+            if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
             await MainActor.run {
                 hud.hide()
                 if mode == .agent { agentBusy = false }
@@ -586,6 +596,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var quickModel: String?
         var agentPermissionMode: String?
         var preferredMic: String?
+        var keepFailedAudio: Bool?
+        var historyDays: Int?
         var disableWake: Bool?
         var sounds: Bool?
         var replacements: [String: String]?
@@ -661,6 +673,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let v = s.quickModel { next.quickModel = v }
                 if let v = s.agentPermissionMode { next.agentPermissionMode = v }
                 if let v = s.preferredMic { next.preferredMic = v }
+                if let v = s.keepFailedAudio { next.keepFailedAudio = v }
+                if let v = s.historyDays {
+                    guard (0...36500).contains(v) else { return .error(400, "invalid history days") }
+                    next.historyDays = v
+                }
                 if let v = s.disableWake { next.disableWake = v }
                 if let v = s.sounds { next.sounds = v }
                 if let v = s.replacements { next.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
@@ -760,6 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
+        add(menu, "Delete history…", #selector(deleteHistory))
         add(menu, "Open comparison report", #selector(openReport))
         add(menu, "Open config…", #selector(openConfig))
         add(menu, "Reload config", #selector(reloadConfig))
@@ -798,12 +816,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
         NSWorkspace.shared.open(URL(string: "\(WebServer.origin)/#\(WebAccess.settings)")!)
     }
-    @objc private func openReport() { NSWorkspace.shared.open(Report.write()) }
+    @objc private func deleteHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Delete history, comparison report and failed audio?"
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete")
+        if alert.runModal() == .alertSecondButtonReturn {
+            Paster.lastResult = nil
+            Log.maintain(days: 0, delete: true)
+        }
+    }
+    @objc private func openReport() {
+        do { NSWorkspace.shared.open(try Report.write()) }
+        catch { hud.show("Cannot save report", seconds: 5) }
+    }
     @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }
     @objc private func reloadConfig() {
         let before = config.speechModel
         do { config = try settings.read() }
         catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
+        Log.maintain(days: config.historyDays)
         homeAssistant = HomeAssistant(config)
         if config.speechModel != before { loadSpeechModel() }
         rebuildMenu()

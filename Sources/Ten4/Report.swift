@@ -2,7 +2,7 @@ import Foundation
 
 /// Builds report.html from the log: local Parakeet text vs Claude polish, with timings.
 enum Report {
-    static func write() -> URL {
+    static func write() throws -> URL {
         let records = Log.readAll().filter { $0.mode == .dictate }.reversed()
         let url = Config.supportDir.appendingPathComponent("report.html")
 
@@ -53,7 +53,8 @@ enum Report {
         </div><table><tr><th>When</th><th>Local (Parakeet)</th><th>Claude polish</th></tr>
         \(rows)</table></body></html>
         """
-        try? html.write(to: url, atomically: true, encoding: .utf8)
+        try html.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         return url
     }
 }

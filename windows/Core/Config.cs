@@ -27,10 +27,10 @@ public sealed class Config
     /// Whole-word fixes for words Parakeet keeps mishearing, e.g. "cloud code" → "Claude Code".
     public Dictionary<string, string> Replacements { get; set; } = new();
     /// Take filler sounds ("um", "uh") out of what a dictation pastes. "Hey Claude" requests keep them.
-    [JsonConverter(typeof(NullIsTrue))]
     public bool RemoveFillers { get; set; } = true;
     /// Whole words, any case; stretched spellings ("ummm") match too.
     public List<string> FillerWords { get; set; } = Fillers.Defaults.ToList();
+    public int HistoryDays { get; set; }
     public bool DisableWake { get; set; }
     public int SpeechThreads { get; set; }
     /// 0.2's single-model setting (the sherpa-onnx v2 folder itself); read once and turned into ModelsDir.
@@ -143,13 +143,4 @@ public sealed class Config
             m => fixes.FirstOrDefault(f => string.Equals(f.Key, m.Value, StringComparison.OrdinalIgnoreCase)).Value ?? m.Value,
             RegexOptions.IgnoreCase);
     }
-}
-
-/// <summary>A bool whose JSON null means true (its default), so "removeFillers": null doesn't reset config.json.</summary>
-sealed class NullIsTrue : JsonConverter<bool>
-{
-    public override bool HandleNull => true;
-    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        reader.TokenType == JsonTokenType.Null || reader.GetBoolean();
-    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) => writer.WriteBooleanValue(value);
 }

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace Ten4;
@@ -23,6 +22,7 @@ sealed class TrayApp : ApplicationContext
     readonly SemaphoreSlim delivery = new(1, 1);
     readonly KeyHook keys;
     readonly Icon idleIcon = LoadIcon("idle"), listeningIcon = LoadIcon("listening"), workingIcon = LoadIcon("working");
+    readonly System.Windows.Forms.Timer expiry = new() { Interval = 86400000 };
     readonly System.Windows.Forms.Timer maxTimer = new() { Interval = MaxRecordingMs };
     readonly ToolStripMenuItem statusItem = new("Starting…") { Enabled = false };
     readonly ToolStripMenuItem speechMenu = new("Speech model");
@@ -58,6 +58,15 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
                 hud.ShowText(Paster.LastResult is { } text && Paster.Copy(text) ? "Copied" : "Nothing copied", 3)),
+            new ToolStripMenuItem("Delete history…", null, (_, _) =>
+            {
+                if (MessageBox.Show("Delete dictation and Claude history?", "Ten4", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                {
+                    Paster.ClearResult();
+                    Log.Maintain(0, delete: true);
+                }
+            }),
             new ToolStripMenuItem("History log…", null, (_, _) => Open(Log.FilePath)),
             startup,
             new ToolStripSeparator(),
@@ -70,15 +79,22 @@ sealed class TrayApp : ApplicationContext
         if (config.Error != null) tray.ShowBalloonTip(10000, "Cannot load config.json", "Using defaults. Fix the file and restart.", ToolTipIcon.Warning);
         Log.Failed = () => Ui(() => hud.ShowText("Could not save history", 5));
 
+        _ = Task.Run(() => Log.Maintain(config.HistoryDays));
+        expiry.Tick += (_, _) => { _ = Task.Run(() => Log.Maintain(config.HistoryDays)); };
+        expiry.Start();
         keys = new KeyHook();
         keys.Pressed += () => Ui(Start);
         keys.Released += () => Ui(() => _ = StopAndProcess());
         keys.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
         maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
-        SystemEvents.SessionEnding += (_, _) => CrashMarkers.ReleaseAll();
+        SystemEvents.SessionEnding += (_, _) =>
+        {
+            CrashMarkers.ReleaseAll();
+            Ui(Paster.Restore);
+        };
 
-        _ = LoadModel();
+        Observe(LoadModel());
     }
 
     void SaveSettings()
@@ -161,12 +177,12 @@ sealed class TrayApp : ApplicationContext
     {
         if (gen != loadGeneration)
         {
-            _ = Task.Run(t.Dispose);
+            Observe(Task.Run(t.Dispose));
             return false;
         }
         var old = transcriber;
         transcriber = t;
-        if (old != null) _ = Task.Run(old.Dispose);  // waits for a dictation in flight
+        if (old != null) Observe(Task.Run(old.Dispose));  // waits for a dictation in flight
         Log.Append(new Record
         {
             Mode = "model", SpeechModel = t.Model.Id, SpeechDevice = t.Device, SttMs = (int)t.LoadMs,
@@ -209,7 +225,7 @@ sealed class TrayApp : ApplicationContext
         SaveSettings();
         runtimeFallbackDone = false;
         UpdateSpeechMenu();
-        _ = LoadModel(retryAfterCrash: true);
+        Observe(LoadModel(retryAfterCrash: true));
     }
 
     // MARK: Recording
@@ -293,7 +309,7 @@ sealed class TrayApp : ApplicationContext
                 runtimeFallbackDone = true;
                 var where = $"{t.Model.Title} on the {speechDevice.ToUpperInvariant()}";
                 hud.ShowText($"{where} failed: {e.Message}\nSwitching to the CPU; say it again in a moment.", 8);
-                _ = LoadModel(deviceOverride: "cpu", note: $"{where} failed during a dictation: {e.Message}");
+                Observe(LoadModel(deviceOverride: "cpu", note: $"{where} failed during a dictation: {e.Message}"));
             }
             else hud.ShowText($"Transcription failed: {e.Message}", 4);
             return;
@@ -307,7 +323,7 @@ sealed class TrayApp : ApplicationContext
         {
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
             if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
-            _ = RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice });
+            Observe(RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice }));
             return;
         }
         hud.Hide();
@@ -363,12 +379,26 @@ sealed class TrayApp : ApplicationContext
         tray.Text = s.Length > 60 ? "Ten4" : $"Ten4: {s}";
     }
 
-    void Ui(Action a) => hud.BeginInvoke(a);
-
-    static void Open(string path)
+    async void Observe(Task task)
     {
-        if (!File.Exists(path)) File.WriteAllText(path, "");
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        try { await task; }
+        catch (Exception e) { hud.ShowText(e.Message, 6); }
+    }
+
+    void Ui(Action a)
+    {
+        try { hud.BeginInvoke(a); }
+        catch (InvalidOperationException) when (!hud.IsHandleCreated || hud.IsDisposed) { }
+    }
+
+    void Open(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) { hud.ShowText("File unavailable", 4); return; }
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception e) { hud.ShowText(e.Message, 5); }
     }
 
     static Icon LoadIcon(string name)
@@ -406,6 +436,7 @@ sealed class TrayApp : ApplicationContext
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();
         Paster.Restore();
+        expiry.Dispose();
         keys.Dispose();
         tray.Visible = false;
         ExitThread();

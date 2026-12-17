@@ -41,10 +41,55 @@ enum Log {
             enc.dateEncodingStrategy = .iso8601
             guard var line = try? enc.encode(r) else { return }
             line.append(0x0A)
-            if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile(); h.write(line); try? h.close()
+            do {
+                let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+                try handle.write(contentsOf: line)
+            } catch { failed?() }
+        }
+    }
+
+    static var failed: (() -> Void)?
+    static func maintain(days: Int, delete: Bool = false) {
+        queue.async {
+            do { try maintain(in: Config.supportDir, days: days, delete: delete) }
+            catch { failed?() }
+        }
+    }
+
+    static func maintain(in dir: URL, days: Int, delete: Bool) throws {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
+        for name in ["log.jsonl", "report.html", "last-failed.wav"] {
+            let file = dir.appendingPathComponent(name)
+            guard fm.fileExists(atPath: file.path) else { continue }
+            if delete { try fm.removeItem(at: file); continue }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            guard days > 0 else { continue }
+            if name == "report.html" {
+                // May include old entries even if just generated. Rebuild on demand.
+                try fm.removeItem(at: file)
+            } else if name == "last-failed.wav" {
+                if let date = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   date < cutoff { try fm.removeItem(at: file) }
             } else {
-                try? line.write(to: url)
+                let bytes = try Data(contentsOf: file)
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                struct Timestamp: Decodable { let date: Date }
+                var kept = Data()
+                for line in bytes.split(separator: 10) {
+                    if let date = try? decoder.decode(Timestamp.self, from: line).date, date < cutoff { continue }
+                    kept.append(line)
+                    kept.append(10)
+                }
+                if kept != bytes {
+                    try kept.write(to: file, options: .atomic)
+                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                }
             }
         }
     }

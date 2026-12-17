@@ -7,6 +7,7 @@ static class Paster
 {
     static readonly ClipboardLease<IDataObject?> Lease = new();
     static int generation;
+    public static void ClearResult() => LastResult = null;
     public static string? LastResult { get; private set; }
 
     public static Delivery Paste(string text, Focus target)

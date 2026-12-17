@@ -140,6 +140,15 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
         <div class="hint" id="micHint"></div>
       </div>
       <div class="field toggle">
+        <label for="keepFailedAudio">Keep last failed recording (including Ask Claude)</label>
+        <label class="switch"><input type="checkbox" id="keepFailedAudio"><span></span></label>
+      </div>
+      <div class="field">
+        <label for="historyDays">History expiry in days (0 keeps everything)</label>
+        <input type="number" id="historyDays" min="0" max="36500">
+        <div class="hint">Delete history, the report and saved audio from the Ten4 menu.</div>
+      </div>
+      <div class="field toggle">
         <label for="disableWake">Disable spoken trigger (keep Ask Claude hotkey)</label>
         <label class="switch"><input type="checkbox" id="disableWake"><span></span></label>
       </div>
@@ -286,6 +295,8 @@ function renderSettings() {
   $("#agentModel").value = c.agentModel ?? "";
   $("#quickModel").value = c.quickModel;
   $("#agentPermissionMode").value = c.agentPermissionMode;
+  $("#keepFailedAudio").checked = c.keepFailedAudio;
+  $("#historyDays").value = c.historyDays;
   $("#disableWake").checked = c.disableWake;
   $("#sounds").checked = c.sounds;
   $("#removeFillers").checked = c.removeFillers;
@@ -417,6 +428,13 @@ $("#agentModel").addEventListener("change", (e) => save({ agentModel: e.target.v
 $("#quickModel").addEventListener("change", (e) => save({ quickModel: e.target.value }));
 $("#agentPermissionMode").addEventListener("change", (e) => save({ agentPermissionMode: e.target.value }));
 $("#preferredMic").addEventListener("change", (e) => save({ preferredMic: e.target.value }));
+$("#keepFailedAudio").addEventListener("change", e => save({ keepFailedAudio: e.target.checked }));
+$("#historyDays").addEventListener("change", e => {
+  const days = e.target.valueAsNumber;
+  if (e.target.checkValidity() && (days === 0 || (days > 0 && confirm("Delete entries older than " + days + " days and clear the report?"))))
+    save({ historyDays: days });
+  else renderSettings();
+});
 $("#disableWake").addEventListener("change", e => save({ disableWake: e.target.checked }));
 $("#sounds").addEventListener("change", (e) => save({ sounds: e.target.checked }));
 $("#removeFillers").addEventListener("change", (e) => save({ removeFillers: e.target.checked }, e.target.checked ? "Filler words removed" : "Filler words kept"));
