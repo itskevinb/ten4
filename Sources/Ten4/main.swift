@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
     }
-    private let hotkeys = Hotkeys()
+    let hotkeys = Hotkeys()
     private let recorder = Recorder()
     private let transcriber = Transcriber()
     lazy var hud: Feedback = HUD()
@@ -36,12 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var transport: Claude.Transport?
     var polish = Claude.polish
     lazy var recognize = transcriber.recognize
-    var sendPaste = Paster.paste
+    let paster = Paster()
+    lazy var sendPaste = paster.paste
     var focusReader = FocusReader()
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
-    var copySelection = Paster.copySelection
+    lazy var copySelection = paster.copySelection
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -602,7 +603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let input = hotkeys.lastInput
         let check = selection.copied ? await readByCopy(target) : nil
         if selection.copied && hotkeys.lastInput != input {
-            Paster.lastResult = text
+            paster.lastResult = text
             hud.show("Input changed. Use Copy last result in the menu.", seconds: 5)
             return Delivery.failed.rawValue
         }
@@ -861,7 +862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func copyLast() {
-        hud.show(Paster.copyLast() ? "Copied" : "Nothing copied", seconds: 3)
+        hud.show(paster.copyLast() ? "Copied" : "Nothing copied", seconds: 3)
     }
     @objc private func openWeb() {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
@@ -873,7 +874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete")
         if alert.runModal() == .alertSecondButtonReturn {
-            Paster.lastResult = nil
+            paster.lastResult = nil
             Log.maintain(days: 0, delete: true)
         }
     }
@@ -898,7 +899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Every way out (menu, a quit signal, logout) comes through here: don't leave a `claude` run behind.
-    func applicationWillTerminate(_ note: Notification) { Paster.restore(); Claude.stopAll() }
+    func applicationWillTerminate(_ note: Notification) { paster.restore(); Claude.stopAll() }
 
     @objc private func toggleLogin() {
         var next = config

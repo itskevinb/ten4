@@ -26,16 +26,32 @@ enum Delivery: String {
     case failed = "Paste failed. Use Copy last result in the menu."
 }
 
-enum Paster {
+protocol Pasteboard {
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+    @discardableResult func clearContents() -> Int
+    @discardableResult func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool
+    func string(forType type: NSPasteboard.PasteboardType) -> String?
+    func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool
+}
+
+extension NSPasteboard: Pasteboard {}
+
+final class Paster {
+    lazy var board: Pasteboard = NSPasteboard.general
+    var post = Paster.postKey
+    var tick: () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }
+    var schedule: (DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: $0) }
+
     static let eventTag: Int64 = 0x54454e34
-    private static var lease = ClipboardLease<[NSPasteboardItem]>()
-    private static var restoreWork: DispatchWorkItem?
-    static var lastResult: String?
-    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    private var lease = ClipboardLease<[NSPasteboardItem]>()
+    private var restoreWork: DispatchWorkItem?
+    var lastResult: String?
+    private let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    private static var revision = 0
+    private var revision = 0
 
-    private static func post(_ code: CGKeyCode) -> Bool {
+    private static func postKey(_ code: CGKeyCode) -> Bool {
         guard let src = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false),
@@ -73,8 +89,8 @@ enum Paster {
         return nil
     }
 
-    @MainActor static func copySelection(_ validate: () -> Bool) async -> String? {
-        let pb = NSPasteboard.general
+    @MainActor func copySelection(_ validate: () -> Bool) async -> String? {
+        let pb = board
         let before = pb.changeCount, ticket = revision
         let original = lease.original(before) { snapshot(pb) }
         guard pb.changeCount == before else { return nil }
@@ -82,18 +98,18 @@ enum Paster {
         let pending = restoreWork
         pending?.cancel()
         defer { if pending != nil && revision == ticket { restore() } }
-        return await probe(count: { pb.changeCount }, validate: {
+        return await Self.probe(count: { pb.changeCount }, validate: {
             ticket == revision && validate()
         }, copy: { post(8) }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
             lease.own(observed, original: original)
             restore()
-        })
+        }, tick: tick)
     }
 
-    static func paste(_ text: String, validate: () -> Bool) -> Delivery {
+    func paste(_ text: String, validate: () -> Bool) -> Delivery {
         revision += 1
         lastResult = text
-        let pb = NSPasteboard.general
+        let pb = board
         let before = pb.changeCount
         let original = lease.original(before) { snapshot(pb) }
         guard before == pb.changeCount else { return .failed }
@@ -118,33 +134,33 @@ enum Paster {
         case .copied: _ = lease.take(ours); return .copied
         case .attempted: break
         }
-        let work = DispatchWorkItem { restore() }
+        let work = DispatchWorkItem { [weak self] in self?.restore() }
         restoreWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        schedule(work)
         return .attempted
     }
 
-    static func restore() {
+    func restore() {
         revision += 1
         restoreWork?.cancel()
         restoreWork = nil
-        let pb = NSPasteboard.general
+        let pb = board
         guard let saved = lease.take(pb.changeCount) else { return }
         pb.clearContents()
         if !saved.isEmpty { pb.writeObjects(saved) }
     }
 
-    static func copyLast() -> Bool {
+    func copyLast() -> Bool {
         revision += 1
         guard let text = lastResult else { return false }
         restoreWork?.cancel()
         lease = ClipboardLease()
-        let pb = NSPasteboard.general
+        let pb = board
         pb.clearContents()
         return pb.setString(text, forType: .string)
     }
 
-    static func snapshot(_ pb: NSPasteboard) -> [NSPasteboardItem] {
+    func snapshot(_ pb: Pasteboard) -> [NSPasteboardItem] {
         (pb.pasteboardItems ?? []).compactMap { item in
             let copy = NSPasteboardItem()
             var any = false
