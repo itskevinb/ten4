@@ -61,6 +61,10 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(target.matches(.init(pid: 1, window: 2, control: 5)))
         XCTAssertTrue(target.matches(.init(pid: 1, window: 2)))
         XCTAssertTrue(target.matches(.init(pid: 1)))
+        let redraw = Target(pid: 1, window: 2, control: 5)
+        XCTAssertTrue(target.matches(redraw) { $0 != 3 })
+        XCTAssertTrue(target.matches(redraw) { $0 != 5 })
+        XCTAssertFalse(target.matches(redraw) { _ in true })
     }
 
     func testDelivery() {

@@ -5,10 +5,10 @@ struct Target<Element: Equatable> {
     var window: Element?
     var control: Element?
 
-    func matches(_ other: Self) -> Bool {
+    func matches(_ other: Self, isText: (Element) -> Bool = { _ in true }) -> Bool {
         if let pid, let current = other.pid, pid != current { return false }
         if let window, let current = other.window, window != current { return false }
-        if let control, let current = other.control, control != current { return false }
+        if let control, let current = other.control, control != current, isText(control), isText(current) { return false }
         return true
     }
 }
@@ -16,6 +16,11 @@ struct Target<Element: Equatable> {
 struct ElementID: Equatable {
     let element: AXUIElement
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
+
+    var liveTextField: Bool {
+        guard let role = attribute(kAXRoleAttribute) as? String else { return false }
+        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
+    }
 
     func attribute(_ name: String) -> CFTypeRef? {
         var result: CFTypeRef?
@@ -26,7 +31,7 @@ struct ElementID: Equatable {
     static func identify(_ value: AnyObject) -> Self? {
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let child = value as! AXUIElement
-        AXUIElementSetMessagingTimeout(child, 0.05)
+        AXUIElementSetMessagingTimeout(child, 0.15)
         return Self(element: child)
     }
 }
@@ -38,7 +43,7 @@ extension Target where Element == ElementID {
         guard let pid else { return Self() }
         let app = ElementID(element: AXUIElementCreateApplication(pid))
         // One bounded AX round trip, with independent fallbacks for unsupported attributes.
-        AXUIElementSetMessagingTimeout(app.element, 0.025)
+        AXUIElementSetMessagingTimeout(app.element, 0.15)
         let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute] as CFArray
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(app.element, keys, [], &values) == .success,

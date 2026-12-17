@@ -418,7 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, pid: target.pid)
-            let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1)) }
+            let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1), isText: \.liveTextField) }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
                 return (delivery.rawValue, ms(since: released))
@@ -564,7 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// reporting "loginwindow" while Terminal was focused.
     private static func focusedApp() -> (String?, pid_t?) {
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.025)
+        AXUIElementSetMessagingTimeout(system, 0.15)
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
            let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
@@ -574,8 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return (app.localizedName, pid)
             }
         }
-        let front = NSWorkspace.shared.frontmostApplication
-        return (front?.localizedName, front?.processIdentifier)
+        return (nil, nil)
     }
 
     // MARK: Web UI (http://127.0.0.1:47823)
