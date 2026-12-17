@@ -249,6 +249,7 @@ const api = async (path, opts = {}) => {
 };
 
 let state = null, history = [], filter = "all", shown = 60, lastSig = "";
+let editGeneration = 0;
 let repsDirty = false;            // unsaved edits in the word-fixes editor
 let saving = Promise.resolve();   // saves run one at a time so quick edits don't overwrite each other
 
@@ -461,16 +462,17 @@ $("#fillerInput").addEventListener("keydown", (e) => {
     .then((ok) => { if (ok && input.value.trim() === w) input.value = ""; });
 });
 
-$("#reps").addEventListener("input", () => { repsDirty = true; });
-$("#addRep").addEventListener("click", () => { repsDirty = true; $("#reps").insertAdjacentHTML("beforeend", repRow()); $("#reps .rep:last-child .f").focus(); });
-$("#reps").addEventListener("click", (e) => { if (e.target.classList.contains("x")) { repsDirty = true; e.target.closest(".rep").remove(); } });
+$("#reps").addEventListener("input", () => { editGeneration++; repsDirty = true; });
+$("#addRep").addEventListener("click", () => { editGeneration++; repsDirty = true; $("#reps").insertAdjacentHTML("beforeend", repRow()); $("#reps .rep:last-child .f").focus(); });
+$("#reps").addEventListener("click", (e) => { if (e.target.classList.contains("x")) { editGeneration++; repsDirty = true; e.target.closest(".rep").remove(); } });
 $("#saveReps").addEventListener("click", () => {
   const out = {};
   document.querySelectorAll("#reps .rep").forEach((row) => {
     const f = row.querySelector(".f").value.trim(), r = row.querySelector(".r").value;
     if (f) out[f] = r;
   });
-  save({ replacements: out }, "Word fixes saved").then((ok) => { if (ok) { repsDirty = false; renderSettings(); } });
+  const submitted = editGeneration;
+  save({ replacements: out }, "Word fixes saved").then((ok) => { if (ok && submitted === editGeneration) { repsDirty = false; renderSettings(); } });
 });
 
 $("#vocab").addEventListener("click", (e) => {
