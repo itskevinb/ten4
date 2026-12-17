@@ -2,6 +2,11 @@ import XCTest
 @testable import Ten4
 
 final class Phrases: XCTestCase {
+    func testModelPins() {
+        XCTAssertEqual(Transcriber.revisions.count, SpeechModel.allCases.count)
+        XCTAssertTrue(Transcriber.revisions.values.allSatisfy { $0.count == 40 && $0.allSatisfy(\.isHexDigit) })
+    }
+
     func testWake() throws {
         for row in try String(contentsOfFile: "test-phrases/wake.tsv", encoding: .utf8).split(separator: "\n") {
             let parts = row.components(separatedBy: "\t")

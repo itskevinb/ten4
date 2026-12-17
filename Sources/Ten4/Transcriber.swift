@@ -4,6 +4,15 @@ import FluidAudio
 /// On-device speech-to-text: a Parakeet TDT model (see SpeechModel) on the Neural Engine via FluidAudio.
 /// Models download once (~HuggingFace) into FluidAudio's cache, then run offline.
 actor Transcriber {
+    static let revisions = [
+        "FluidInference/parakeet-tdt-0.6b-v2-coreml": "ee09c569f73759e6d44c9bd16766f477b2b36d39",
+        "FluidInference/parakeet-tdt-0.6b-v3-coreml": "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
+        "FluidInference/parakeet-ultra-coreml": "95eaa59a39d4394f047a4dc5cce480388a60d1b6",
+        "FluidInference/phonon-2-coreml": "1702fc22e76f203d5ca464cd5d3ef130a45ce2c0",
+        "FluidInference/parakeet-tdt-ctc-110m-coreml": "9bc92ead6e8f17eca92a869fd578ae76842b82ba",
+    ]
+    private static let configureRegistry: Void = { ModelRegistry.revisionOverrides = revisions }()
+
     private var manager: AsrManager?
     private let converter = AudioConverter()
     /// The model dictations are using right now.
@@ -18,6 +27,7 @@ actor Transcriber {
     /// superseded this one while it loaded.
     @discardableResult
     func load(_ model: SpeechModel = .parakeetV2) async throws -> Bool {
+        _ = Self.configureRegistry
         wanted = model
         if model == loaded, manager != nil { return true }
         let models = try await AsrModels.downloadAndLoad(version: model.version)
