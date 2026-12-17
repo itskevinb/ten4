@@ -237,17 +237,21 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const capability = location.hash.slice(1) || sessionStorage.getItem("ten4") || "";
-if (location.hash) {
-  sessionStorage.setItem("ten4", capability);
-  window.history.replaceState(null, "", location.pathname);
-}
-const api = async (path, opts = {}) => {
-  const r = await fetch(path, { ...opts, signal: AbortSignal.timeout(5000), headers: { "X-Ten4": capability, "Content-Type": "application/json" } });
+const code = location.hash.slice(1);
+if (code) window.history.replaceState(null, "", location.pathname);
+let expired = false;
+async function request(path, opts, token) {
+  const r = await fetch(path, { ...opts, signal: AbortSignal.timeout(5000), headers: { "X-Ten4": token, "Content-Type": "application/json" } });
+  expired = r.status === 403;
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.status);
   return body;
-};
+}
+const session = code ? request("/api/session", { method: "POST" }, code).then(({token}) => {
+  sessionStorage.setItem("ten4", token);
+  return token;
+}) : sessionStorage.getItem("ten4") || "";
+const api = async (path, opts = {}) => request(path, opts, await session);
 
 let state = null, history = [], filter = "all", shown = 60, lastSig = "";
 let editGeneration = 0;
@@ -331,7 +335,7 @@ function renderStatus() {
   const p = $("#status");
   p.className = "pill";
   let text;
-  if (!state) { text = "Ten4 not running"; }
+  if (!state) { text = expired ? "Reopen settings from the Ten4 menu" : "Ten4 not running"; }
   else if (state.recording) { p.classList.add("rec"); text = state.recording === "agent" ? "Listening for Claude" : "Listening"; }
   else if (state.agentBusy) { p.classList.add("busy"); text = state.agentRequest ? `Claude: “${state.agentRequest}”` : "Claude is working"; }
   else if (state.ready) { p.classList.add("ready"); text = /^Switching|failed to load/.test(state.status) ? state.status : "Ready"; }

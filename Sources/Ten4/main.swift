@@ -59,7 +59,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let ha = homeAssistant
         let server = WebServer { [weak self] req in
-            guard WebAccess.allows(req) else { return .error(403, "Open settings from the Ten4 menu") }
             guard let self else { return .error(500, "gone") }
             if req.path.hasPrefix("/api/ha/") {
                 let client = await MainActor.run { self.homeAssistant }
@@ -810,7 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func openWeb() {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
-        NSWorkspace.shared.open(URL(string: "\(WebServer.origin)/#\(WebAccess.settings)")!)
+        NSWorkspace.shared.open(URL(string: "\(WebServer.origin)/#\(WebAccess.issue())")!)
     }
     @objc private func deleteHistory() {
         let alert = NSAlert()

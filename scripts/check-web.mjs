@@ -32,4 +32,22 @@ assert.equal(requests, 1);
 complete({ rows: [], size: 0, before: 0 });
 await new Promise(setImmediate);
 assert.equal(vm.runInContext("polling", ui), false);
+let stored, cleared, calls = 0;
+const sessionUI = vm.createContext({
+  location: { hash: "#once", pathname: "/" }, AbortSignal,
+  sessionStorage: { setItem: (_, token) => { stored = token; } },
+  window: { history: { replaceState: () => { cleared = true; } } },
+  fetch: async (path, opts) => {
+    calls++;
+    const exchange = path === "/api/session";
+    assert.equal(cleared, true);
+    assert.equal(opts.headers["X-Ten4"], exchange ? "once" : "session");
+    return { status: exchange ? 200 : 403, ok: exchange, json: async () => ({token:"session"}) };
+  }
+});
+vm.runInContext(source.slice(source.indexOf("const code ="), source.indexOf("let state")), sessionUI);
+await assert.rejects(vm.runInContext('api("/api/state")', sessionUI));
+assert.equal(stored, "session");
+assert.equal(calls, 2);
+assert.equal(vm.runInContext("expired", sessionUI), true);
 console.log("Web checks passed");

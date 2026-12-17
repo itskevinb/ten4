@@ -2,6 +2,20 @@ import XCTest
 @testable import Ten4
 
 final class Settings: XCTestCase {
+    func testRoute() async {
+        let server = WebServer { _ in .json(["ok": true]) }
+        var r = WebServer.Request(method: "GET", path: "/api/history", query: [:], headers: ["host": WebServer.host], body: Data())
+        let denied = await server.route(r)
+        XCTAssertEqual(denied.status, 403)
+        r.path = "/api/session"
+        r.method = "POST"
+        r.headers["x-ten4"] = WebAccess.issue()
+        let session = await server.route(r)
+        XCTAssertEqual(try? JSONDecoder().decode([String:String].self, from: session.body)["token"], WebAccess.settings)
+        let replay = await server.route(r)
+        XCTAssertEqual(replay.status, 403)
+    }
+
     func testAuthorization() {
         var request = WebServer.Request(method: "GET", path: "/api/history", query: [:],
                                         headers: ["host": WebServer.host], body: Data())

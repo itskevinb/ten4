@@ -44,6 +44,12 @@ final class WebServer: @unchecked Sendable {
 
     init(handler: @escaping (Request) async -> Response) { self.handler = handler }
 
+    func route(_ req: Request) async -> Response {
+        guard WebAccess.allows(req) else { return .error(403, "Reopen settings from the Ten4 menu") }
+        if req.path == "/api/session" { return .json(["token": WebAccess.settings]) }
+        return await handler(req)
+    }
+
     func start() throws {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = false
@@ -91,7 +97,7 @@ final class WebServer: @unchecked Sendable {
             case .ok(let req):
                 // Async so the Home Assistant proxy can wait on HA without blocking other requests.
                 Task {
-                    let r = await self.handler(req)
+                    let r = await self.route(req)
                     self.queue.async { self.respond(c, r) }
                 }
             case .bad(let why): self.respond(c, .error(400, why))
@@ -150,10 +156,26 @@ enum WebAccess {
     static let settings = UUID().uuidString + UUID().uuidString
     static let proxy = UUID().uuidString + UUID().uuidString
 
+    private static let lock = NSLock()
+    private static var codes: [String: DispatchTime] = [:]
+
+    static func issue() -> String {
+        lock.withLock {
+            codes = codes.filter { $0.value > .now() }
+            let code = UUID().uuidString
+            codes[code] = .now() + 60
+            return code
+        }
+    }
+
     static func allows(_ req: WebServer.Request) -> Bool {
         let host = WebServer.host
         guard req.headers["host"] == host else { return false }
         if let origin = req.headers["origin"], origin != WebServer.origin { return false }
+        if req.path == "/api/session" {
+            guard req.method == "POST", let code = req.headers["x-ten4"] else { return false }
+            return lock.withLock { codes.removeValue(forKey: code).map { $0 > .now() } ?? false }
+        }
         if req.path == "/" && req.method == "GET" { return true }
         return req.headers["x-ten4"] == (req.path.hasPrefix("/api/ha/") ? proxy : settings)
     }
