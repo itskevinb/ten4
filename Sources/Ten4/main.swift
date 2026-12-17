@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var recognize = transcriber.recognize
     var sendPaste = Paster.paste
     var currentFocus = { Focus.current(AppDelegate.focusedApp().1) }
+    var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
     var copySelection = Paster.copySelection
 
@@ -432,7 +433,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, pid: target.pid)
-            let delivery = sendPaste(out) { target.matches(self.currentFocus(), isText: \.liveTextField) }
+            let delivery = sendPaste(out) {
+                target.matches(self.currentFocus()) { ElementID.liveTextField(self.readRole($0)) }
+            }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
                 return (delivery.rawValue, ms(since: released))

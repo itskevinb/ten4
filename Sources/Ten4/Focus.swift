@@ -23,8 +23,8 @@ struct ElementID: Equatable {
     let element: AXUIElement
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
 
-    var liveTextField: Bool {
-        guard let role = attribute(kAXRoleAttribute) as? String else { return false }
+    static func liveTextField(_ role: String?) -> Bool {
+        guard let role else { return false }
         return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
     }
 

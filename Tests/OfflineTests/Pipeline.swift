@@ -70,6 +70,19 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.copied.count, 2)
     }
 
+    func testLiveRoles() async {
+        for role in [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXGroupRole, nil] {
+            let p = Pipeline()
+            var current = p.target
+            current.control = ElementID(element: AXUIElementCreateApplication(3))
+            p.app.currentFocus = { current }
+            let old = p.target.control
+            p.app.readRole = { $0 == old ? role : kAXTextFieldRole }
+            await p.run("sample")
+            XCTAssertEqual(p.sent.isEmpty, role != nil && role != kAXGroupRole)
+        }
+    }
+
     func testPolishWait() async {
         let p = Pipeline()
         p.cfg.outputMode = .claude
