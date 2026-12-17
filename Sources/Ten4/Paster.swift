@@ -1,57 +1,87 @@
 import AppKit
 
-/// Types text into the focused app: clipboard + synthetic ⌘V, then puts the old clipboard back.
-/// Needs Accessibility permission to post the key events.
+struct ClipboardLease<Value> {
+    private var saved: (count: Int, value: Value)?
+    func original(_ count: Int, snapshot: () -> Value) -> Value {
+        if let saved, saved.count == count { return saved.value }
+        return snapshot()
+    }
+    mutating func own(_ count: Int, original: Value) { saved = (count, original) }
+    mutating func take(_ count: Int) -> Value? {
+        defer { saved = nil }
+        return saved?.count == count ? saved?.value : nil
+    }
+}
+
+enum Delivery: String {
+    case attempted
+    case copied = "Target changed. Text is on the clipboard."
+    case failed = "Paste failed. Use Copy last result in the menu."
+}
+
 enum Paster {
-    /// The user's clipboard from before the first of a run of quick pastes.
-    private static var original: [NSPasteboardItem]?
+    static let eventTag: Int64 = 0x54454e34
+    private static var lease = ClipboardLease<[NSPasteboardItem]>()
     private static var restoreWork: DispatchWorkItem?
-    /// Tells clipboard managers (Maccy, Raycast, …) not to record our temporary contents.
+    static var lastResult: String?
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    static func paste(_ text: String) {
+    static func paste(_ text: String, validate: () -> Bool) -> Delivery {
+        lastResult = text
         let pb = NSPasteboard.general
-        if let pending = restoreWork {
-            // A previous paste hasn't restored yet: keep its snapshot, which is the user's real clipboard.
-            pending.cancel()
-        } else {
-            original = snapshot(pb)
+        let before = pb.changeCount
+        let original = lease.original(before) { snapshot(pb) }
+        guard before == pb.changeCount else { return .failed }
+        restoreWork?.cancel()
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string), item.setString("", forType: transient) else {
+            restore()
+            return .failed
         }
         pb.clearContents()
-        pb.setString(text, forType: .string)
-        pb.setString("", forType: transient)
-        let ours = pb.changeCount
-
-        // Private source: only the flags we set, so a still-held fn/⌃/⌥ can't turn this into another shortcut.
-        let src = CGEventSource(stateID: .privateState)
-        let vKey: CGKeyCode = 9
-        let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-
-        let work = DispatchWorkItem {
-            restoreWork = nil
-            defer { original = nil }
-            // Only restore if nothing else has touched the clipboard since.
-            guard pb.changeCount == ours, let saved = original, !saved.isEmpty else { return }
-            pb.clearContents()
-            pb.writeObjects(saved)
+        guard pb.writeObjects([item]) else {
+            if !original.isEmpty { pb.writeObjects(original) }
+            return .failed
         }
+        let ours = pb.changeCount
+        lease.own(ours, original: original)
+        guard let src = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false),
+              AXIsProcessTrusted() else { restore(); return .failed }
+        let matches = validate()
+        guard pb.changeCount == ours else { restore(); return .failed }
+        guard matches else {
+            _ = lease.take(ours)
+            return .copied
+        }
+        for key in [down, up] {
+            key.flags = .maskCommand
+            key.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            key.post(tap: .cghidEventTap)
+        }
+        let work = DispatchWorkItem { restore() }
         restoreWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        return .attempted
     }
 
-    /// Puts text on the clipboard and leaves it there (used when the target app changed).
-    static func copy(_ text: String) {
+    static func restore() {
         restoreWork?.cancel()
         restoreWork = nil
-        original = nil
+        let pb = NSPasteboard.general
+        guard let saved = lease.take(pb.changeCount) else { return }
+        pb.clearContents()
+        if !saved.isEmpty { pb.writeObjects(saved) }
+    }
+
+    static func copyLast() -> Bool {
+        guard let text = lastResult else { return false }
+        restoreWork?.cancel()
+        lease = ClipboardLease()
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        return pb.setString(text, forType: .string)
     }
 
     static func snapshot(_ pb: NSPasteboard) -> [NSPasteboardItem] {

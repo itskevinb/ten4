@@ -54,7 +54,11 @@ final class Hotkeys {
 
     func start() {
         let flags: (NSEvent) -> Void = { [weak self] e in self?.flagsChanged(e) }
-        let keys: (NSEvent) -> Void = { [weak self] _ in self?.lastInput = Date(); self?.otherKeyPressed() }
+        let keys: (NSEvent) -> Void = { [weak self] event in
+            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Paster.eventTag else { return }
+            self?.lastInput = Date()
+            self?.otherKeyPressed()
+        }
         // Clicks move the cursor, so they count as input for spacing back-to-back dictations.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.lastInput = Date()

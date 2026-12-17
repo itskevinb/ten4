@@ -16,6 +16,7 @@ public sealed record Record
     public required string Text { get; init; }
     /// Dictation only: Text before filler words were taken out, when that changed it.
     public string? BeforeFillers { get; init; }
+    public string? Delivery { get; init; }
     public string? Reply { get; set; }
     public string? Error { get; set; }
     public int? ClaudeMs { get; set; }

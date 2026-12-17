@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusLine = NSMenuItem(title: "Loading speech model…", action: nil, keyEquivalent: "")
     private var activeMode: Mode?
     private var frontApp: String?
-    private var frontPID: pid_t?
+    private var target = Focus()
     private var agentBusy = false { didSet { if agentBusy != oldValue { refreshChrome() } } }
     /// What the running agent request is, for the busy message, menu and web page.
     private var agentRequest: String?
@@ -144,7 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard activeMode == nil else { hotkeys.reset(mode); return }
-        (frontApp, frontPID) = Self.focusedApp()
+        let (name, pid) = Self.focusedApp()
+        frontApp = name
+        target = Focus.current(pid)
         do {
             try recorder.start(preferredMic: config.preferredMic)
         } catch {
@@ -175,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // This recording is over as far as the hotkeys are concerned; only the mic tail is still running.
         activeMode = nil
         if mode == .agent { agentBusy = true }
-        let cfg = config, app = frontApp, pid = frontPID
+        let cfg = config, app = frontApp, target = target
         // Keep the mic open a beat so the last syllable isn't clipped.
         let work = DispatchWorkItem { [self] in
             pendingStop = nil
@@ -203,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             hud.show("Transcribing…")
             Task { await self.process(mode, samples: samples, rate: rate, seconds: seconds, mic: mic,
-                                      released: released, stages: stages, app: app, pid: pid, cfg: cfg) }
+                                      released: released, stages: stages, app: app, target: target, cfg: cfg) }
         }
         pendingStop = work
         // Up to 150 ms, but stop early once a buffer recorded after the release shows the mic already
@@ -236,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
-                         released: Date, stages: String, app: String?, pid: pid_t?, cfg: Config) async {
+                         released: Date, stages: String, app: String?, target: Focus, cfg: Config) async {
         let heard: String
         let asrStart = Date()
         do {
@@ -294,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
                              audioSeconds: seconds, sttMs: sttMs, localText: request)
-            await runAgent(request, app: app, pid: pid, cfg: cfg, rec: rec)
+            await runAgent(request, app: app, target: target, cfg: cfg, rec: rec)
             return
         }
 
@@ -317,14 +319,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs) {
                 await MainActor.run { agentBusy = false }
             } else {
-                await runAgent(text, app: app, pid: pid, cfg: cfg, rec: rec)
+                await runAgent(text, app: app, target: target, cfg: cfg, rec: rec)
             }
             return
         }
 
         switch cfg.outputMode {
         case .local:
-            rec = await paste(local, rec: rec, released: released, pid: pid, source: "local")
+            rec = await paste(local, rec: rec, released: released, target: target, source: "local")
             Log.append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
@@ -333,15 +335,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let polished = try await Claude.polish(text, app: app, config: cfg)
                 rec.claudeText = polished
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(polished, rec: rec, released: released, pid: pid, source: "claude")
+                rec = await paste(polished, rec: rec, released: released, target: target, source: "claude")
             } catch {
                 rec.claudeError = error.localizedDescription
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(local, rec: rec, released: released, pid: pid, source: "local (Claude failed)")
+                rec = await paste(local, rec: rec, released: released, target: target, source: "local (Claude failed)")
             }
             Log.append(rec)
         case .compare:
-            rec = await paste(local, rec: rec, released: released, pid: pid, source: "local")
+            rec = await paste(local, rec: rec, released: released, target: target, source: "local")
             let t0 = Date()
             do {
                 rec.claudeText = try await Claude.polish(text, app: app, config: cfg)
@@ -371,18 +373,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Pastes only if the app that was in front when recording started is still in front;
     /// otherwise leaves the text on the clipboard so nothing lands in the wrong window.
-    private func paste(_ text: String, rec: Record, released: Date, pid: pid_t?, source: String) async -> Record {
+    private func paste(_ text: String, rec: Record, released: Date, target: Focus, source: String) async -> Record {
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
-            if let pid, let now = Self.focusedApp().1, now != pid {
-                Paster.copy(text)
-                hud.show("You switched apps, so the text is on the clipboard instead", seconds: 4)
-                return ("clipboard (app changed)", ms(since: released))
+            let out = joinedToPreviousPaste(text, pid: target.pid)
+            let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1)) }
+            guard delivery == .attempted else {
+                hud.show(delivery.rawValue, seconds: 5)
+                return (delivery.rawValue, ms(since: released))
             }
             hud.hide()
-            let out = joinedToPreviousPaste(text, pid: pid)
-            Paster.paste(out)
-            if let pid { lastPaste = (pid, Date(), out) }
-            return (source, ms(since: released))
+            if let pid = target.pid { lastPaste = (pid, Date(), out) }
+            return ("attempted \(source)", ms(since: released))
         }
         var rec = rec
         rec.pasted = pasted
@@ -429,7 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private func runAgent(_ request: String, app: String?, pid: pid_t?, cfg: Config, rec: Record) async {
+    private func runAgent(_ request: String, app: String?, target: Focus, cfg: Config, rec: Record) async {
         var rec = rec
         let selection = await Selection.read()
         rec.selectionChars = selection?.count
@@ -459,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if selection != nil, final.hasPrefix(Claude.replaceMarker) {
                 let newText = String(final.dropFirst(Claude.replaceMarker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 rec.claudeText = newText
-                rec.pasted = await replaceSelection(with: newText, pid: pid)
+                rec.pasted = await replaceSelection(with: newText, target: target)
             } else {
                 let words = final.split(separator: " ").count
                 await MainActor.run { hud.show(final.isEmpty ? "Done." : final, seconds: max(6, Double(words) / 3)) }
@@ -477,16 +478,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Pastes Claude's rewrite over the still-highlighted selection, unless focus moved meanwhile.
-    private func replaceSelection(with text: String, pid: pid_t?) async -> String {
+    private func replaceSelection(with text: String, target: Focus) async -> String {
         await MainActor.run {
-            if let pid, let now = Self.focusedApp().1, now != pid {
-                Paster.copy(text)
-                hud.show("You switched apps, so Claude's version is on the clipboard", seconds: 5)
-                return "clipboard (app changed)"
-            }
-            Paster.paste(text)
-            hud.show("Replaced the selection", seconds: 3)
-            return "replaced selection"
+            let result = Paster.paste(text) { target.matches(.current(Self.focusedApp().1)) }
+            hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
+            return result.rawValue
         }
     }
 
@@ -705,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.submenu = sub
         menu.addItem(speech)
         menu.addItem(.separator())
+        add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
         add(menu, "Open comparison report", #selector(openReport))
         add(menu, "Open config…", #selector(openConfig))
@@ -737,6 +734,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setSpeechModel(m)
     }
 
+    @objc private func copyLast() {
+        hud.show(Paster.copyLast() ? "Copied" : "Nothing copied", seconds: 3)
+    }
     @objc private func openWeb() {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
         NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(WebServer.port)/#\(WebAccess.settings)")!)
@@ -754,7 +754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Every way out (menu, a quit signal, logout) comes through here: don't leave a `claude` run behind.
-    func applicationWillTerminate(_ note: Notification) { Claude.stopAll() }
+    func applicationWillTerminate(_ note: Notification) { Paster.restore(); Claude.stopAll() }
 
     @objc private func toggleLogin() {
         var next = config

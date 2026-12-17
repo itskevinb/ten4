@@ -38,6 +38,16 @@ static class Tests
                 }
             }
             finally { File.Delete(wav); }
+            var target = new Focus(1, 2, 3);
+            Expect("focus fallback", "True", target.Matches(new(1, 2, 0)).ToString());
+            foreach (var changed in new Focus[] { new(4, 2, 3), new(1, 4, 3), new(1, 2, 4) })
+                Expect("focus moved", "Copied", PasteCheck.Send(target, () => changed, () => true, () => throw new Exception()).ToString());
+            Expect("injection failed", "Failed", PasteCheck.Send(target, () => target, () => true, () => false).ToString());
+            var lease = new ClipboardLease<string>();
+            lease.Own(1, "");
+            Expect("rapid paste", "", lease.Original(1, () => "temporary"));
+            Expect("intervening copy", "new", lease.Original(2, () => "new"));
+            lease.Restore(2, _ => throw new Exception());
             Stitching();
             ConfigParsing();
             Expect("null integer", "0", Config.Parse("""{"speechThreads":null}""").SpeechThreads.ToString());

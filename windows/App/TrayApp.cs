@@ -33,7 +33,7 @@ sealed class TrayApp : ApplicationContext
     bool processing;              // between key release and the paste / Claude hand-off
     DateTime hudHeldUntil;        // a Claude reply stays readable
     bool runtimeFallbackDone;     // the NPU/GPU failed mid-dictation once; now on the CPU until the next pick
-    string? frontApp;
+    Focus target;
     bool stopping;
 
     public TrayApp()
@@ -55,6 +55,8 @@ sealed class TrayApp : ApplicationContext
             fillers, wake,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
+            new ToolStripMenuItem("Copy last result", null, (_, _) =>
+                hud.ShowText(Paster.LastResult is { } text && Paster.Copy(text) ? "Copied" : "Nothing copied", 3)),
             new ToolStripMenuItem("History log…", null, (_, _) => Open(Log.FilePath)),
             startup,
             new ToolStripSeparator(),
@@ -215,7 +217,7 @@ sealed class TrayApp : ApplicationContext
     {
         if (recorder.IsRecording || stopping) return;
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
-        frontApp = ForegroundApp();
+        target = Paster.Current();
         try { recorder.Start(); }
         catch (Exception e) { hud.ShowText($"Mic error: {e.Message}", 4); return; }
         tray.Icon = listeningIcon;
@@ -244,6 +246,8 @@ sealed class TrayApp : ApplicationContext
     {
         maxTimer.Stop();
         stopping = true;
+        var destination = target;
+        var frontApp = ForegroundApp(destination.Process);
         var released = Stopwatch.StartNew();
         await Task.Delay(TimeSpan.FromSeconds(TailSeconds));
         var samples = recorder.Stop();
@@ -288,9 +292,11 @@ sealed class TrayApp : ApplicationContext
         hud.Hide();
         var local = config.RemoveFillers ? Dictation.Text(heard, config.FillerWords) : text;
         // "Um." on its own: nothing to paste, and nothing went wrong.
-        if (local.Length > 0) await Paster.Paste(local + " ");
+        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(local + " ", destination);
+        if (delivery == Delivery.Copied) hud.ShowText("Target changed. Text is on the clipboard.", 5);
+        if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
-                                BeforeFillers = local != text ? text : null, Error = local.Length == 0 ? "only filler words" : null });
+                                BeforeFillers = local != text ? text : null, Delivery = delivery?.ToString(), Error = local.Length == 0 ? "only filler words" : delivery == Delivery.Failed ? "paste failed" : null });
     }
 
     // MARK: Claude
@@ -363,11 +369,10 @@ sealed class TrayApp : ApplicationContext
         else key.DeleteValue("Ten4", false);
     }
 
-    static string? ForegroundApp()
+    static string? ForegroundApp(uint pid)
     {
         try
         {
-            GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
             return Process.GetProcessById((int)pid).ProcessName;
         }
         catch (Exception) { return null; }
@@ -378,11 +383,11 @@ sealed class TrayApp : ApplicationContext
         loadCancel?.Cancel();
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();
+        Paster.Restore();
         keys.Dispose();
         tray.Visible = false;
         ExitThread();
     }
 
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
 }
