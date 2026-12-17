@@ -24,9 +24,10 @@ struct Target<Element: Equatable> {
     }
 
     func matches(_ other: Self, isText: (Element) -> Bool = { _ in true }) -> Bool {
-        if sameApp(other) == false { return false }
+        let same = sameApp(other)
+        if same == false { return false }
         // AX elements from different processes cannot establish a window switch.
-        if let pid, let current = other.pid, pid != current { return true }
+        if let pid, let current = other.pid, pid != current { return same == true }
         if let window, let current = other.window, window != current { return false }
         if let control, let current = other.control, control != current, isText(control), isText(current) { return false }
         return true
@@ -64,6 +65,11 @@ struct FocusReader {
         let name: String?
         var bundleID: String? = nil
 
+        var systemOverlay: Bool {
+            bundleID == "com.apple.notificationcenterui" || bundleID == "com.apple.loginwindow" ||
+                name?.lowercased() == "loginwindow"
+        }
+
         static func info(_ app: NSRunningApplication) -> App {
             App(pid: app.processIdentifier, name: app.localizedName, bundleID: app.bundleIdentifier)
         }
@@ -91,14 +97,13 @@ struct FocusReader {
     }
 
     func frontmost() -> App? {
-        guard let app = workspace(), app.pid != getpid(), app.bundleID != "com.apple.loginwindow",
-              app.name?.lowercased() != "loginwindow" else { return nil }
+        guard let app = workspace(), app.pid != getpid(), !app.systemOverlay else { return nil }
         return app
     }
 
     func current(before: App? = nil) -> (String?, Focus) {
         let (status, focused) = accessibility()
-        let ax = status == .success ? focused : nil
+        let ax = status == .success && focused?.systemOverlay == false ? focused : nil
         let front = frontmost()
         guard let app = ax ?? front else { return (nil, Focus()) }
 
