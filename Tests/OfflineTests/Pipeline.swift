@@ -4,6 +4,7 @@ import AppKit
 @testable import Ten4
 
 private final class Board: Ten4.Pasteboard {
+    private var written = [NSPasteboardItem]()
     var changeCount = 0
     var pasteboardItems: [NSPasteboardItem]?
     var text: String? { string(forType: .string) }
@@ -14,7 +15,12 @@ private final class Board: Ten4.Pasteboard {
     }
     func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool {
         pasteboardItems = objects as? [NSPasteboardItem]
-        return pasteboardItems != nil
+        guard let pasteboardItems else { return false }
+        for item in pasteboardItems {
+            XCTAssertFalse(written.contains { $0 === item }, "A pasteboard item can only be written once")
+            written.append(item)
+        }
+        return true
     }
     func string(forType type: NSPasteboard.PasteboardType) -> String? {
         pasteboardItems?.first?.string(forType: type)
@@ -544,6 +550,87 @@ final class PipelineTests: XCTestCase {
             XCTAssertEqual(board.text, action == "typed" ? "new" : "user copy")
             XCTAssertEqual(paster.lastResult, "new")
             XCTAssertTrue(p.screen.messages.last?.contains(action == "typed" ? "clipboard" : "Copy last result") == true)
+        }
+    }
+
+    @MainActor func testCopyInputEvents() throws {
+        let keys = Hotkeys()
+        var events = [Bool]()
+        keys.duringCopy = { events.append($0) }
+        keys.mouseDown()
+        for flags in [CGEventFlags.maskCommand, .maskControl, .maskShift] {
+            let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true))
+            key.flags = flags
+            keys.handleKey(try XCTUnwrap(NSEvent(cgEvent: key)))
+        }
+        XCTAssertEqual(events, [true, true, true, false])
+    }
+
+    @MainActor func testPasteInterruptsCopy() async {
+        let p = Pipeline(), board = Board()
+        let paster = p.app.paster
+        paster.board = board
+        paster.post = { _ in true }
+        board.setString("saved")
+        var poll = 0
+        paster.tick = { [weak app = p.app] in
+            poll += 1
+            if poll == 1 {
+                XCTAssertEqual(app?.paster.paste("new") { false }, .copied)
+                // Typing sees the new paste, which must not be taken for our Copy.
+                app?.hotkeys.keyDown(tag: nil)
+            }
+        }
+        do {
+            _ = try await paster.copySelection { true }
+            XCTFail("Copy must report loss of clipboard ownership")
+        } catch {}
+        XCTAssertEqual(board.text, "new")
+    }
+
+    @MainActor func testLateCopyBoundaries() async {
+        for action in ["window", "paste", "clear", "empty", "image", "timeout", "pending"] {
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            paster.post = { _ in true }
+            paster.schedule = { _ in }
+            p.app.copySelection = paster.copySelection
+            board.setString("saved")
+            if action == "pending" { XCTAssertEqual(paster.paste("temporary") { true }, .attempted) }
+            var poll = 0
+            paster.tick = { [weak app = p.app] in
+                poll += 1
+                guard poll == 104 else { return }
+                switch action {
+                case "window":
+                    app?.currentFocus = { Focus(pid: 1) }
+                    board.setString("other window")
+                case "paste": XCTAssertEqual(app?.paster.paste("new") { false }, .copied)
+                case "clear": _ = board.clearContents()
+                case "empty": board.setString("")
+                case "image": board.setString("image", forType: .png)
+                case "pending":
+                    XCTAssertEqual(board.text, "saved")
+                    board.setString("late")
+                default: break
+                }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            for _ in 0..<20 where poll < 104 { await Task.yield() }
+            XCTAssertGreaterThanOrEqual(poll, 104, action)
+            XCTAssertTrue(p.messages.isEmpty)
+            switch action {
+            case "window": XCTAssertEqual(board.text, "other window")
+            case "paste":
+                XCTAssertEqual(board.text, "new")
+                XCTAssertEqual(poll, 104)
+            case "clear": XCTAssertNil(board.pasteboardItems)
+            case "empty": XCTAssertEqual(board.text, "")
+            case "image": XCTAssertEqual(board.string(forType: .png), "image")
+            case "timeout": XCTAssertEqual(poll, 303)
+            default: XCTAssertEqual(board.text, "saved")
+            }
         }
     }
 
