@@ -396,7 +396,11 @@ static class Tests
         var atRoot = Config.Parse("""{ "modelDir": "/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/" }""");
         Expect("config, 0.2 modelDir at the root → /", "/", atRoot.ModelsDir);
         var doubled = Config.Parse("""{ "modelDir": "//sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
-        Expect("config, 0.2 modelDir under // → /", "/", doubled.ModelsDir);
+        // On Windows "//x" is a UNC server root, not a folder named x, so it's left alone like a renamed folder.
+        if (OperatingSystem.IsWindows())
+            Expect("config, 0.2 modelDir as a UNC server root left alone", d.ModelsDir, doubled.ModelsDir);
+        else
+            Expect("config, 0.2 modelDir under // → /", "/", doubled.ModelsDir);
         var inner = Config.Parse("""{ "modelDir": "/data//ten4/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" }""");
         Expect("config, 0.2 modelDir keeps the rest as written", "/data//ten4", inner.ModelsDir);
         if (OperatingSystem.IsWindows())
