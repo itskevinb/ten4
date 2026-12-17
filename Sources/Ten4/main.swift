@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activeMode: Mode?
     private var frontApp: String?
     private var target = Focus()
+    private var highlight: Selection?
     private var agentBusy = false { didSet { if agentBusy != oldValue { refreshChrome() } } }
     /// What the running agent request is, for the busy message, menu and web page.
     private var agentRequest: String?
@@ -154,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
+        highlight = mode == .agent || !config.disableWake ? Selection.capture(target.control, read: Selection.read) : nil
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)
@@ -164,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func cancel(_ mode: Mode) {
         guard activeMode == mode else { return }
         silenceTimer?.invalidate()
+        highlight = nil
         _ = recorder.stop()
         activeMode = nil
         setIcon(recording: false)
@@ -177,7 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // This recording is over as far as the hotkeys are concerned; only the mic tail is still running.
         activeMode = nil
         if mode == .agent { agentBusy = true }
-        let cfg = config, app = frontApp, target = target
+        let cfg = config, app = frontApp, target = target, highlight = highlight
+        self.highlight = nil
         // Keep the mic open a beat so the last syllable isn't clipped.
         let work = DispatchWorkItem { [self] in
             pendingStop = nil
@@ -205,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             hud.show("Transcribing…")
             Task { await self.process(mode, samples: samples, rate: rate, seconds: seconds, mic: mic,
-                                      released: released, stages: stages, app: app, target: target, cfg: cfg) }
+                                      released: released, stages: stages, app: app, target: target, highlight: highlight, cfg: cfg) }
         }
         pendingStop = work
         // Up to 150 ms, but stop early once a buffer recorded after the release shows the mic already
@@ -238,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
-                         released: Date, stages: String, app: String?, target: Focus, cfg: Config) async {
+                         released: Date, stages: String, app: String?, target: Focus, highlight: Selection?, cfg: Config) async {
         let heard: String
         let asrStart = Date()
         do {
@@ -296,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
                              audioSeconds: seconds, sttMs: sttMs, localText: request)
-            await runAgent(request, app: app, target: target, cfg: cfg, rec: rec)
+            await runAgent(request, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
             return
         }
 
@@ -319,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs) {
                 await MainActor.run { agentBusy = false }
             } else {
-                await runAgent(text, app: app, target: target, cfg: cfg, rec: rec)
+                await runAgent(text, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
             }
             return
         }
@@ -430,26 +434,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private func runAgent(_ request: String, app: String?, target: Focus, cfg: Config, rec: Record) async {
+    private func runAgent(_ request: String, app: String?, target: Focus, highlight: Selection?, cfg: Config, rec: Record) async {
         var rec = rec
-        let selection = await Selection.read()
+        guard highlight?.tooLong != true else {
+            await MainActor.run {
+                agentBusy = false
+                hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
+            }
+            return
+        }
+        let selection = highlight?.text
+        let banner = selection == nil ? "Claude" : "Claude · Sending selected text"
         rec.selectionChars = selection?.count
         await MainActor.run {
             agentRequest = request
             refreshChrome()
-            hud.show("Claude: “\(request)”\nWorking…")
+            hud.show("\(banner): “\(request)”\nWorking…")
         }
         let t0 = Date()
         do {
             let hud = self.hud
             let show: @Sendable (String) -> Void = { label in
-                DispatchQueue.main.async { hud.show("Claude: “\(request)”\n\(label)…") }
+                DispatchQueue.main.async { hud.show("\(banner): “\(request)”\n\(label)…") }
             }
             var reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: false, progress: show)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
                 rec.quickMs = ms(since: t0)
+                if selection != nil {
+                    let allowed = await MainActor.run {
+                        let alert = NSAlert()
+                        alert.messageText = "Allow Claude to use tools with selected text?"
+                        alert.informativeText = "Tools may access files or external services. Only allow this if you trust the selection and want tools for this request."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Allow tools once")
+                        return alert.runModal() == .alertSecondButtonReturn
+                    }
+                    guard allowed else { throw Ten4Error.claude("tool use declined") }
+                }
                 show("Thinking harder")
                 reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: true, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -457,10 +480,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let final = reply
             rec.claudeText = final
-            if selection != nil, final.hasPrefix(Claude.replaceMarker) {
+            if let highlight, Selection.wantsEdit(request),
+               final.hasPrefix(Claude.replaceMarker + "\n") {
                 let newText = String(final.dropFirst(Claude.replaceMarker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 rec.claudeText = newText
-                rec.pasted = await replaceSelection(with: newText, target: target)
+                guard !newText.isEmpty else { throw Ten4Error.claude("empty edit") }
+                rec.pasted = await replaceSelection(with: newText, target: target, selection: highlight)
             } else {
                 let words = final.split(separator: " ").count
                 await MainActor.run { hud.show(final.isEmpty ? "Done." : final, seconds: max(6, Double(words) / 3)) }
@@ -478,9 +503,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Pastes Claude's rewrite over the still-highlighted selection, unless focus moved meanwhile.
-    private func replaceSelection(with text: String, target: Focus) async -> String {
+    private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
         await MainActor.run {
-            let result = Paster.paste(text) { target.matches(.current(Self.focusedApp().1)) }
+            let result = Paster.paste(text) {
+                let now = Focus.current(Self.focusedApp().1)
+                return target.matches(now) && target.control != nil && target.control == now.control
+                    && selection.unchanged(Selection.read(now.control))
+            }
             hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
             return result.rawValue
         }

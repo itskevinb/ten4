@@ -1,60 +1,39 @@
 import AppKit
 
-/// The text highlighted in the focused app, for "Hey Claude, rewrite this".
-enum Selection {
+/// Never infer selection ownership from a clipboard change.
+struct Selection {
     static let maxLength = 20_000
+    let text: String
+    let range: NSRange?
+    var tooLong: Bool { text.count > Self.maxLength }
 
-    /// Accessibility first. Only when the app doesn't expose its selection that way, fall back to
-    /// ⌘C with the clipboard put back. An app that answers "nothing selected" gets no ⌘C, because
-    /// some editors (VS Code) copy the whole current line when nothing is selected.
-    @MainActor
-    static func read() async -> String? {
-        switch accessibilitySelection() {
-        case .text(let s): return trimmed(s)
-        case .empty: return nil
-        case .unsupported: return await copySelection()
+    static func capture<Control>(_ control: Control?, read: (Control) -> Selection?) -> Selection? {
+        guard let control else { return nil }
+        return read(control)
+    }
+
+    static func read(_ control: ElementID?) -> Self? {
+        guard let control, let text = control.attribute(kAXSelectedTextAttribute) as? String,
+              !text.isEmpty else { return nil }
+        var range: NSRange?
+        if let value = control.attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+            var r = CFRange()
+            if AXValueGetValue(value as! AXValue, .cfRange, &r), r.location >= 0, r.length > 0 {
+                range = NSRange(location: r.location, length: r.length)
+            }
         }
+        return Self(text: text, range: range)
     }
 
-    private enum AXResult { case text(String), empty, unsupported }
-
-    private static func accessibilitySelection() -> AXResult {
-        let system = AXUIElementCreateSystemWide()
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return .unsupported }
-        var value: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &value)
-        guard err == .success else { return .unsupported }
-        guard let text = value as? String, !text.isEmpty else { return .empty }
-        return .text(text)
+    func unchanged(_ current: Selection?) -> Bool {
+        guard let range, let current, current.range == range else { return false }
+        return text.utf8.elementsEqual(current.text.utf8)
     }
 
-    @MainActor
-    private static func copySelection() async -> String? {
-        let pb = NSPasteboard.general
-        let saved = Paster.snapshot(pb)
-        let before = pb.changeCount
-
-        let src = CGEventSource(stateID: .privateState)
-        let cKey: CGKeyCode = 8
-        let down = CGEvent(keyboardEventSource: src, virtualKey: cKey, keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: cKey, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-        try? await Task.sleep(for: .milliseconds(200))
-
-        guard pb.changeCount != before else { return nil }
-        let copied = pb.string(forType: .string)
-        pb.clearContents()
-        if !saved.isEmpty { pb.writeObjects(saved) }
-        return copied.flatMap(trimmed)
-    }
-
-    private static func trimmed(_ s: String) -> String? {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? nil : String(t.prefix(maxLength))
+    static func wantsEdit(_ request: String) -> Bool {
+        let opening = #"(?i)^(?:(?:can|could|would|will) you )?(?:please )?"#
+        let verb = #"(?:rewrite|rephrase|fix|edit|shorten|expand|translate|reformat|continue|correct|replace|polish|revise|improve|change|make)"#
+        let subject = #"(?:this|it|that|these|those|(?:(?:my|the) )?(?:selected |highlighted )?(?:text|selection|paragraph|sentence|spelling|grammar|punctuation|typos?|wording|draft))"#
+        return request.range(of: opening + verb + #"\s+"# + subject + #"\b"#, options: .regularExpression) != nil
     }
 }

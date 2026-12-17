@@ -2,6 +2,28 @@ import XCTest
 @testable import Ten4
 
 final class DeliveryTests: XCTestCase {
+    func testSelection() {
+        let r = NSRange(location: 1, length: 3)
+        let s = Selection(text: " x ", range: r)
+        var focus = 7
+        let captured = Selection.capture(focus) { $0 == 7 ? s : nil }
+        focus = 8
+        XCTAssertEqual(captured?.text, " x ")
+        XCTAssertNil(Selection.capture(nil as Int?) { _ in XCTFail(); return s })
+        XCTAssertTrue(s.unchanged(s))
+        XCTAssertFalse(s.unchanged(Selection(text: "x", range: r)))
+        XCTAssertFalse(s.unchanged(Selection(text: " x ", range: NSRange(location: 2, length: 3))))
+        XCTAssertFalse(s.unchanged(Selection(text: " x ", range: nil)))
+        XCTAssertTrue(Selection(text: String(repeating: "x", count: 20001), range: nil).tooLong)
+        XCTAssertTrue(Selection.wantsEdit("Rewrite this"))
+        XCTAssertTrue(Selection.wantsEdit("Please fix the grammar"))
+        XCTAssertFalse(Selection.wantsEdit("Change the volume"))
+        XCTAssertFalse(Selection.wantsEdit("Continue playing music"))
+        XCTAssertFalse(Selection.wantsEdit("Explain how to rewrite this"))
+        XCTAssertTrue(Claude.selectionArguments("test").contains("--strict-mcp-config"))
+        XCTAssertEqual(Claude.selectionArguments("test").prefix(3), ["-p", "--tools", ""])
+    }
+
     func testFocus() {
         let target = Target(pid: 1, window: 2, control: 3)
         XCTAssertFalse(target.matches(.init(pid: 2)))
