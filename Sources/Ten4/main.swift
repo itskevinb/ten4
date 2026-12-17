@@ -87,7 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard try await transcriber.load(model) else { return } // a newer switch took over
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
                 await MainActor.run {
-                    Log.setSpeechModel(model)
                     self.modelReady = true
                     self.statusLine.title = "Ready · \(model.title) loaded in \(ms) ms"
                     self.rebuildMenu()
@@ -243,10 +242,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
                          released: Date, stages: String, app: String?, target: Focus, highlight: Selection?, cfg: Config) async {
-        let heard: String
+        let heard: String, model: String
         let asrStart = Date()
         do {
-            heard = cfg.applyReplacements(try await transcriber.transcribe(samples: samples, sampleRate: rate))
+            let result = try await transcriber.recognize(samples: samples, sampleRate: rate)
+            model = result.model
+            heard = cfg.applyReplacements(result.text)
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
@@ -267,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSLog("Ten4 timing: \(stages) asr-start \(sttMs - asrMs) asr \(asrMs) total \(sttMs) (ms after release)")
         guard !text.isEmpty else {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
-                           audioSeconds: seconds, sttMs: sttMs, localText: "")
+                           audioSeconds: seconds, sttMs: sttMs, localText: "", speechModel: model)
             r.sttError = "empty transcript"
             Log.append(r)
             Self.saveFailedAudio(samples, rate: rate)
@@ -287,10 +288,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if QuickCommands.match(request) != nil {
-                await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs)
+                await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
-            if await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs) { return }
+            if await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
             let busy = await MainActor.run { () -> Bool in
                 if agentBusy { return true }
                 agentBusy = request.isEmpty ? false : true
@@ -299,14 +300,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if busy { await MainActor.run { showBusy() }; return }
             if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
-                             audioSeconds: seconds, sttMs: sttMs, localText: request)
+                             audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
             await runAgent(request, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
             return
         }
 
         let local = mode == .dictate && cfg.removeFillers ? Dictation.text(heard, fillers: cfg.fillerWords) : text
         var rec = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
-                         audioSeconds: seconds, sttMs: sttMs, localText: local)
+                         audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
         if local != text { rec.beforeFillers = text }
         // "Um." on its own: nothing to paste or polish, and nothing went wrong.
         guard !local.isEmpty else {
@@ -319,8 +320,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if mode == .agent {
             if QuickCommands.match(text) != nil {
                 await MainActor.run { agentBusy = false }
-                await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs)
-            } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs) {
+                await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
+            } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
                 await MainActor.run { agentBusy = false }
             } else {
                 await runAgent(text, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
@@ -396,10 +397,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Spotify transport controls without a round trip to Claude.
-    private func runQuick(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int) async {
+    private func runQuick(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String) async {
         guard let command = QuickCommands.match(request) else { return }
         var rec = Record(mode: .agent, outputMode: "quick command", app: app, mic: mic,
-                         audioSeconds: seconds, sttMs: sttMs, localText: request)
+                         audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
         do {
             let msg = try await QuickCommands.run(command)
@@ -414,12 +415,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Light commands straight to Home Assistant. Returns false if the request isn't one.
-    private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int) async -> Bool {
+    private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String) async -> Bool {
         let ha = await MainActor.run { homeAssistant }
         await ha.refreshIfStale()
         guard await MainActor.run(body: { homeAssistant === ha }), let command = ha.match(request) else { return false }
         var rec = Record(mode: .agent, outputMode: "home assistant", app: app, mic: mic,
-                         audioSeconds: seconds, sttMs: sttMs, localText: request)
+                         audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
         // Confirm as soon as the command is sent; the call waits on the slowest light (cloud bulbs, up to ~3 s).
         await MainActor.run { hud.show(command.label, seconds: 3) }

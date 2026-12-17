@@ -44,6 +44,10 @@ actor Transcriber {
     }
 
     func transcribe(samples: [Float], sampleRate: Double) async throws -> String {
+        try await recognize(samples: samples, sampleRate: sampleRate).text
+    }
+
+    func recognize(samples: [Float], sampleRate: Double) async throws -> (text: String, model: String) {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
         else { throw Ten4Error.audio("could not build buffer") }
@@ -54,12 +58,8 @@ actor Transcriber {
         var s16 = try converter.resampleBuffer(buffer)
         // Parakeet wants at least a second of audio; pad short clips with silence.
         if s16.count < 16_000 { s16 += [Float](repeating: 0, count: 16_000 - s16.count) }
-        return try await transcribe16k(s16)
-    }
-
-    private func transcribe16k(_ s16: [Float]) async throws -> String {
-        guard let manager else { throw Ten4Error.notReady }
-        return try await Self.transcribe16k(s16, with: manager)
+        guard let manager, let loaded else { throw Ten4Error.notReady }
+        return (try await Self.transcribe16k(s16, with: manager), loaded.rawValue)
     }
 
     private static func transcribe16k(_ s16: [Float], with manager: AsrManager) async throws -> String {

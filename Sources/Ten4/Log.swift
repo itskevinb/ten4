@@ -35,15 +35,8 @@ struct Record: Codable {
 enum Log {
     static let url = Config.supportDir.appendingPathComponent("log.jsonl")
     private static let queue = DispatchQueue(label: "ten4.log")
-    /// Stamped on every record that doesn't name its model. Only touched on `queue`.
-    private static var speechModel: String?
-
-    static func setSpeechModel(_ m: SpeechModel) { queue.async { speechModel = m.rawValue } }
-
     static func append(_ r: Record) {
         queue.async {
-            var r = r
-            if r.speechModel == nil { r.speechModel = speechModel }
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
             guard var line = try? enc.encode(r) else { return }
