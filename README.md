@@ -54,12 +54,15 @@ Turn on **Disable spoken trigger** to dictate greetings literally. Misheard name
 
 For “Hey Claude, rewrite this”, highlight text before speaking. Ten4 reads the selection through
 Accessibility when recording starts. It includes the text only for requests that refer to it, such
-as “explain this” or “fix the typos”. Ambiguous requests like “fix it” run without the selection.
+as “explain this” or “fix the typos”. “Fix it” and “clean up my notes” use
+a highlight if present and run normally without one. Naming a specific note lets Claude use
+the highlight as context but prevents it from replacing the highlight. With a selection
+visible to Accessibility, “what is this” asks about the text. Otherwise it asks what’s playing.
 The panel shows when text is sent. Unrelated questions like
 “what’s on my calendar this afternoon?” work as usual, even with a long selection.
 
 If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app
-and window. Leave the text highlighted until the edit arrives. If no text can be read, edits and explicit
+and window. Leave the text highlighted until the edit arrives. If no text can be read, edits such as “rewrite this” and explicit
 selection requests stop. Other questions run normally. A selection over 20,000 characters
 stops a request that would include it. Selected requests start without tools.
 A floating panel asks before allowing tools for that request. It cancels after one minute.

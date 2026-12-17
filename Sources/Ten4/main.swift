@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var append: (Record) -> Void = Log.append
     var transport: Claude.Transport?
     var polish = Claude.polish
+    var performQuick = QuickCommands.run
     lazy var recognize = transcriber.recognize
     lazy var paster = Paster(hotkeys: hotkeys)
     lazy var sendPaste = paster.paste
@@ -343,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return
             }
-            if QuickCommands.match(request) != nil {
+            if QuickCommands.match(request, highlight: highlight) != nil {
                 await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
@@ -375,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == .agent {
             slot.finish()
-            if QuickCommands.match(text) != nil {
+            if QuickCommands.match(text, highlight: highlight) != nil {
                 await MainActor.run { agentBusy = false }
                 await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
             } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
@@ -468,7 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
         do {
-            let msg = try await QuickCommands.run(command)
+            let msg = try await performQuick(command)
             rec.claudeText = msg
             await MainActor.run { hud.show(msg, seconds: 3) }
         } catch {
@@ -510,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .empty: highlight = nil
             case .unsupported: highlight = try? await readByCopy(target)
             }
-            if highlight == nil && scope != .optional {
+            if highlight == nil && scope.needsText {
                 await MainActor.run {
                     agentBusy = false
                     hud.show("Could not read selected text. Select it and try again.", seconds: 6)
@@ -564,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rec.claudeText = final
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
-                if let highlight, scope == .edit {
+                if let highlight, scope.canReplace {
                     rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
                 } else {
                     rec.pasted = await MainActor.run {
