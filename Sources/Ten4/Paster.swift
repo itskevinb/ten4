@@ -33,7 +33,51 @@ enum Paster {
     static var lastResult: String?
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
+    private static var revision = 0
+
+    private static func post(_ code: CGKeyCode) -> Bool {
+        guard let src = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false),
+              AXIsProcessTrusted() else { return false }
+        for key in [down, up] {
+            key.flags = .maskCommand
+            key.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            key.post(tap: .cghidEventTap)
+        }
+        return true
+    }
+
+    @MainActor static func probe(count: () -> Int, validate: () -> Bool, copy: () -> Bool,
+                                  read: () -> String?, restoreOriginal: () -> Void) async -> String? {
+        let before = count()
+        guard validate(), count() == before, copy() else { return nil }
+        for _ in 0..<25 {
+            try? await Task.sleep(for: .milliseconds(10))
+            if count() != before { break }
+        }
+        guard count() == before + 1, validate() else { return nil }
+        let text = read()
+        guard count() == before + 1, validate(), count() == before + 1 else { return nil }
+        restoreOriginal()
+        return text
+    }
+
+    @MainActor static func copySelection(_ validate: () -> Bool) async -> String? {
+        let pb = NSPasteboard.general
+        let before = pb.changeCount, ticket = revision
+        let original = lease.original(before) { snapshot(pb) }
+        guard pb.changeCount == before else { return nil }
+        return await probe(count: { pb.changeCount }, validate: {
+            ticket == revision && validate()
+        }, copy: { post(8) }, read: { pb.string(forType: .string) }) {
+            lease.own(before + 1, original: original)
+            restore()
+        }
+    }
+
     static func paste(_ text: String, validate: () -> Bool) -> Delivery {
+        revision += 1
         lastResult = text
         let pb = NSPasteboard.general
         let before = pb.changeCount
@@ -53,16 +97,7 @@ enum Paster {
         let ours = pb.changeCount
         lease.own(ours, original: original)
         let result = Delivery.send(validate: validate, owned: { pb.changeCount == ours }) {
-            guard let src = CGEventSource(stateID: .privateState),
-                  let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false),
-                  AXIsProcessTrusted() else { return false }
-            for key in [down, up] {
-                key.flags = .maskCommand
-                key.setIntegerValueField(.eventSourceUserData, value: eventTag)
-                key.post(tap: .cghidEventTap)
-            }
-            return true
+            post(9)
         }
         switch result {
         case .failed: restore(); return .failed
@@ -76,6 +111,7 @@ enum Paster {
     }
 
     static func restore() {
+        revision += 1
         restoreWork?.cancel()
         restoreWork = nil
         let pb = NSPasteboard.general
@@ -85,6 +121,7 @@ enum Paster {
     }
 
     static func copyLast() -> Bool {
+        revision += 1
         guard let text = lastResult else { return false }
         restoreWork?.cancel()
         lease = ClipboardLease()

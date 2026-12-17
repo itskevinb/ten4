@@ -1,8 +1,16 @@
 import AppKit
 
+protocol Feedback: Sendable {
+    func show(_ text: String, seconds: TimeInterval?)
+    func hide()
+}
+extension Feedback {
+    func show(_ text: String) { show(text, seconds: nil) }
+}
+
 /// Small floating pill at the bottom of the screen. Never takes focus.
 /// All panel access is dispatched to the main thread.
-final class HUD: @unchecked Sendable {
+final class HUD: Feedback, @unchecked Sendable {
     private let panel: NSPanel
     private let label = NSTextField(wrappingLabelWithString: "")
     private var hideWork: DispatchWorkItem?

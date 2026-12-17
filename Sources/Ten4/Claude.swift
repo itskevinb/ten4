@@ -55,8 +55,10 @@ enum Claude {
          "--disable-slash-commands", "--output-format", "stream-json", "--verbose", "--system-prompt", system]
     }
 
+    typealias Transport = ([String], String, Bool) async throws -> String
+
     static func agent(_ job: Job, _ request: String, selection: String? = nil, app: String?, config: Config, deep: Bool,
-                      progress: (@Sendable (String) -> Void)? = nil) async throws -> String {
+                      transport: Transport? = nil, progress: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let cap = config.maxColorTempKelvin > 0
             ? "Lights are never set cooler than \(config.maxColorTempKelvin) K (the proxy caps it). " : ""
         let homeAssistant = config.homeAssistantURL.trimmingCharacters(in: .whitespaces).isEmpty ? "" : """
@@ -103,7 +105,6 @@ enum Claude {
         """
         let system = restricted ? selectionRules : (deep ? common : common + quick) + (selection == nil ? "" : selectionRules)
         let model = deep ? config.agentModel : config.quickModel
-        let cwd = deep ? FileManager.default.homeDirectoryForCurrentUser : quickDir
         var args = ["-p", "--permission-mode", config.agentPermissionMode, "--output-format", "stream-json",
                     "--verbose", "--append-system-prompt", system]
         if restricted { args = selectionArguments(system) }
@@ -112,9 +113,16 @@ enum Claude {
         if let selection {
             message = String(decoding: try JSONEncoder().encode(["request": request, "selectedText": selection]), as: UTF8.self)
         }
-        let out = try await run(args, stdin: message, cwd: cwd,
-                                claudePath: config.claudePath, timeout: 300, job: job, proxy: !restricted && !homeAssistant.isEmpty) { line in
-            if let label = progressLabel(line) { progress?(WebAccess.redacted(label)) }
+        let proxy = !restricted && !homeAssistant.isEmpty
+        let out: String
+        if let transport {
+            out = try await transport(args, message, proxy)
+        } else {
+            let cwd = deep ? FileManager.default.homeDirectoryForCurrentUser : quickDir
+            out = try await run(args, stdin: message, cwd: cwd,
+                                claudePath: config.claudePath, timeout: 300, job: job, proxy: proxy) { line in
+                if let label = progressLabel(line) { progress?(WebAccess.redacted(label)) }
+            }
         }
         // The last {"type":"result"} line carries the final reply.
         for line in out.split(separator: "\n").reversed() {

@@ -1,0 +1,175 @@
+import XCTest
+import ApplicationServices
+@testable import Ten4
+
+private final class Screen: Feedback, @unchecked Sendable {
+    var messages = [String]()
+    func show(_ text: String, seconds: TimeInterval?) { messages.append(text) }
+    func hide() {}
+}
+
+/// Runs the production pipeline from recognition through delivery. AX handles here
+/// are opaque identities only. All focus, clipboard and child operations are fakes.
+private final class Pipeline: @unchecked Sendable {
+    let app = AppDelegate()
+    let screen = Screen()
+    let order = DeliveryOrder()
+    var cfg = Config()
+    let item = Selection(text: "original", range: NSRange(location: 1, length: 8))
+    let target = Focus(pid: 1, window: ElementID(element: AXUIElementCreateApplication(1)),
+                       control: ElementID(element: AXUIElementCreateApplication(2)))
+    var messages = [String]()
+    var args = [[String]]()
+    var replies = [String]()
+    var copies = [String]()
+    var sent = [String]()
+    var copied = [String]()
+    var allowed = false
+
+    init() {
+        app.hud = screen
+        app.append = { _ in }
+        app.polish = { text, _, _ in text }
+        app.confirm = { [unowned self] _ in allowed }
+        app.currentFocus = { [unowned self] in target }
+        app.snapshot = { [unowned self] _ in .selected(item) }
+        app.copySelection = { [unowned self] valid in
+            guard valid(), !copies.isEmpty else { return nil }
+            return copies.removeFirst()
+        }
+        app.sendPaste = { [unowned self] text, valid in
+            if valid() { sent.append(text); return .attempted }
+            copied.append(text)
+            return .copied
+        }
+        app.transport = { [unowned self] argv, message, _ in
+            args.append(argv)
+            messages.append(message)
+            let reply = replies.isEmpty ? "done" : replies.removeFirst()
+            return String(decoding: try JSONEncoder().encode(["type":"result", "result":reply]), as: UTF8.self)
+        }
+    }
+
+    func run(_ text: String, _ selection: Highlight = .empty, slot: DeliveryOrder.Slot? = nil) async {
+        app.recognize = { _, _ in (text, "fake") }
+        await app.process(.dictate, slot: slot ?? order.reserve(), samples: [], rate: 16000, seconds: 1,
+                          mic: "", released: Date(), stages: "", app: nil, target: target, highlight: selection, cfg: cfg)
+    }
+}
+
+final class PipelineTests: XCTestCase {
+    func testDelivery() async {
+        let p = Pipeline()
+        p.app.currentFocus = { Focus(pid: 3) }
+        await p.run("sample")
+        XCTAssertEqual(p.sent, [])
+        XCTAssertEqual(p.copied, ["sample"])
+        p.cfg.disableWake = true
+        await p.run("Hey Claude, explain this", .selected(p.item))
+        XCTAssertEqual(p.messages.count, 0)
+        XCTAssertEqual(p.copied.count, 2)
+    }
+
+    func testPolishWait() async {
+        let p = Pipeline()
+        p.cfg.outputMode = .claude
+        let first = p.order.reserve(), second = p.order.reserve()
+        let ready = expectation(description: "polished")
+        p.app.polish = { text, _, _ in ready.fulfill(); return text }
+        let task = Task { await p.run("second", slot: second) }
+        await fulfillment(of: [ready], timeout: 2)
+        try? await Task.sleep(for: .milliseconds(80))
+        let waiting = p.sent.isEmpty
+        first.finish()
+        await task.value
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(p.sent, ["second"])
+    }
+
+    func testScope() async {
+        let p = Pipeline()
+        let huge = Highlight.selected(Selection(text: String(repeating: "x", count: 20001), range: nil))
+        await p.run("Hey Claude, rewrite this", huge)
+        XCTAssertTrue(p.messages.isEmpty)
+        XCTAssertTrue(p.screen.messages.last?.contains("20,000") == true)
+        await p.run("Hey Claude, what is on my calendar this afternoon?", huge)
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertFalse(p.messages.first?.contains("selectedText") ?? true)
+        XCTAssertFalse(p.args.first?.contains("--tools") ?? true)
+        p.copies = ["sample"]
+        await p.run("Hey Claude, rewrite this", .empty)
+        p.app.currentFocus = { Focus(pid: 1) }
+        await p.run("Hey Claude, rewrite this", .unsupported)
+        XCTAssertEqual(p.copies, ["sample"])
+        XCTAssertEqual(p.messages.count, 1)
+    }
+
+    func testToolDecision() async {
+        let p = Pipeline()
+        p.replies = [Claude.escalate]
+        await p.run("Hey Claude, explain this", .selected(p.item))
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertTrue(p.messages.first?.contains("original") == true)
+        XCTAssertTrue(p.args.first?.contains("--strict-mcp-config") == true)
+        XCTAssertEqual(p.args.first.map { Array($0.prefix(3)) }, ["-p","--tools",""])
+        p.replies = [Claude.escalate, "done"]
+        p.allowed = true
+        await p.run("Hey Claude, explain this", .selected(p.item))
+        XCTAssertEqual(p.messages.count, 3)
+        XCTAssertFalse(p.args.last?.contains("--tools") ?? true)
+    }
+
+    func testEdits() async {
+        let p = Pipeline()
+        p.replies = Array(repeating: Claude.replaceMarker + "\nreplacement", count: 3)
+        await p.run("Hey Claude, explain this", .selected(p.item))
+        XCTAssertEqual(p.sent, [])
+        XCTAssertEqual(p.copied, ["replacement"])
+        XCTAssertFalse(p.screen.messages.joined().contains(Claude.replaceMarker))
+        await p.run("Hey Claude, reword this", .selected(p.item))
+        XCTAssertEqual(p.sent, ["replacement"])
+        p.app.snapshot = { _ in .selected(Selection(text: "modified", range: NSRange(location: 1, length: 8))) }
+        await p.run("Hey Claude, reword this", .selected(p.item))
+        XCTAssertEqual(p.sent.count, 1)
+        XCTAssertEqual(p.copied.count, 2)
+    }
+
+    func testCopyFallback() async {
+        let p = Pipeline()
+        p.replies = Array(repeating: Claude.replaceMarker + "\nnew", count: 3)
+        p.copies = ["original","original","original","changed","original"]
+        for _ in 0..<4 { await p.run("Hey Claude, rewrite this", .unsupported) }
+        XCTAssertEqual(p.sent, ["new"])
+        XCTAssertEqual(p.copied, ["new","new"])
+        XCTAssertEqual(p.messages.count, 3)
+    }
+
+    @MainActor func testProbe() async {
+        for changes in [1,2] {
+            var count = 0, restored = false
+            let text = await Paster.probe(count: { count }, validate: { true }, copy: {
+                count += changes
+                return true
+            }, read: { "text" }, restoreOriginal: { restored = true })
+            XCTAssertEqual(text, changes == 1 ? "text" : nil)
+            XCTAssertEqual(restored, changes == 1)
+        }
+    }
+
+    func testPhrases() {
+        for phrase in ["clean this up", "turn this into bullet points", "reword this", "simplify this",
+                       "rewrite my email", "shorten the email", "just fix this", "please can you rewrite this",
+                       "I want you to rewrite this", "fix all the typos", "translate to French", "convert this to JSON",
+                       "fix the typos", "Could you please clean up the draft?"] {
+            XCTAssertTrue(Selection.wantsEdit(phrase), phrase)
+            XCTAssertTrue(Selection.refers(phrase), phrase)
+        }
+        for phrase in ["explain this", "read that", "the selected text", "what I highlighted"] {
+            XCTAssertTrue(Selection.refers(phrase), phrase)
+            XCTAssertFalse(Selection.wantsEdit(phrase), phrase)
+        }
+        for phrase in ["this week", "this afternoon", "this coming Friday", "what time is it?"] {
+            XCTAssertFalse(Selection.refers(phrase), phrase)
+        }
+    }
+}

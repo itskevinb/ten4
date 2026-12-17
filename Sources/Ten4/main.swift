@@ -25,7 +25,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotkeys = Hotkeys()
     private let recorder = Recorder()
     private let transcriber = Transcriber()
-    private let hud = HUD()
+    lazy var hud: Feedback = HUD()
+    var append: (Record) -> Void = Log.append
+    var transport: Claude.Transport?
+    var polish = Claude.polish
+    lazy var recognize = transcriber.recognize
+    var sendPaste = Paster.paste
+    var currentFocus = { Focus.current(AppDelegate.focusedApp().1) }
+    var snapshot = Selection.snapshot
+    var copySelection = Paster.copySelection
+
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
     private var statusItem: NSStatusItem!
@@ -33,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activeMode: Mode?
     private var frontApp: String?
     private var target = Focus()
-    private var highlight: Selection?
+    private var highlight: Highlight = .empty
     private var agentBusy = false { didSet { if agentBusy != oldValue { refreshChrome() } } }
     /// What the running agent request is, for the busy message, menu and web page.
     private var agentRequest: String?
@@ -175,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
-        highlight = mode == .agent || !config.disableWake ? Selection.capture(target.control, read: Selection.read) : nil
+        highlight = mode == .agent || !config.disableWake ? snapshot(target.control) : .empty
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)
@@ -186,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func cancel(_ mode: Mode) {
         guard activeMode == mode else { return }
         silenceTimer?.invalidate()
-        highlight = nil
+        highlight = .empty
         _ = recorder.stop()
         activeMode = nil
         setIcon(recording: false)
@@ -201,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeMode = nil
         if mode == .agent { agentBusy = true }
         let cfg = config, app = frontApp, target = target, highlight = highlight
-        self.highlight = nil
+        self.highlight = .empty
         // Keep the mic open a beat so the last syllable isn't clipped.
         let work = DispatchWorkItem { [self] in
             pendingStop = nil
@@ -223,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                                audioSeconds: seconds, sttMs: 0, localText: "")
                 r.sttError = samples.isEmpty ? "no audio from mic" : "too short"
-                Log.append(r)
+                append(r)
                 // An empty capture is the mic failing (not a quick tap, which still records a few buffers): say so.
                 if samples.isEmpty {
                     hud.show("No audio from \(mic). Try again.", seconds: 3)
@@ -273,20 +282,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func process(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
-                         released: Date, stages: String, app: String?, target: Focus, highlight: Selection?, cfg: Config) async {
+    func process(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
+                         released: Date, stages: String, app: String?, target: Focus, highlight: Highlight, cfg: Config) async {
         defer { slot.finish() }
         let heard: String, model: String
         let asrStart = Date()
         do {
-            let result = try await transcriber.recognize(samples: samples, sampleRate: rate)
+            let result = try await recognize(samples, rate)
             model = result.model
             heard = cfg.applyReplacements(result.text)
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
             r.sttError = "\(error)"
-            Log.append(r)
+            append(r)
             if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
             await MainActor.run {
                 hud.show(error.localizedDescription, seconds: 3)
@@ -304,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: sttMs, localText: "", speechModel: model)
             r.sttError = "empty transcript"
-            Log.append(r)
+            append(r)
             if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
             await MainActor.run {
                 hud.hide()
@@ -347,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // "Um." on its own: nothing to paste or polish, and nothing went wrong.
         guard !local.isEmpty else {
             rec.sttError = "only filler words"
-            Log.append(rec)
+            append(rec)
             await MainActor.run { hud.hide() }
             return
         }
@@ -368,12 +377,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch cfg.outputMode {
         case .local:
             rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
-            Log.append(rec)
+            append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
             let t0 = Date()
             do {
-                let polished = try await Claude.polish(text, app: app, config: cfg)
+                let polished = try await polish(text, app, cfg)
                 rec.claudeText = polished
                 rec.claudeMs = ms(since: t0)
                 rec = await paste(polished, rec: rec, released: released, slot: slot, target: target, source: "claude")
@@ -382,17 +391,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 rec.claudeMs = ms(since: t0)
                 rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local (Claude failed)")
             }
-            Log.append(rec)
+            append(rec)
         case .compare:
             rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
             let t0 = Date()
             do {
-                rec.claudeText = try await Claude.polish(text, app: app, config: cfg)
+                rec.claudeText = try await polish(text, app, cfg)
             } catch {
                 rec.claudeError = error.localizedDescription
             }
             rec.claudeMs = ms(since: t0)
-            Log.append(rec)
+            append(rec)
         }
     }
 
@@ -423,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, pid: target.pid)
-            let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1), isText: \.liveTextField) }
+            let delivery = sendPaste(out) { target.matches(self.currentFocus(), isText: \.liveTextField) }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
                 return (delivery.rawValue, ms(since: released))
@@ -453,7 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { hud.show(error.localizedDescription, seconds: 5) }
         }
         rec.claudeMs = ms(since: t0)
-        Log.append(rec)
+        append(rec)
     }
 
     /// Light commands straight to Home Assistant. Returns false if the request isn't one.
@@ -473,19 +482,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { hud.show(error.localizedDescription, seconds: 6) }
         }
         rec.claudeMs = ms(since: t0)
-        Log.append(rec)
+        append(rec)
         return true
     }
 
-    private func runAgent(_ request: String, app: String?, target: Focus, highlight: Selection?, cfg: Config, rec: Record) async {
+    private func runAgent(_ request: String, app: String?, target: Focus, highlight captured: Highlight, cfg: Config, rec: Record) async {
         var rec = rec
-        guard highlight?.tooLong != true else {
-            await MainActor.run {
-                agentBusy = false
-                hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
+        let highlight: Selection?
+        if Selection.refers(request) {
+            switch captured {
+            case .selected(let selected): highlight = selected
+            case .empty: highlight = nil
+            case .unsupported: highlight = await readByCopy(target)
             }
-            return
-        }
+            guard let highlight else {
+                await MainActor.run {
+                    agentBusy = false
+                    hud.show("Could not read selected text. Select it and try again.", seconds: 6)
+                }
+                return
+            }
+            guard !highlight.tooLong else {
+                await MainActor.run {
+                    agentBusy = false
+                    hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
+                }
+                return
+            }
+        } else { highlight = nil }
         var agentConfig = cfg
         if await MainActor.run(body: { webServer?.ready != true }) { agentConfig.homeAssistantURL = "" }
         let job = Claude.begin()
@@ -504,7 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let show: @Sendable (String) -> Void = { label in
                 DispatchQueue.main.async { hud.show("\(banner): “\(request)”\n\(label)…") }
             }
-            var reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: false, progress: show)
+            var reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: false, transport: transport, progress: show)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
@@ -514,19 +538,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard allowed else { throw Ten4Error.claude("tool use declined") }
                 }
                 show("Thinking harder")
-                reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: true, progress: show)
+                reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: true, transport: transport, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 rec.agentTier = "deep"
             }
             try job.check()
-            let final = reply
+            let final = reply.replacingOccurrences(of: Claude.replaceMarker, with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             rec.claudeText = final
-            if let highlight, Selection.wantsEdit(request),
-               final.hasPrefix(Claude.replaceMarker + "\n") {
-                let newText = String(final.dropFirst(Claude.replaceMarker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                rec.claudeText = newText
-                guard !newText.isEmpty else { throw Ten4Error.claude("empty edit") }
-                rec.pasted = await replaceSelection(with: newText, target: target, selection: highlight)
+            if reply.uppercased().hasPrefix(Claude.replaceMarker) {
+                guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
+                if let highlight, Selection.wantsEdit(request) {
+                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
+                } else {
+                    rec.pasted = await MainActor.run {
+                        let result = sendPaste(final) { false }
+                        let message = result == .copied ? "Suggested edit copied to the clipboard." : result.rawValue
+                        hud.show(message, seconds: 6)
+                        return message
+                    }
+                }
             } else {
                 let words = final.split(separator: " ").count
                 await MainActor.run { hud.show(final.isEmpty ? "Done." : final, seconds: max(6, Double(words) / 3)) }
@@ -536,24 +567,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { hud.show("Claude failed: \(error.localizedDescription)", seconds: 8) }
         }
         rec.claudeMs = ms(since: t0)
-        Log.append(rec)
+        append(rec)
         await MainActor.run {
             agentRequest = nil
             agentBusy = false
         }
     }
 
-    /// Pastes Claude's rewrite over the still-highlighted selection, unless focus moved meanwhile.
-    private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
-        await MainActor.run {
-            let result = Paster.paste(text) {
-                let now = Focus.current(Self.focusedApp().1)
-                return target.matches(now) && target.control != nil && target.control == now.control
-                    && selection.unchanged(Selection.read(now.control))
+    @MainActor private func readByCopy(_ target: Focus) async -> Selection? {
+        let input = hotkeys.lastInput
+        guard target.confirmedWindow(currentFocus()),
+              let text = await copySelection({
+                  self.hotkeys.lastInput == input && target.confirmedWindow(self.currentFocus())
+              }), !text.isEmpty else { return nil }
+        return Selection(text: text, range: nil, copied: true)
+    }
+
+    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
+        let check = selection.copied ? await readByCopy(target) : nil
+        let result = sendPaste(text) {
+            let now = self.currentFocus()
+            if selection.copied {
+                guard target.confirmedWindow(now), let check else { return false }
+                return selection.text.utf8.elementsEqual(check.text.utf8)
             }
-            hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
-            return result.rawValue
+            guard target.matches(now), target.control != nil, target.control == now.control,
+                  case .selected(let current) = self.snapshot(now.control) else { return false }
+            return selection.unchanged(current)
         }
+        hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
+        return result.rawValue
     }
 
     private func ms(since d: Date) -> Int { Int(Date().timeIntervalSince(d) * 1000) }

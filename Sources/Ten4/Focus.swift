@@ -5,6 +5,11 @@ struct Target<Element: Equatable> {
     var window: Element?
     var control: Element?
 
+    func confirmedWindow(_ other: Self) -> Bool {
+        pid != nil && pid == other.pid && window != nil && window == other.window &&
+            (control == nil || control == other.control)
+    }
+
     func matches(_ other: Self, isText: (Element) -> Bool = { _ in true }) -> Bool {
         if let pid, let current = other.pid, pid != current { return false }
         if let window, let current = other.window, window != current { return false }
