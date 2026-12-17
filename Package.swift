@@ -11,6 +11,7 @@ let package = Package(
     targets: [
         // The quit-signal handler, in C so it stays async-signal-safe in debug builds too.
         .target(name: "Ten4Signal"),
+        .testTarget(name: "OfflineTests", dependencies: ["Ten4"]),
         .executableTarget(
             name: "Ten4",
             dependencies: ["Ten4Signal", .product(name: "FluidAudio", package: "FluidAudio")],
