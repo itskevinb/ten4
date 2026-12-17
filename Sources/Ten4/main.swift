@@ -166,6 +166,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Recording
 
+    // The key event already identifies its recipient on most systems. If it
+    // doesn't, use a workspace change only as a switch signal, never as an AX
+    // timeout fallback. Start capture before the first blocking AX query.
+    static func beginCapture(eventPID: pid_t?, workspace: () -> pid_t?, record: () throws -> Void,
+                             focused: () -> (String?, pid_t?), inspect: (pid_t?) -> Focus,
+                             name: (pid_t) -> String?) rethrows -> (String?, Focus) {
+        let before = eventPID == nil ? workspace() : nil
+        try record()
+        let (app, pid) = focused()
+        if let pid, let original = eventPID ?? before, original != pid,
+           eventPID != nil || workspace() == pid {
+            return (name(original), inspect(original))
+        }
+        return (app, inspect(pid))
+    }
+
     private func start(_ mode: Mode) {
         // A quick re-press right after a release: finish the previous recording now instead of dropping this one.
         if let p = pendingStop { pendingStop = nil; p.perform(); p.cancel() }
@@ -175,11 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard activeMode == nil else { hotkeys.reset(mode); return }
-        let (name, pid) = Self.focusedApp()
-        frontApp = name
-        target = Focus.current(pid)
         do {
-            try recorder.start(preferredMic: config.preferredMic)
+            (frontApp, target) = try Self.beginCapture(eventPID: hotkeys.eventPID,
+                workspace: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+                record: { try recorder.start(preferredMic: config.preferredMic) },
+                focused: Self.focusedApp, inspect: Focus.current,
+                name: { NSRunningApplication(processIdentifier: $0)?.localizedName })
         } catch {
             hotkeys.reset(mode)
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)

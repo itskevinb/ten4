@@ -70,6 +70,23 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.copied.count, 2)
     }
 
+    func testCaptureStartsBeforeAX() {
+        for eventPID in [pid_t(1), nil] {
+            var recording = false
+            let (name, target) = AppDelegate.beginCapture(eventPID: eventPID, workspace: { recording ? 2 : 1 },
+                record: { recording = true }, focused: {
+                    XCTAssertTrue(recording)
+                    return ("changed", 2)
+                }, inspect: { pid in
+                    XCTAssertTrue(recording)
+                    XCTAssertEqual(pid, 1)
+                    return Focus(pid: pid)
+                }, name: { _ in "original" })
+            XCTAssertEqual(name, "original")
+            XCTAssertEqual(target.pid, 1)
+        }
+    }
+
     func testLiveRoles() async {
         for role in [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXGroupRole, nil] {
             let p = Pipeline()
