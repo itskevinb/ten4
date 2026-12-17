@@ -61,11 +61,12 @@ struct Selection {
         if !explicit {
             // Retain the broad pronoun default, except for commands about the environment.
             let object = #"(?:this|that|these|those|it)"#
-            if has(#"\b(?:this|that|these|those) (?:songs?|tracks?|albums?|playlists?|music|artists?|videos?|movies?|shows?|podcasts?|rooms?|lights?|lamps?|switches?|fans?|speakers?|devices?|places?|cities|city|area|house|building|location|street|town|country|restaurant|windows?|tabs?|volume|brightness|thermostat|door code|notifications?)\b(?! description\b| do in the code\b)"#)
-                || has(#"\b(?:turn|play|pause|resume|stop|skip|undo|dim|mute|unmute|close|minimize|maximize) "# + object + #"(?! into\b)(?: (?:up|down|on|off|again|please|on repeat))*$"#)
-                || has(#"\b(?:remind me|play (?:more|something) like|add .* to my playlist|(?:change|fix) (?:my|the) (?:message notifications|email settings)|(?:is|are) (?:this|that|these|those) (?:thing )?(?:still )?(?:on|off|running)(?: please)?$)\b"#)
-                || has(#"\b(?:change|set|make) "# + object + #" (?:to )?(?:(?:more|less|a bit) )?(?:\d+|\w+ percent|on|off|bright(?:er)?|dim(?:mer)?|warm(?:er)?|cool(?:er)?|loud(?:er)?|quiet(?:er)?|blue|red|green|white)\b"#)
-                || has(#"\b(?:change|set|fix|replace) .+ (?:on|in) (?:my|the) (?:phone|computer|voicemail|front door|dryer)\b"#) {
+            if has(#"\b(?:this|that|these|those) (?:songs?|tracks?|albums?|playlists?|music|artists?|videos?|movies?|shows?|podcasts?|rooms?|lights?|lamps?|switches?|fans?|speakers?|devices?|places?|cities|city|area|house|building|location|street|town|country|restaurant|door code)\b(?! description\b| do in the code\b)"#)
+                || has(#"\b(?:turn|play|pause|resume|stop|skip|undo|dim|mute|unmute|close|minimize|maximize) "# + object + #"(?: (?:up|down|on|off|again|please|on repeat))*$"#)
+                || has(#"\b(?:close|minimize|maximize|move) "# + object + #" (?:windows?|tabs?)\b"#)
+                || has(#"\b(?:remind me (?:to|about|of|that)|play (?:more|something) like|add .* to my playlist|(?:change|fix) (?:my|the) (?:message notifications|email settings)|(?:is|are) (?:this|that|these|those) (?:thing )?(?:still )?(?:on|off|running)(?: please)?$)\b"#)
+                || has(#"\b(?:change|set|make) "# + object + #" (?:to )?(?:(?:more|less|a bit|a little|a lot|much) )?(?:\d+(?: degrees?| percent)?|one (?:degree|percent)|on|off|bright(?:er)?|dim(?:mer)?|warm(?:er)?|cool(?:er)?|loud(?:er)?|quiet(?:er)?|blue|red|green|white)(?: please)?$"#)
+                || has(#"\b(?:change|set|fix|replace) .+ (?:on|in) (?:my|the) (?:phone|computer|voicemail|front door|dryer)(?: please)?$"#) {
                 return .none
             }
         }
@@ -87,10 +88,13 @@ struct Selection {
         let subject = #"(?:this|it|that|these|those|(?:all (?:of )?)?(?:(?:my|the|any) )?(?:(?:selected|highlighted) )?"# + noun + #")"#
         let edit = opening + "(?:" + verb + " " + subject + #"|remove (?:the )?typos?|(?:turn|make) (?:this|that|it|the selection|these notes|those notes|my notes|the notes) into \w+|make (?:this|that|it|the text) (?:a bit |a little )?(?:more|less|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
         guard text.range(of: edit, options: .regularExpression) != nil else { return nil }
+        // A later file or note name does not change the direct object in “fix this …”.
+        let action = opening + "(?:" + verb + #"|turn|make) "#
+        if text.range(of: action + #"this\b"#, options: .regularExpression) != nil { return .edit }
         // A named destination may use context but must never replace the local selection.
         if text.range(of: #"\b(?:(?:my|the) (?:notes?|document|email|message|draft|file) (?:from|about)|(?:notes?|document|email|message|draft|file) (?:called|named))\b"#,
                       options: .regularExpression) != nil { return .optional }
-        let ambiguous = opening + "(?:" + verb + #"|turn|make) (?:it|(?:my|the) notes?)\b"#
+        let ambiguous = action + #"(?:it|(?:my|the) notes?)\b"#
         return text.range(of: ambiguous, options: .regularExpression) == nil ? .edit : .optionalEdit
     }
 }
