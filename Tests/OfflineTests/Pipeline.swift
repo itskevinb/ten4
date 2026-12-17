@@ -162,15 +162,53 @@ final class PipelineTests: XCTestCase {
     }
 
     @MainActor func testProbe() async {
-        for changes in [1,2] {
-            var count = 0, restored = false
-            let text = await Paster.probe(count: { count }, validate: { true }, copy: {
-                count += changes
-                return true
-            }, read: { "text" }, restoreOriginal: { restored = true })
-            XCTAssertEqual(text, changes == 1 ? "text" : nil)
-            XCTAssertEqual(restored, changes == 1)
+        for writes in [[1], [1, 1], [1, 3], [1, 12], [70], [100]] {
+            var poll = 0, count = 0
+            var clipboard: String? = "original"
+            let text = await Paster.probe(count: { count }, validate: { true }, copy: { true },
+                                          read: { clipboard }, restoreOriginal: { observed in
+                XCTAssertEqual(observed, writes.count)
+                clipboard = "original"
+            }, tick: {
+                poll += 1
+                count += writes.filter { $0 == poll }.count
+                if count > 0 { clipboard = count == writes.count ? "selected" : nil }
+            })
+            XCTAssertEqual(text, "selected")
+            XCTAssertEqual(clipboard, "original")
+            XCTAssertGreaterThanOrEqual(poll, writes.last! + 3)
         }
+    }
+
+    @MainActor func testCopyRechecks() async {
+        for change in ["input", "focus", "during read", "new copy"] {
+            var valid = true, count = 0, read = false
+            let text = await Paster.probe(count: { count }, validate: { valid }, copy: {
+                count = 1
+                return true
+            }, read: {
+                read = true
+                if change == "during read" { valid = false }
+                if change == "new copy" { count += 1 }
+                return "selection"
+            }, restoreOriginal: { _ in XCTFail("Overwrote a newer clipboard") }, tick: {
+                if change == "input" || change == "focus" { valid = false }
+            })
+            XCTAssertNil(text)
+            XCTAssertEqual(read, change == "during read" || change == "new copy")
+        }
+    }
+
+    func testWindowSwitchDuringCopy() async {
+        let p = Pipeline()
+        p.app.copySelection = { valid in
+            XCTAssertTrue(valid())
+            p.app.currentFocus = { Focus(pid: 1) }
+            return valid() ? "wrong window" : nil
+        }
+        await p.run("Hey Claude, rewrite this", .unsupported)
+        XCTAssertTrue(p.messages.isEmpty)
+        p.app.copySelection = { _ in nil }
     }
 
     func testPhrases() throws {

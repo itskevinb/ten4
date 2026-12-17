@@ -49,18 +49,28 @@ enum Paster {
     }
 
     @MainActor static func probe(count: () -> Int, validate: () -> Bool, copy: () -> Bool,
-                                  read: () -> String?, restoreOriginal: () -> Void) async -> String? {
+                                  read: () -> String?, restoreOriginal: (Int) -> Void,
+                                  tick: () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) async -> String? {
         let before = count()
         guard validate(), count() == before, copy() else { return nil }
-        for _ in 0..<25 {
-            try? await Task.sleep(for: .milliseconds(10))
-            if count() != before { break }
+        // Copy may clear, declare types and supply data in separate steps.
+        var observed = before, stable = 0
+        for poll in 1...103 {
+            await tick()
+            let current = count()
+            if current != observed {
+                observed = current
+                stable = 0
+            } else { stable += 1 }
+            guard observed > before, stable == 3 || (poll == 103 && stable > 3) else { continue }
+            guard validate(), count() == observed else { return nil }
+            let text = read()
+            guard count() == observed, validate(), count() == observed else { return nil }
+            if text == nil && poll < 103 { continue }
+            restoreOriginal(observed)
+            return text
         }
-        guard count() == before + 1, validate() else { return nil }
-        let text = read()
-        guard count() == before + 1, validate(), count() == before + 1 else { return nil }
-        restoreOriginal()
-        return text
+        return nil
     }
 
     @MainActor static func copySelection(_ validate: () -> Bool) async -> String? {
@@ -68,12 +78,16 @@ enum Paster {
         let before = pb.changeCount, ticket = revision
         let original = lease.original(before) { snapshot(pb) }
         guard pb.changeCount == before else { return nil }
+        // A pending paste restoration must not be mistaken for a late Copy.
+        let pending = restoreWork
+        pending?.cancel()
+        defer { if pending != nil && revision == ticket { restore() } }
         return await probe(count: { pb.changeCount }, validate: {
             ticket == revision && validate()
-        }, copy: { post(8) }, read: { pb.string(forType: .string) }) {
-            lease.own(before + 1, original: original)
+        }, copy: { post(8) }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
+            lease.own(observed, original: original)
             restore()
-        }
+        })
     }
 
     static func paste(_ text: String, validate: () -> Bool) -> Delivery {

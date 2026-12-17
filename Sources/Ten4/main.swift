@@ -586,7 +586,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
+        let input = hotkeys.lastInput
         let check = selection.copied ? await readByCopy(target) : nil
+        if selection.copied && hotkeys.lastInput != input {
+            Paster.lastResult = text
+            hud.show("Input changed. Use Copy last result in the menu.", seconds: 5)
+            return Delivery.failed.rawValue
+        }
         let result = sendPaste(text) {
             let now = self.currentFocus()
             if selection.copied {
