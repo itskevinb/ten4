@@ -143,7 +143,16 @@ public sealed class Transcriber : IDisposable
                 var dir = files.PathIn(modelsDir);
                 var reason = problems.Count > 0 ? string.Join("; ", problems) : null;
                 if (dev == "cpu")
-                    return Start(() => new SherpaParakeet(dir, threads), m, dev, "CPU, sherpa-onnx", reason);
+                {
+                    try { return Start(() => new SherpaParakeet(dir, threads), m, dev, "CPU, sherpa-onnx", reason); }
+                    catch
+                    {
+                        // A legacy extraction may have stopped partway through a nonempty file.
+                        if (files.Archive != null && files.Present(modelsDir))
+                            File.WriteAllText(Path.Combine(dir, ".repair"), "");
+                        throw;
+                    }
+                }
                 var cache = Path.Combine(modelsDir, "openvino-cache");
                 string detail = "";
                 using (CrashMarkers.Hold(modelsDir, key, where))

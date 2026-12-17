@@ -13,7 +13,27 @@ public sealed record ModelFiles(string Dir, IReadOnlyList<string> Files, int App
         Sha256.TryGetValue(Path.GetFileName(url), out var h) ? h : throw new Ten4Exception($"No pinned SHA-256 for {Path.GetFileName(url)}");
 
     public string PathIn(string modelsDir) => Path.Combine(modelsDir, Dir);
-    public bool Present(string modelsDir) => Files.All(f => File.Exists(Path.Combine(modelsDir, Dir, Path.GetFileName(f))));
+    public bool Present(string modelsDir) =>
+        !File.Exists(Path.Combine(PathIn(modelsDir), ".repair")) && Files.All(f =>
+        {
+            var info = new FileInfo(Path.Combine(PathIn(modelsDir), Path.GetFileName(f)));
+            return info.Exists && info.Length > 0;
+        });
+
+    public void Publish(string stage, string modelsDir)
+    {
+        if (!Present(stage)) throw new InvalidDataException("Incomplete model extraction");
+        if (Present(modelsDir)) return;
+        var live = PathIn(modelsDir);
+        var quarantine = live + ".incomplete-" + Guid.NewGuid();
+        if (Directory.Exists(live)) Directory.Move(live, quarantine);
+        try { Directory.Move(PathIn(stage), live); }
+        catch
+        {
+            if (Directory.Exists(quarantine) && !Directory.Exists(live)) Directory.Move(quarantine, live);
+            throw;
+        }
+    }
     public string Url(string file) => Archive ?? (file.StartsWith("https://", StringComparison.Ordinal) ? file
         : $"https://huggingface.co/{Repo}/resolve/{Revision}/{file}");
 }

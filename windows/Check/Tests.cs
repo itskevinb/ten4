@@ -75,6 +75,7 @@ static class Tests
                 Expect("queued inference", "heard", model.Transcribe([]));
             }
             Expect("retire after lease", "True", engine.Disposed.ToString());
+            Downloads();
             Stitching();
             ConfigParsing();
             Expect("null integer", "0", Config.Parse("""{"speechThreads":null}""").SpeechThreads.ToString());
@@ -111,6 +112,48 @@ static class Tests
         }
         Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    sealed class StalledBody : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return 0;
+        }
+    }
+
+    sealed class FakeHttp : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new HttpResponseMessage { Content = new StreamContent(new StalledBody()) });
+    }
+
+    static void Downloads()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var files = SpeechModels.V2.Sherpa;
+            string stage = Path.Combine(root.FullName, "stage");
+            Directory.CreateDirectory(files.PathIn(stage));
+            foreach (var name in files.Files) File.WriteAllText(Path.Combine(files.PathIn(stage), name), "");
+            try { files.Publish(stage, root.FullName); Expect("incomplete", "reject", "accepted"); }
+            catch (InvalidDataException) { }
+            Expect("no partial install", "False", Directory.Exists(files.PathIn(root.FullName)).ToString());
+            foreach (var name in files.Files) File.WriteAllText(Path.Combine(files.PathIn(stage), name), "ok");
+            files.Publish(stage, root.FullName);
+            Expect("complete install", "True", files.Present(root.FullName).ToString());
+            using var http = new HttpClient(new FakeHttp());
+            try
+            {
+                ModelTransfer.Fetch(http, "https://invalid.invalid/", Path.Combine(root.FullName, "test"),
+                    "", _ => { }, default, TimeSpan.FromMilliseconds(100)).GetAwaiter().GetResult();
+                Expect("stalled body", "timeout", "completed");
+            }
+            catch (TimeoutException) { Expect("stalled body", "timeout", "timeout"); }
+        }
+        finally { root.Delete(true); }
     }
 
     sealed class FakeEngine : ISpeechEngine
