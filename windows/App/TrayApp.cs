@@ -44,13 +44,15 @@ sealed class TrayApp : ApplicationContext
         startup.CheckedChanged += (_, _) => SetStartsWithWindows(startup.Checked);
         var fillers = new ToolStripMenuItem("Remove filler words") { Checked = config.RemoveFillers, CheckOnClick = true };
         fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; config.Save(); };
+        var wake = new ToolStripMenuItem("Disable spoken trigger") { Checked = config.DisableWake, CheckOnClick = true };
+        wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; config.Save(); };
         BuildSpeechMenu();
         menu.Items.AddRange(new ToolStripItem[]
         {
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
-            fillers,
+            fillers, wake,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("History log…", null, (_, _) => Open(Log.FilePath)),
@@ -269,7 +271,7 @@ sealed class TrayApp : ApplicationContext
         var text = Dictation.Text(heard, null);
         if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
 
-        if (Wake.Request(text) is { } request)
+        if (!config.DisableWake && Wake.Request(text) is { } request)
         {
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
             if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }

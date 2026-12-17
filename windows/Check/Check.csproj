@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Ten4.Core.csproj" />
     <!-- The Mac checks the same file with its check-phrases hook. -->
+    <None Include="../../test-phrases/wake.tsv" Link="test-phrases/wake.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../test-phrases/fillers.tsv" Link="test-phrases/fillers.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- OpenVINO's native runtime so `check stt` can run the OpenVINO path on this machine's CPU. -->

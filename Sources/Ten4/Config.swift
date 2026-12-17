@@ -70,6 +70,7 @@ struct Config: Codable {
     /// Substring match against input device names; empty = the system default input.
     var preferredMic: String = ""
     /// Start/stop sounds. Off by default.
+    var disableWake = false
     var sounds: Bool = false
     var launchAtLogin: Bool = true
     /// Light commands go straight to Home Assistant (no Claude). Empty = Home Assistant features off.
@@ -106,6 +107,7 @@ struct Config: Codable {
         quickModel = try c.decodeIfPresent(String.self, forKey: .quickModel) ?? d.quickModel
         agentPermissionMode = try c.decodeIfPresent(String.self, forKey: .agentPermissionMode) ?? d.agentPermissionMode
         preferredMic = try c.decodeIfPresent(String.self, forKey: .preferredMic) ?? d.preferredMic
+        disableWake = try c.decodeIfPresent(Bool.self, forKey: .disableWake) ?? false
         sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? d.sounds
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         homeAssistantURL = try c.decodeIfPresent(String.self, forKey: .homeAssistantURL) ?? d.homeAssistantURL

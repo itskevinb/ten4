@@ -148,7 +148,7 @@ public static class Fillers
             int j = i - 1;
             while (j > 0 && IsLetter(s[j - 1])) j--;
             var word = s[j..(i - 1)].ToLowerInvariant();
-            if (word == "one" || IsDigit(SpokenNumbers.Apply(word).LastOrDefault())) return false;
+            if (SpokenNumbers.IsMeasurementWord(word)) return false;
         }
         return true;
     }

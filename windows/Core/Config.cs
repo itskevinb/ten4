@@ -30,6 +30,7 @@ public sealed class Config
     public bool RemoveFillers { get; set; } = true;
     /// Whole words, any case; stretched spellings ("ummm") match too.
     public List<string> FillerWords { get; set; } = Fillers.Defaults.ToList();
+    public bool DisableWake { get; set; }
     public int SpeechThreads { get; set; }
     /// 0.2's single-model setting (the sherpa-onnx v2 folder itself); read once and turned into ModelsDir.
     [JsonPropertyName("modelDir"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

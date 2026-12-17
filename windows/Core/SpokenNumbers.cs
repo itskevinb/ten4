@@ -43,10 +43,13 @@ public static class SpokenNumbers
 
     public static string Apply(string text) => TenFour.Replace(Convert(text), "10-4");
 
+    internal static bool IsMeasurementWord(string word) =>
+        OnesIndex(word) >= 0 || TensIndex(word) >= 0 || word is "hundred" or "thousand";
+
     static string Convert(string text)
     {
         var tokens = WordPattern.Matches(text).Select(m => new Token(m.Value.ToLowerInvariant(), m.Index, m.Index + m.Length)).ToList();
-        if (!tokens.Any(t => OnesIndex(t.Word) >= 0 || TensIndex(t.Word) >= 0 || t.Word is "hundred" or "thousand")) return text;
+        if (!tokens.Any(t => IsMeasurementWord(t.Word))) return Units(text);
         // What sits between token k and k + 1: numbers only join across one space or a hyphen.
         var gaps = Enumerable.Range(0, Math.Max(0, tokens.Count - 1))
             .Select(k => text[tokens[k].End..tokens[k + 1].Start]).ToList();
@@ -154,7 +157,11 @@ public static class SpokenNumbers
             i = after;
         }
         outText.Append(text, copied, text.Length - copied);
-        var result = outText.ToString();
+        return Units(outText.ToString());
+    }
+
+    static string Units(string result)
+    {
         foreach (var (regex, template) in Suffixes) result = regex.Replace(result, template);
         return result;
     }

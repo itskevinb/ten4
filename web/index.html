@@ -140,6 +140,10 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
         <div class="hint" id="micHint"></div>
       </div>
       <div class="field toggle">
+        <label for="disableWake">Disable spoken trigger (keep Ask Claude hotkey)</label>
+        <label class="switch"><input type="checkbox" id="disableWake"><span></span></label>
+      </div>
+      <div class="field toggle">
         <div><label class="l" style="margin:0">Start/stop sounds</label><div class="hint">Off by default; plays on the Mac's current output.</div></div>
         <label class="switch"><input type="checkbox" id="sounds"><span></span></label>
       </div>
@@ -253,7 +257,7 @@ function save(patch, msg = "Saved") {
 }
 
 const hints = {
-  local: "Pastes the on-device text in ~0.4 s. No Claude calls.",
+  local: "Pastes the on-device text in ~0.4 s. Spoken requests and the Ask Claude hotkey still work unless disabled.",
   compare: "Pastes local text instantly, runs Claude in the background for the history.",
   claude: "Waits for Claude's cleaned-up text (~1.5–3 s) before pasting.",
 };
@@ -277,6 +281,7 @@ function renderSettings() {
   $("#agentModel").value = c.agentModel ?? "";
   $("#quickModel").value = c.quickModel;
   $("#agentPermissionMode").value = c.agentPermissionMode;
+  $("#disableWake").checked = c.disableWake;
   $("#sounds").checked = c.sounds;
   $("#removeFillers").checked = c.removeFillers;
 
@@ -407,6 +412,7 @@ $("#agentModel").addEventListener("change", (e) => save({ agentModel: e.target.v
 $("#quickModel").addEventListener("change", (e) => save({ quickModel: e.target.value }));
 $("#agentPermissionMode").addEventListener("change", (e) => save({ agentPermissionMode: e.target.value }));
 $("#preferredMic").addEventListener("change", (e) => save({ preferredMic: e.target.value }));
+$("#disableWake").addEventListener("change", e => save({ disableWake: e.target.checked }));
 $("#sounds").addEventListener("change", (e) => save({ sounds: e.target.checked }));
 $("#removeFillers").addEventListener("change", (e) => save({ removeFillers: e.target.checked }, e.target.checked ? "Filler words removed" : "Filler words kept"));
 $("#fillers").addEventListener("click", (e) => {

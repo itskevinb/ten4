@@ -132,7 +132,7 @@ enum Fillers {
             var j = i - 1
             while j > 0 && isLetter(s[j-1]) { j -= 1 }
             let word = String(decoding: s[j..<(i-1)], as: UTF16.self).lowercased()
-            if word == "one" || SpokenNumbers.apply(word).last?.isNumber == true { return false }
+            if SpokenNumbers.isMeasurementWord(word) { return false }
         }
         return true
     }

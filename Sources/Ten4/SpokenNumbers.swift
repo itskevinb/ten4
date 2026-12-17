@@ -13,11 +13,15 @@ enum SpokenNumbers {
 
     private struct Token { let word: String; let range: NSRange }
 
+    static func isMeasurementWord(_ word: String) -> Bool {
+        ones.contains(word) || tens.contains(word) || word == "hundred" || word == "thousand"
+    }
+
     private static func convert(_ text: String) -> String {
         let ns = text as NSString
         let tokens = wordPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
             .map { Token(word: ns.substring(with: $0.range).lowercased(), range: $0.range) }
-        guard tokens.contains(where: { ones.contains($0.word) || tens.contains($0.word) || ["hundred", "thousand"].contains($0.word) }) else { return text }
+        guard tokens.contains(where: { isMeasurementWord($0.word) }) else { return units(text) }
         // What sits between token k and k + 1: numbers only join across one space or a hyphen.
         let gaps = tokens.indices.dropLast().map {
             ns.substring(with: NSRange(location: NSMaxRange(tokens[$0].range),
@@ -124,6 +128,11 @@ enum SpokenNumbers {
             k = next
         }
         out += ns.substring(from: copied)
+        return units(out)
+    }
+
+    private static func units(_ text: String) -> String {
+        var out = text
         for (regex, template) in suffixes {
             out = regex.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length),
                                                  withTemplate: template)

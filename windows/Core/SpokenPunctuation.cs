@@ -26,7 +26,7 @@ public static class SpokenPunctuation
     {
         // Not after "a"/"the": "use a comma here" is talking about the word.
         const string notNamed = @"(?<!\ba)(?<!\bthe)(?<!\ba )(?<!\bthe )";
-        return (new Regex(notNamed + @"[\s,.]*\b" + r.Word + @"\b[,.!?]?", RegexOptions.IgnoreCase), r.Mark);
+        return (new Regex(notNamed + @"[\s,.]*\b" + "(" + r.Word + @")\b[,.!?]?", RegexOptions.IgnoreCase), r.Mark);
     }).ToArray();
 
     static readonly Regex SpaceAfter = new(@"\u0001([,.!?])(?=[A-Za-z0-9])");
@@ -35,7 +35,12 @@ public static class SpokenPunctuation
     public static string Apply(string text)
     {
         var output = text;
-        foreach (var (regex, mark) in Rules) output = regex.Replace(output, (Tag + mark).Replace("$", "$$"));
+        foreach (var (regex, mark) in Rules) output = regex.Replace(output, m =>
+        {
+            var word = m.Groups[1];
+            return Wake.SupplementaryWord(output, word.Index - 2) || Wake.SupplementaryWord(output, word.Index + word.Length)
+                ? m.Value : Tag + mark;
+        });
         if (!output.Contains(Tag)) return text;
         output = SpaceAfter.Replace(output, Tag + "$1 ");
         // Capitalize the first letter after a sentence-ending mark.

@@ -24,6 +24,12 @@ static class Tests
             NpuPresent();
             Timeouts();
             Phrases();
+            foreach (var row in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "test-phrases", "wake.tsv")))
+            {
+                var parts = row.Split('\t');
+                var request = Wake.Request(parts[0]) ?? "-";
+                Expect(parts[0], parts[1], Wake.IsCancel(request) ? "CANCEL" : request);
+            }
         }
         finally
         {

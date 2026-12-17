@@ -256,8 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        if mode == .dictate, let request = Self.wakeRequest(text) {
-            if Self.isCancel(request) {
+        if mode == .dictate, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+            if Wake.isCancel(request) {
                 await MainActor.run {
                     hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
                 }
@@ -492,18 +492,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (front?.localizedName, front?.processIdentifier)
     }
 
-    /// "Hey Claude, …" (plus how Parakeet tends to hear it: "hate Claude", "hey cloud", "okay Claude"; Ultra: "hey Clark")
-    /// → the request after the wake phrase. nil if the dictation doesn't start with it.
-    private static let wakeRegex = try! NSRegularExpression(
-        pattern: #"^\s*(?:hey|hi|hay|hate|heh|okay|ok|yo)[\s,.!]+(?:claude|cloud|clawed|claud|clod|clyde|clock|cloak|cload|claw|claws|clark|claro)\b[\s,.!?:;-]*(.*)$"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators])
-
-    static func wakeRequest(_ text: String) -> String? {
-        let ns = text as NSString
-        guard let m = wakeRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
-        return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     // MARK: Web UI (http://127.0.0.1:47823)
 
     private struct WebState: Encodable {
@@ -528,6 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var quickModel: String?
         var agentPermissionMode: String?
         var preferredMic: String?
+        var disableWake: Bool?
         var sounds: Bool?
         var replacements: [String: String]?
         var vocabulary: [String]?
@@ -615,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let v = s.quickModel { config.quickModel = v }
                 if let v = s.agentPermissionMode { config.agentPermissionMode = v }
                 if let v = s.preferredMic { config.preferredMic = v }
+                if let v = s.disableWake { config.disableWake = v }
                 if let v = s.sounds { config.sounds = v }
                 if let v = s.replacements { config.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
                 if let v = s.vocabulary { config.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
@@ -675,13 +665,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func cancelAgent() {
         hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
-    }
-
-    private static let cancelRegex = try! NSRegularExpression(
-        pattern: #"^(?:stop|cancel|never ?mind|forget it|abort)\b[\s.!]*(?:that|it|this)?[\s.!]*$"#, options: .caseInsensitive)
-
-    static func isCancel(_ request: String) -> Bool {
-        cancelRegex.firstMatch(in: request, range: NSRange(location: 0, length: (request as NSString).length)) != nil
     }
 
     private func rebuildMenu() {
