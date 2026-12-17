@@ -54,24 +54,27 @@ for b in .build/release/*.bundle; do [ -e "$b" ] && cp -R "$b" "$APP/Contents/Re
 for f in .build/release/*.framework; do [ -e "$f" ] && cp -R "$f" "$APP/Contents/Frameworks/"; done
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Ten4" 2>/dev/null || true
 codesign --force --deep --sign "$SIGN_ID" "$APP"
-# Stop the running copy and wait (up to ~3 s) for it to exit: a new launch while it's still shutting down
-# would be handed to the old process or lose the single-instance lock and quit.
-pids=$(pgrep -x Ten4 || true)
-if [ -n "$pids" ]; then
-    kill $pids 2>/dev/null || true
-    i=0
-    while [ $i -lt 30 ]; do
-        alive=
-        for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ -z "$alive" ] && break
-        sleep 0.1
-        i=$((i + 1))
-    done
-    if [ -n "$alive" ]; then echo "Warning: Ten4 still running after 3 s; the relaunch may not take." >&2; fi
-fi
-rm -rf "$INSTALLED"
-mkdir -p ~/Applications
-cp -R "$APP" ~/Applications/
+mkdir -p "$HOME/Applications"
+stage=$(mktemp -d "$HOME/Applications/.ten4.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -R "$APP" "$stage/Ten4.app"
+codesign --verify --deep --strict "$stage/Ten4.app"
+# Only the installed menu app registers as an accessory. Headless jobs are never targets.
+# An atomic exchange keeps the previous bundle in place if the swap fails.
+swift - "$INSTALLED" "$stage/Ten4.app" <<'SWIFT'
+import AppKit
+let destination = URL(fileURLWithPath: CommandLine.arguments[1])
+let staged = CommandLine.arguments[2]
+for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .accessory &&
+    app.executableURL?.resolvingSymlinksInPath().path == destination.appendingPathComponent("Contents/MacOS/Ten4").resolvingSymlinksInPath().path {
+    guard app.terminate() else { fatalError("Could not stop installed Ten4") }
+    let deadline = Date().addingTimeInterval(3)
+    while !app.isTerminated && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+    guard app.isTerminated else { fatalError("Installed Ten4 is still running") }
+}
+let flags = FileManager.default.fileExists(atPath: destination.path) ? RENAME_SWAP : RENAME_EXCL
+guard renamex_np(staged, destination.path, UInt32(flags)) == 0 else { perror("install"); exit(1) }
+SWIFT
 echo "Installed $INSTALLED"
 # Under an agent IDE (Orca sets ORCA_* variables), a copy launched from here is stopped when the agent
 # ends, so leave the relaunch to a person. TEN4_RELAUNCH=1 relaunches anyway.
