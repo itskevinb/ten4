@@ -163,14 +163,16 @@ enum Claude {
     private static let agentLock = NSLock()
     /// Mutable fields are protected by agentLock.
     final class Job: @unchecked Sendable {
-        let deadline = DispatchTime.now() + 300
         fileprivate var stopped = false
         fileprivate weak var process: Process?
         fileprivate var cancelWait: (() -> Void)?
         var cancelled: Bool { agentLock.withLock { stopped } }
+        func onCancel(_ callback: @escaping () -> Void) {
+            agentLock.withLock { cancelWait = callback }
+            if cancelled { callback() }
+        }
         func check() throws {
             if cancelled { throw Ten4Error.claude("cancelled") }
-            if DispatchTime.now() >= deadline { throw Ten4Error.claude("timed out") }
         }
     }
     private static var active: Job?
@@ -247,7 +249,7 @@ enum Claude {
     static func run(_ args: [String], stdin: String, cwd: URL, claudePath: String,
                     timeout: TimeInterval, job: Job? = nil, proxy: Bool = false,
                     onLine: (@Sendable (String) -> Void)? = nil) async throws -> String {
-        let deadline = job?.deadline ?? DispatchTime.now() + timeout
+        let deadline = DispatchTime.now() + timeout
         try job?.check()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: claudePath)
@@ -316,7 +318,7 @@ enum Claude {
                 do { try proc.run() }
                 catch {
                     detach()
-                    cont.resume(throwing: Ten4Error.claude("could not launch child"))
+                    cont.resume(throwing: Ten4Error.claude("could not launch \(WebAccess.redacted(claudePath))"))
                     return
                 }
                 agentLock.lock()

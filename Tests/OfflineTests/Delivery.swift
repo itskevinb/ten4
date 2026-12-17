@@ -48,14 +48,34 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(recorder.interrupted)
     }
 
+    @MainActor func testPermission() async {
+        let job = Claude.begin()
+        defer { Claude.end(job) }
+        let timeout = await ToolPermission().ask(job, timeout: 0.01) { _ in }
+        XCTAssertFalse(timeout)
+        let allowed = await ToolPermission().ask(job) { panel in
+            DispatchQueue.main.async { panel.allow(); panel.cancel() }
+        }
+        XCTAssertTrue(allowed)
+        let cancelled = await ToolPermission().ask(job) { _ in Claude.cancelAgent() }
+        XCTAssertFalse(cancelled)
+    }
+
     func testChildDeadline() async {
         let job = Claude.begin()
         XCTAssertTrue(Claude.cancelAgent())
         XCTAssertThrowsError(try job.check())
         Claude.end(job)
+        let next = Claude.begin()
+        defer { Claude.end(next) }
+        do {
+            _ = try await Claude.run([], stdin: "", cwd: FileManager.default.temporaryDirectory,
+                                     claudePath: "/missing/test-child", timeout: 1, job: next)
+            XCTFail()
+        } catch { XCTAssertTrue(error.localizedDescription.contains("/missing/test-child")) }
         do {
             _ = try await Claude.run(["5"], stdin: String(repeating: "x", count: 2_000_000),
-                                     cwd: FileManager.default.temporaryDirectory, claudePath: "/bin/sleep", timeout: 0.2)
+                                     cwd: FileManager.default.temporaryDirectory, claudePath: "/bin/sleep", timeout: 0.2, job: next)
             XCTFail()
         } catch { XCTAssertTrue(error.localizedDescription.contains("timed out")) }
     }

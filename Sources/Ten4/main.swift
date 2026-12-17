@@ -3,6 +3,7 @@ import AVFoundation
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var confirm: @MainActor (Claude.Job) async -> Bool = { await ToolPermission().ask($0) }
     private var config = Config()
     private let settings = ConfigFile(Config.fileURL)
     @discardableResult private func save(_ next: Config) -> Bool {
@@ -505,14 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if reply.uppercased().hasPrefix(Claude.escalate) {
                 rec.quickMs = ms(since: t0)
                 if selection != nil {
-                    let allowed = await MainActor.run {
-                        let alert = NSAlert()
-                        alert.messageText = "Allow Claude to use tools with selected text?"
-                        alert.informativeText = "Tools may access files or external services. Only allow this if you trust the selection and want tools for this request."
-                        alert.addButton(withTitle: "Cancel")
-                        alert.addButton(withTitle: "Allow tools once")
-                        return alert.runModal() == .alertSecondButtonReturn
-                    }
+                    let allowed = await confirm(job)
                     guard allowed else { throw Ten4Error.claude("tool use declined") }
                 }
                 show("Thinking harder")
