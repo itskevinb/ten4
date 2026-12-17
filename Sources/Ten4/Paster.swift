@@ -86,12 +86,9 @@ final class Paster {
             guard validate(), count() == observed else { return nil }
             let text = read()
             guard count() == observed, validate(), count() == observed else { return nil }
-            guard let text, !text.isEmpty else {
-                if poll < 103 { continue }
-                return nil
-            }
+            if (text ?? "").isEmpty && poll < 103 { continue }
             restoreOriginal(observed)
-            return text
+            return text == "" ? nil : text
         }
         if observed != before { unsettled(observed) }
         return nil
@@ -122,6 +119,8 @@ final class Paster {
             posted = post(8)
             return posted
         }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
+            // Copy can supply an image or an empty string. A clear has no items.
+            guard pb.pasteboardItems?.isEmpty == false, pb.changeCount == observed else { return }
             lease.own(observed, original: original)
             restore()
             restored = true
@@ -130,10 +129,10 @@ final class Paster {
         guard ticket == revision else { throw ClipboardChanged() }
         let current = pb.changeCount
         if current == unsettled && !shortcut && atTyping == nil {
-            watchLateCopy(before: before, original: original, validate: validate)
+            watchLateCopy(before: before, original: original, unsettled: current, validate: validate)
         } else if current != before {
             // Restore only the exact change already present at the first typed key.
-            guard posted, !shortcut, current == atTyping, pb.string(forType: .string)?.isEmpty == false,
+            guard posted, !shortcut, current == atTyping, pb.pasteboardItems?.isEmpty == false,
                   pb.changeCount == current else { throw ClipboardChanged() }
             lease.own(current, original: original)
             restore()
@@ -148,7 +147,8 @@ final class Paster {
     }
 
     // The request has finished waiting. Only non-empty text can be a late Copy. Never forward it.
-    @MainActor private func watchLateCopy(before: Int, original: [NSPasteboardItem]?, validate: @escaping () -> Bool) {
+    @MainActor private func watchLateCopy(before: Int, original: [NSPasteboardItem]?, unsettled: Int? = nil,
+                                          validate: @escaping () -> Bool) {
         let ticket = revision, input = hotkeys.lastInput
         Task { @MainActor in
             // Items already written by a pending restore cannot be written twice.
@@ -161,8 +161,10 @@ final class Paster {
                 guard observed != before else { continue }
                 for _ in 0..<3 { await tick() }
                 guard revision == ticket, hotkeys.lastInput == input, validate(),
-                      board.changeCount == observed, board.string(forType: .string)?.isEmpty == false,
                       board.changeCount == observed else { return }
+                // A change already observed in the initial wait may still be settling.
+                let isEmpty = observed == unsettled ? board.pasteboardItems?.isEmpty : board.string(forType: .string)?.isEmpty
+                guard isEmpty == false, board.changeCount == observed else { return }
                 lease.own(observed, original: saved)
                 restore()
                 return

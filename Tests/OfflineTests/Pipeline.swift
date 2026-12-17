@@ -588,6 +588,32 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(board.text, "new")
     }
 
+    @MainActor func testEarlyNonTextCopy() async {
+        for (response, arrival) in [("image", 10), ("empty string", 10), ("clear", 10), ("image", 102), ("clear", 102)] {
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            paster.post = { code in XCTAssertEqual(code, 8); return true }
+            p.app.copySelection = paster.copySelection
+            board.setString("saved")
+            var poll = 0
+            paster.tick = {
+                poll += 1
+                guard poll == arrival else { return }
+                switch response {
+                case "image": board.setString("image", forType: .png)
+                case "empty string": board.setString("")
+                default: _ = board.clearContents()
+                }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            for _ in 0..<20 where arrival == 102 && poll < 107 { await Task.yield() }
+            XCTAssertTrue(p.messages.isEmpty)
+            XCTAssertEqual(board.text, response == "clear" ? nil : "saved", response)
+            if response == "clear" { XCTAssertNil(board.pasteboardItems) }
+        }
+    }
+
     @MainActor func testLateCopyBoundaries() async {
         for action in ["window", "paste", "clear", "empty", "image", "timeout", "pending"] {
             let p = Pipeline(), board = Board()
