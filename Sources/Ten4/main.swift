@@ -5,7 +5,12 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var confirm: @MainActor (Claude.Job) async -> Bool = { await ToolPermission().ask($0) }
     private var config = Config()
-    private let settings = ConfigFile(Config.fileURL)
+    lazy var settings = ConfigFile(Config.fileURL)
+
+    func loadSettings(applyLogin: () -> Void) throws {
+        config = try settings.read()
+        applyLogin()
+    }
     @discardableResult private func save(_ next: Config) -> Bool {
         do {
             try settings.save(next)
@@ -21,10 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let recorder = Recorder()
     private let transcriber = Transcriber()
     private let hud = HUD()
-    private lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
+    private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
     private var statusItem: NSStatusItem!
-    private var statusLine = NSMenuItem(title: "Loading speech model…", action: nil, keyEquivalent: "")
+    private lazy var statusLine = NSMenuItem(title: "Loading speech model…", action: nil, keyEquivalent: "")
     private var activeMode: Mode?
     private var frontApp: String?
     private var target = Focus()
@@ -44,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         // A `claude` child that exits before reading stdin must not kill us with SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
-        do { config = try settings.read() }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        do { try loadSettings(applyLogin: applyLaunchAtLogin) }
         catch { hud.show("Cannot load config.json. Using Local defaults. Fix the file and reload.", seconds: 10) }
         Log.failed = { [weak self] in
             DispatchQueue.main.async { self?.hud.show("Could not update history", seconds: 5) }
@@ -53,7 +59,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in
             if let self { Log.maintain(days: self.config.historyDays) }
         }
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setIcon(recording: false)
         rebuildMenu()
 
@@ -83,7 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onStop = { [weak self] in self?.stop($0) }
         hotkeys.onCancel = { [weak self] in self?.cancel($0) }
         hotkeys.start()
-        applyLaunchAtLogin()
         Task.detached {
             do { try await ha.refresh() } catch { NSLog("Ten4 Home Assistant unavailable: \(error)") }
         }
@@ -827,12 +831,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         catch { hud.show("Cannot save report", seconds: 5) }
     }
     @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }
+    func reloadSettings() throws {
+        config = try settings.read()
+        homeAssistant = HomeAssistant(config)
+    }
+
     @objc private func reloadConfig() {
         let before = config.speechModel
-        do { config = try settings.read() }
+        do { try reloadSettings() }
         catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
         Log.maintain(days: config.historyDays)
-        homeAssistant = HomeAssistant(config)
         if config.speechModel != before { loadSpeechModel() }
         rebuildMenu()
     }

@@ -82,6 +82,22 @@ final class Settings: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
     }
 
+    @MainActor func testLoginAndReload() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let app = AppDelegate()
+        app.settings = ConfigFile(url)
+        try Data("{".utf8).write(to: url)
+        XCTAssertThrowsError(try app.loadSettings { XCTFail() })
+        let old = app.homeAssistant
+        var cfg = Config()
+        cfg.maxColorTempKelvin = 3300
+        try JSONEncoder().encode(cfg).write(to: url)
+        try app.reloadSettings()
+        XCTAssertFalse(old === app.homeAssistant)
+        XCTAssertEqual(app.homeAssistant.maxKelvin, 3300)
+    }
+
     func testPreservation() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
