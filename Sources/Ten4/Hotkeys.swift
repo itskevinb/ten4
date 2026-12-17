@@ -75,13 +75,7 @@ final class Hotkeys {
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .keyDown) { keys($0); return $0 } as Any)
     }
 
-    private(set) var eventPID: pid_t?
-
-    private func flagsChanged(_ e: NSEvent) {
-        if let pid = e.cgEvent?.getIntegerValueField(.eventTargetUnixProcessID), pid > 0 {
-            eventPID = pid_t(exactly: pid)
-        }
-        defer { eventPID = nil }
+    func flagsChanged(_ e: NSEvent) {
         apply(e.modifierFlags)
     }
 

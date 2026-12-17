@@ -1,5 +1,6 @@
 import XCTest
 import ApplicationServices
+import AppKit
 @testable import Ten4
 
 private final class Screen: Feedback, @unchecked Sendable {
@@ -71,19 +72,54 @@ final class PipelineTests: XCTestCase {
     }
 
     func testCaptureStartsBeforeAX() {
-        for eventPID in [pid_t(1), nil] {
+        var recording = false
+        let (name, target) = AppDelegate.beginCapture(workspace: { recording ? 2 : 1 },
+            record: { recording = true }, focused: {
+                XCTAssertTrue(recording)
+                return ("changed", 2)
+            }, inspect: { pid in
+                XCTAssertTrue(recording)
+                XCTAssertEqual(pid, 1)
+                return Focus(pid: pid)
+            }, name: { _ in "original" })
+        XCTAssertEqual(name, "original")
+        XCTAssertEqual(target.pid, 1)
+    }
+
+    @MainActor func testBackgroundKeyDestination() async throws {
+        // Only construct the monitor input in memory. Never post a key.
+        let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 63, keyDown: true))
+        key.type = .flagsChanged
+        key.flags = .maskSecondaryFn
+        key.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(getpid()))
+        let event = try XCTUnwrap(NSEvent(cgEvent: key))
+        XCTAssertEqual(event.cgEvent?.getIntegerValueField(.eventTargetUnixProcessID), Int64(getpid()))
+
+        let editor = getpid() + 1
+        for (before, front) in [(editor, editor), (getpid(), editor), (getpid(), getpid())] {
+            let p = Pipeline(), keys = Hotkeys()
+            let name = front == editor ? "Editor" : "Ten4"
             var recording = false
-            let (name, target) = AppDelegate.beginCapture(eventPID: eventPID, workspace: { recording ? 2 : 1 },
-                record: { recording = true }, focused: {
-                    XCTAssertTrue(recording)
-                    return ("changed", 2)
-                }, inspect: { pid in
-                    XCTAssertTrue(recording)
-                    XCTAssertEqual(pid, 1)
-                    return Focus(pid: pid)
-                }, name: { _ in "original" })
-            XCTAssertEqual(name, "original")
-            XCTAssertEqual(target.pid, 1)
+            var captured: (String?, Focus)?
+            keys.onStart = { mode in
+                XCTAssertEqual(mode, .dictate)
+                captured = AppDelegate.beginCapture(workspace: { recording ? front : before },
+                    record: { recording = true }, focused: { (name, front) },
+                    inspect: { Focus(pid: $0) }, name: { $0 == editor ? "Editor" : "Ten4" })
+            }
+            keys.flagsChanged(event)
+            keys.apply([])
+            keys.onStart = { _ in }
+            let (app, destination) = try XCTUnwrap(captured)
+            XCTAssertEqual(destination.pid, front)
+            p.app.currentFocus = { Focus(pid: front) }
+            p.app.recognize = { _, _ in ("sample", "fake") }
+            p.app.append = { XCTAssertEqual($0.app, name) }
+            await p.app.process(.dictate, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1,
+                                mic: "", released: Date(), stages: "", app: app, target: destination,
+                                highlight: .empty, cfg: p.cfg)
+            XCTAssertEqual(p.sent, ["sample"])
+            XCTAssertTrue(p.copied.isEmpty)
         }
     }
 

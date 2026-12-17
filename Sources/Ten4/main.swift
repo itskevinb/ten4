@@ -172,17 +172,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Recording
 
-    // The key event already identifies its recipient on most systems. If it
-    // doesn't, use a workspace change only as a switch signal, never as an AX
-    // timeout fallback. Start capture before the first blocking AX query.
-    static func beginCapture(eventPID: pid_t?, workspace: () -> pid_t?, record: () throws -> Void,
+    static func beginCapture(workspace: () -> pid_t?, record: () throws -> Void,
                              focused: () -> (String?, pid_t?), inspect: (pid_t?) -> Focus,
                              name: (pid_t) -> String?) rethrows -> (String?, Focus) {
-        let before = eventPID == nil ? workspace() : nil
+        let before = workspace()
         try record()
         let (app, pid) = focused()
-        if let pid, let original = eventPID ?? before, original != pid,
-           eventPID != nil || workspace() == pid {
+        // Only Accessibility can identify our own app as the focused destination.
+        if let pid, let original = before, original != getpid(), original != pid, workspace() == pid {
             return (name(original), inspect(original))
         }
         return (app, inspect(pid))
@@ -198,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard activeMode == nil else { hotkeys.reset(mode); return }
         do {
-            (frontApp, target) = try Self.beginCapture(eventPID: hotkeys.eventPID,
+            (frontApp, target) = try Self.beginCapture(
                 workspace: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
                 record: { try recorder.start(preferredMic: config.preferredMic) },
                 focused: Self.focusedApp, inspect: Focus.current,
