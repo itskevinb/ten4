@@ -94,6 +94,11 @@ final class DeliveryTests: XCTestCase {
     }
 
     func testDelivery() {
+        let hotkeys = Hotkeys()
+        hotkeys.keyDown(tag: Paster.eventTag)
+        XCTAssertEqual(hotkeys.lastInput, .distantPast)
+        hotkeys.keyDown(tag: nil)
+        XCTAssertNotEqual(hotkeys.lastInput, .distantPast)
         XCTAssertFalse(Hotkeys.isUserKey(Paster.eventTag))
         XCTAssertTrue(Hotkeys.isUserKey(nil))
         XCTAssertTrue(Hotkeys.isUserKey(0))

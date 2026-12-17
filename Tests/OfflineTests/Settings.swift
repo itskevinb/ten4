@@ -41,6 +41,10 @@ final class Settings: XCTestCase {
         XCTAssertTrue(HomeAssistant.hasDecimal("set light to 7.5%"))
         XCTAssertTrue(HomeAssistant.hasDecimal("7,5%"))
         XCTAssertFalse(HomeAssistant.hasDecimal("75%."))
+        let client = HomeAssistant(base: WebServer.origin, tokenFile: "", maxKelvin: 0,
+                                   lights: [.init(id: "light.test", name: "test", area: nil, modes: [], fades: false)])
+        XCTAssertNotNil(client.match("set test to 75%"))
+        XCTAssertNil(client.match("set test to 7.5%"))
     }
 
     func testHistoryPages() throws {

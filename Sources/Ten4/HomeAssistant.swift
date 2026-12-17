@@ -33,7 +33,8 @@ final class HomeAssistant: @unchecked Sendable {
         self.init(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile, maxKelvin: config.maxColorTempKelvin)
     }
 
-    init(base: String, tokenFile: String, maxKelvin: Int) {
+    init(base: String, tokenFile: String, maxKelvin: Int, lights: [Light] = []) {
+        self.lights = lights
         let trimmed = base.trimmingCharacters(in: .whitespaces)
         self.base = trimmed.isEmpty ? nil : URL(string: trimmed).flatMap { $0.scheme == nil || $0.host == nil ? nil : $0 }
         self.tokenFile = (tokenFile as NSString).expandingTildeInPath
