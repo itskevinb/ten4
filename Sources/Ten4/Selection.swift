@@ -51,7 +51,6 @@ struct Selection {
         func has(_ pattern: String) -> Bool {
             text.range(of: pattern, options: .regularExpression) != nil
         }
-        if has(#"\bchange (?:this|that) to (?:\d+|\w+ percent|on|off)\b"#) { return .none }
         if edit(text) { return .edit }
         if has(#"\b(?:(?:my|the|this|that|current|your) selection|^selection$|(?:selected|highlighted) \w+|i (?:(?:have|ve) )?(?:selected|highlighted))\b"#) {
             return .required
@@ -61,7 +60,7 @@ struct Selection {
         if has(#"\b(?:explain|read|summari[sz]e|analy[sz]e|review|interpret|describe|check|proofread) "# + reference + #"(?: please)?$"#)
             || has(#"\b(?:summari[sz]e it|check (?:the )?spelling|(?:what|how) (?:do|does) "# + reference + #" (?:mean|work|do)\b)"#)
             || has(#"\b"# + reference + #" (?:\w+ ){0,2}"# + textNoun + #"\b"#)
-            || has(#"\bwhat (?:does|do) "# + reference + #" \w+ do in the code\b"#) {
+            || has(#"\b"# + reference + #" (?:\w+ ){1,3}in the code\b"#) {
             return .optional
         }
         return .none
@@ -73,10 +72,13 @@ struct Selection {
 
     private static func edit(_ text: String) -> Bool {
         let opening = #"^(?:(?:(?:can|could|would|will) you|please|um|uh|just|kindly|i (?:want|need) you to|i d like you to|go ahead and) )*"#
-        let verb = #"(?:rewrite|rephrase|reword|simplify|fix|edit|shorten|expand|translate|reformat|format|continue|correct|replace|polish|revise|improve|change|clean(?: up)?|convert|proofread|tighten|trim|condense|clarify)"#
-        let subject = #"(?:this|that|these|those)(?=$| (?:please|up|into|in|to|for|with|as|so)\b)|(?:this|that|these|those) (?:\w+ ){0,2}"# + textNoun +
-            #"|(?:all (?:of )?)?(?:(?:my|the|any) )?(?:(?:selected|highlighted) )?"# + textNoun + #"(?! (?:called|named)\b)"#
-        let edit = opening + "(?:" + verb + " (?:" + subject + #")|remove (?:the )?typos?|(?:turn|make) (?:this|that|the selection|these notes|those notes) into \w+|make (?:this|that|the text) (?:(?:more|less) (?:formal|professional|concise|polite|friendly|readable)|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
+        let verb = #"(?:rewrite|rephrase|reword|simplify|fix|edit|shorten|expand|translate|reformat|format|continue|correct|replace|polish|revise|improve|clean(?: up)?|convert|proofread|tighten|trim|condense|clarify)"#
+        let pronoun = #"(?:this|that|these|those)(?=$| (?:please|up|into|in|to|for|with|as|so)\b)"#
+        let subject = #"(?:(?:this|that|these|those) (?:\w+ ){0,2}|(?:all (?:of )?)?(?:(?:my|the|any) )?(?:(?:selected|highlighted) )?)"# + textNoun + #"(?! (?:called|named)\b)"#
+        let edit = opening + "(?:" + verb + " " + pronoun + "|(?:" + verb + "|change) " + subject +
+            #"|remove (?:the )?typos?|(?:turn|make) (?:this|that|the selection|these notes|those notes) into \w+"# +
+            #"|make (?:this|that|the text) (?:(?:more|less) (?:formal|professional|concise|polite|friendly|readable)|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b"# +
+            #"|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
         return text.range(of: edit, options: .regularExpression) != nil
     }
 }
