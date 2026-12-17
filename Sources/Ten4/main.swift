@@ -49,8 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ha = homeAssistant
         let server = WebServer { [weak self] req in
             if let refused = Self.webGuard(req) { return refused }
-            if req.path.hasPrefix("/api/ha/") { return await ha.proxy(req) }
             guard let self else { return .error(500, "gone") }
+            if req.path.hasPrefix("/api/ha/") {
+                let client = await MainActor.run { self.homeAssistant }
+                return await client.proxy(req)
+            }
             return self.handleWeb(req)
         }
         do { try server.start(); webServer = server } catch { NSLog("Ten4 web UI failed to start: \(error)") }
@@ -409,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int) async -> Bool {
         let ha = await MainActor.run { homeAssistant }
         await ha.refreshIfStale()
-        guard let command = ha.match(request) else { return false }
+        guard await MainActor.run(body: { homeAssistant === ha }), let command = ha.match(request) else { return false }
         var rec = Record(mode: .agent, outputMode: "home assistant", app: app, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: request)
         let t0 = Date()
@@ -756,6 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let before = config.speechModel
         do { config = try settings.read() }
         catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
+        homeAssistant = HomeAssistant(config)
         if config.speechModel != before { loadSpeechModel() }
         rebuildMenu()
     }

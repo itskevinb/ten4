@@ -29,6 +29,10 @@ final class HomeAssistant: @unchecked Sendable {
     /// Colour temperatures are never set cooler (higher) than this; 0 = no cap.
     let maxKelvin: Int
 
+    convenience init(_ config: Config) {
+        self.init(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile, maxKelvin: config.maxColorTempKelvin)
+    }
+
     init(base: String, tokenFile: String, maxKelvin: Int) {
         let trimmed = base.trimmingCharacters(in: .whitespaces)
         self.base = trimmed.isEmpty ? nil : URL(string: trimmed).flatMap { $0.scheme == nil || $0.host == nil ? nil : $0 }
@@ -96,8 +100,12 @@ final class HomeAssistant: @unchecked Sendable {
     private static let tone = re(#"(?:make|set|turn) (?:the )?(.+?) (?:to )?(warm|warmer|white|cool|cooler|daylight)"#)
     private static let color = re(#"(?:make|set|turn) (?:the )?(.+?) (?:to )?("# + colors.joined(separator: "|") + ")")
 
+    static func hasDecimal(_ text: String) -> Bool {
+        text.range(of: #"\d[.,]\d"#, options: .regularExpression) != nil
+    }
+
     func match(_ request: String) -> Command? {
-        guard isEnabled else { return nil }
+        guard isEnabled, !Self.hasDecimal(request) else { return nil }
         var text = request.lowercased()
             .replacingOccurrences(of: #"[.,!?]"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
