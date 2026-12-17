@@ -187,3 +187,13 @@ final class ConfigFile {
         self.original = data
     }
 }
+
+extension Config {
+    var forWeb: Config {
+        var copy = self
+        copy.homeAssistantURL = ""
+        copy.homeAssistantTokenFile = ""
+        copy.claudePath = ""
+        return copy
+    }
+}

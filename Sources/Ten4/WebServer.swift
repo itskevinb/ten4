@@ -30,6 +30,7 @@ final class WebServer: @unchecked Sendable {
         }
     }
 
+    private(set) var ready = false
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "ten4.web")
     private let handler: (Request) async -> Response
@@ -37,16 +38,21 @@ final class WebServer: @unchecked Sendable {
     private static let maxConnections = 16
     private var live = Set<ObjectIdentifier>() // touched only on `queue`
 
-    private enum Parsed { case incomplete, bad(String), ok(Request) }
+    enum Parsed { case incomplete, bad(String), ok(Request) }
 
     init(handler: @escaping (Request) async -> Response) { self.handler = handler }
 
     func start() throws {
         let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
+        params.allowLocalEndpointReuse = false
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Self.port)!)
         let l = try NWListener(using: params)
         l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+        l.stateUpdateHandler = { [weak self] state in
+            DispatchQueue.main.async {
+                if case .ready = state { self?.ready = true } else { self?.ready = false }
+            }
+        }
         l.start(queue: queue)
         listener = l
     }
@@ -93,7 +99,7 @@ final class WebServer: @unchecked Sendable {
     }
 
     /// `.incomplete` until the headers and the full Content-Length body have arrived.
-    private static func parse(_ buf: Data) -> Parsed {
+    static func parse(_ buf: Data) -> Parsed {
         guard let sep = buf.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
         let head = String(decoding: buf[..<sep.lowerBound], as: UTF8.self)
         var lines = head.components(separatedBy: "\r\n")
@@ -102,7 +108,9 @@ final class WebServer: @unchecked Sendable {
         var headers: [String: String] = [:]
         for line in lines {
             guard let i = line.firstIndex(of: ":") else { continue }
-            headers[line[..<i].lowercased()] = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
+            let name = line[..<i].lowercased()
+            guard !name.contains(where: { $0.isWhitespace }), headers[name] == nil else { return .bad("ambiguous header") }
+            headers[name] = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
         }
         if headers["transfer-encoding"] != nil { return .bad("chunked bodies not supported") }
         guard let length = Int(headers["content-length"] ?? "0"), (0...maxRequest).contains(length) else {
@@ -125,11 +133,30 @@ final class WebServer: @unchecked Sendable {
         var head = "HTTP/1.1 \(r.status) \(reason)\r\n"
         head += "Content-Type: \(r.contentType)\r\n"
         head += "Content-Length: \(r.body.count)\r\n"
+        head += "Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; connect-src 'self'\r\n"
+        head += "Referrer-Policy: no-referrer\r\n"
         head += "Cache-Control: no-store\r\n"
         head += "X-Content-Type-Options: nosniff\r\n"
         head += "Connection: close\r\n\r\n"
         var out = Data(head.utf8)
         out.append(r.body)
         c.send(content: out, completion: .contentProcessed { _ in c.cancel() })
+    }
+}
+
+enum WebAccess {
+    static let settings = UUID().uuidString + UUID().uuidString
+    static let proxy = UUID().uuidString + UUID().uuidString
+
+    static func allows(_ req: WebServer.Request) -> Bool {
+        let host = "127.0.0.1:\(WebServer.port)"
+        guard req.headers["host"] == host else { return false }
+        if let origin = req.headers["origin"], origin != "http://" + host { return false }
+        if req.path == "/" && req.method == "GET" { return true }
+        return req.headers["x-ten4"] == (req.path.hasPrefix("/api/ha/") ? proxy : settings)
+    }
+
+    static func redacted(_ text: String) -> String {
+        text.replacingOccurrences(of: proxy, with: "[private]").replacingOccurrences(of: settings, with: "[private]")
     }
 }

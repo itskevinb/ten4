@@ -2,6 +2,22 @@ import XCTest
 @testable import Ten4
 
 final class Settings: XCTestCase {
+    func testAuthorization() {
+        var request = WebServer.Request(method: "GET", path: "/api/history", query: [:],
+                                        headers: ["host": "127.0.0.1:\(WebServer.port)"], body: Data())
+        XCTAssertFalse(WebAccess.allows(request))
+        request.headers["x-ten4"] = WebAccess.settings
+        XCTAssertTrue(WebAccess.allows(request))
+        request.path = "/api/ha/states"
+        XCTAssertFalse(WebAccess.allows(request))
+        request.headers["x-ten4"] = WebAccess.proxy
+        XCTAssertTrue(WebAccess.allows(request))
+        request.headers["origin"] = "null"
+        XCTAssertFalse(WebAccess.allows(request))
+        XCTAssertEqual(WebAccess.redacted(WebAccess.proxy), "[private]")
+        if case .bad = WebServer.parse(Data("GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n".utf8)) {} else { XCTFail() }
+    }
+
     func testHomeSettings() {
         var config = Config()
         config.maxColorTempKelvin = 3000

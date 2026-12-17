@@ -225,8 +225,13 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const capability = location.hash.slice(1) || sessionStorage.getItem("ten4") || "";
+if (location.hash) {
+  sessionStorage.setItem("ten4", capability);
+  window.history.replaceState(null, "", location.pathname);
+}
 const api = async (path, opts = {}) => {
-  const r = await fetch(path, { ...opts, signal: AbortSignal.timeout(5000), headers: { "X-Ten4": "1", "Content-Type": "application/json" } });
+  const r = await fetch(path, { ...opts, signal: AbortSignal.timeout(5000), headers: { "X-Ten4": capability, "Content-Type": "application/json" } });
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.status);
   return body;

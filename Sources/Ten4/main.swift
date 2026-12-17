@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let ha = homeAssistant
         let server = WebServer { [weak self] req in
-            if let refused = Self.webGuard(req) { return refused }
+            guard WebAccess.allows(req) else { return .error(403, "Open settings from the Ten4 menu") }
             guard let self else { return .error(500, "gone") }
             if req.path.hasPrefix("/api/ha/") {
                 let client = await MainActor.run { self.homeAssistant }
@@ -557,21 +557,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         s.count < 100 && !s.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
 
-    /// Checks every web request before routing. Returns the refusal, or nil if it may proceed.
-    private static func webGuard(_ req: WebServer.Request) -> WebServer.Response? {
-        // DNS-rebinding guard: only our own origin.
-        let host = req.headers["host"] ?? ""
-        guard host == "127.0.0.1:\(WebServer.port)" || host == "localhost:\(WebServer.port)" else {
-            return .error(403, "bad host")
-        }
-        // Cross-site pages can't send a custom header without a CORS preflight, which we never answer.
-        // The Home Assistant proxy needs it on reads too.
-        if (req.method != "GET" || req.path.hasPrefix("/api/ha/")) && req.headers["x-ten4"] != "1" {
-            return .error(403, "missing X-Ten4 header")
-        }
-        return nil
-    }
-
     /// Usually runs on main: the server closure is formed in applicationDidFinishLaunching, so it inherits
     /// main-actor isolation. A bare DispatchQueue.main.sync here traps ("queue already owned by current thread").
     private static func onMain<T>(_ work: () -> T) -> T {
@@ -587,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let mics = Recorder.inputDeviceNames()
             return Self.onMain {
                 .json(WebState(ready: modelReady, status: statusLine.title, recording: activeMode?.rawValue,
-                               agentBusy: agentBusy, agentRequest: agentRequest, config: config, mics: mics,
+                               agentBusy: agentBusy, agentRequest: agentRequest, config: config.forWeb, mics: mics,
                                activeMic: Recorder.inputDevice(matching: config.preferredMic)?.1,
                                launchAtLogin: SMAppService.mainApp.status == .enabled))
             }
@@ -632,7 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard save(next) else { return .error(500, "check config.json and reload") }
                 if before != next.speechModel { loadSpeechModel() }
                 rebuildMenu()
-                return .json(config)
+                return .json(config.forWeb)
             }
         default:
             return .error(404, "not found")
@@ -752,7 +737,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setSpeechModel(m)
     }
 
-    @objc private func openWeb() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(WebServer.port)/")!) }
+    @objc private func openWeb() {
+        guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
+        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(WebServer.port)/#\(WebAccess.settings)")!)
+    }
     @objc private func openReport() { NSWorkspace.shared.open(Report.write()) }
     @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }
     @objc private func reloadConfig() {

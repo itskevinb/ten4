@@ -57,12 +57,12 @@ enum Claude {
         let homeAssistant = config.homeAssistantURL.trimmingCharacters(in: .whitespaces).isEmpty ? "" : """
         Home Assistant (lights, switches, plugs, climate, covers, sensors, media players): use ONLY Ten4's \
         local proxy, which adds the credentials itself. Never look for, read or ask about a Home Assistant \
-        token. Find entities: `curl -s -m 9 -H 'X-Ten4: 1' 'http://127.0.0.1:47823/api/ha/states?domain=light&q=office'` \
+        token. Find entities: `printf 'X-Ten4: %s\\n' "$TEN4_PROXY" | curl -s -m 9 -H @- 'http://127.0.0.1:47823/api/ha/states?domain=light&q=office'` \
         (returns id, state, name and area; q words all have to match, both parameters are optional). \
         One entity's attributes: GET `http://127.0.0.1:47823/api/ha/states/<entity_id>`. Call a service: \
-        `curl -s -m 9 -X POST -H 'X-Ten4: 1' -H 'Content-Type: application/json' -d '{"entity_id":"light.x"}' \
+        `printf 'X-Ten4: %s\\n' "$TEN4_PROXY" | curl -s -m 9 -X POST -H @- -H 'Content-Type: application/json' -d '{"entity_id":"light.x"}' \
         http://127.0.0.1:47823/api/ha/services/<domain>/<service>`. Render a template: POST \
-        `{"template":"..."}` to `http://127.0.0.1:47823/api/ha/template`. Every proxy call needs the X-Ten4 header. \
+        `{"template":"..."}` to `http://127.0.0.1:47823/api/ha/template`. Always pipe the header as shown. Never display the variable or put its value in arguments. \
         \(cap)Only change a volume or start media \
         playback on a Home Assistant media player when this request explicitly asks for that.\u{20}
         """
@@ -106,7 +106,7 @@ enum Claude {
         }
         let out = try await run(args, stdin: message, cwd: cwd,
                                 claudePath: config.claudePath, timeout: 300, trackAsAgent: true) { line in
-            if let label = progressLabel(line) { progress?(label) }
+            if let label = progressLabel(line) { progress?(WebAccess.redacted(label)) }
         }
         // The last {"type":"result"} line carries the final reply.
         for line in out.split(separator: "\n").reversed() {
@@ -206,7 +206,9 @@ enum Claude {
         proc.executableURL = URL(fileURLWithPath: claudePath)
         proc.arguments = args
         proc.currentDirectoryURL = cwd
-        proc.environment = childEnvironment()
+        var environment = childEnvironment()
+        environment["TEN4_PROXY"] = trackAsAgent ? WebAccess.proxy : nil
+        proc.environment = environment
 
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         proc.standardInput = inPipe
@@ -235,7 +237,8 @@ enum Claude {
                 running[ObjectIdentifier(p)] = nil
                 if trackAsAgent { agentRun = nil }
                 agentLock.unlock()
-                let (out, err) = collector.strings()
+                let (rawOut, rawErr) = collector.strings()
+                let out = WebAccess.redacted(rawOut), err = WebAccess.redacted(rawErr)
                 if collector.cancelled {
                     cont.resume(throwing: Ten4Error.claude("cancelled"))
                 } else if collector.timedOut {
