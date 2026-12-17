@@ -37,6 +37,11 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(events, [1, 2])
     }
 
+    func testRateChange() {
+        XCTAssertTrue(Recorder.compatible(frames: 0, old: 48000, new: 44100))
+        XCTAssertFalse(Recorder.compatible(frames: 1024, old: 48000, new: 44100))
+    }
+
     func testFocus() {
         let target = Target(pid: 1, window: 2, control: 3)
         XCTAssertFalse(target.matches(.init(pid: 2)))

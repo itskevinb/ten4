@@ -4,6 +4,10 @@ import CoreAudio
 /// Mic capture with AVAudioEngine. Keeps mono samples at the device's native rate;
 /// the transcriber resamples to 16 kHz once at the end.
 final class Recorder {
+    private var generation = 0
+    private(set) var interrupted = false
+    static func compatible(frames: Int, old: Double, new: Double) -> Bool { frames == 0 || old == new }
+
     private var engine: AVAudioEngine?
     private let lock = NSLock()
     private var samples: [Float] = []
@@ -14,6 +18,7 @@ final class Recorder {
     var isRecording: Bool { engine != nil }
 
     func start(preferredMic: String) throws {
+        interrupted = false
         let engine = AVAudioEngine()
         let input = engine.inputNode
         deviceName = Self.defaultInputName() ?? "system default"
@@ -41,6 +46,8 @@ final class Recorder {
                 self.lock.lock(); self.restarts += 1; self.lock.unlock()
                 NSLog("Ten4 mic: engine stopped by a device configuration change; restarted")
             } catch {
+                self.interrupted = true
+                self.engine = nil
                 NSLog("Ten4 mic: restart after configuration change failed: \(error)")
             }
         }
@@ -57,8 +64,12 @@ final class Recorder {
         // and installTap would raise an uncatchable exception on it.
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Ten4Error.audio("no usable microphone") }
         lock.lock()
-        // A restart at a different rate would mix rates in one buffer; start over rather than garble it.
-        if format.sampleRate != sampleRate { samples.removeAll(keepingCapacity: true) }
+        generation += 1
+        let ticket = generation
+        guard Self.compatible(frames: samples.count, old: sampleRate, new: format.sampleRate) else {
+            lock.unlock()
+            throw Ten4Error.audio("microphone rate changed")
+        }
         sampleRate = format.sampleRate
         lock.unlock()
 
@@ -70,6 +81,7 @@ final class Recorder {
             for x in chunk { sum += x * x }
             let rms = n > 0 ? (sum / Float(n)).squareRoot() : 0
             self.lock.lock()
+            guard self.generation == ticket else { self.lock.unlock(); return }
             self.samples.append(contentsOf: chunk)
             self.vad.feed(rms: rms, seconds: Double(n) / format.sampleRate)
             self.lock.unlock()
@@ -106,6 +118,7 @@ final class Recorder {
         }
         engine = nil
         lock.lock(); defer { lock.unlock() }
+        generation += 1
         let out = samples
         samples.removeAll()
         return out

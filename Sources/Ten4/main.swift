@@ -193,6 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             setIcon(recording: false)
             if cfg.sounds { NSSound(named: "Pop")?.play() }
             let seconds = Double(samples.count) / rate
+            if recorder.interrupted {
+                if mode == .agent { agentBusy = false }
+                hud.show("Microphone changed or stopped. Recording interrupted. Please repeat.", seconds: 6)
+                return
+            }
             guard seconds >= 0.3 else {
                 var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                                audioSeconds: seconds, sttMs: 0, localText: "")
@@ -231,6 +236,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let started = Date()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, self.activeMode == mode else { timer.invalidate(); return }
+            if self.recorder.interrupted {
+                self.hotkeys.reset(mode)
+                self.stop(mode)
+                return
+            }
             guard self.hotkeys.isHandsFree(mode) else { return }
             let limit = self.config.silenceStopSeconds
             let quiet = limit > 0 && (self.recorder.silenceAfterSpeech ?? 0) >= limit
