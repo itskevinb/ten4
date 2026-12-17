@@ -98,18 +98,18 @@ enum SpokenNumbers {
         var k = 0
         while k < tokens.count {
             var found = time(k)
-            // Two adjacent small numbers before an age are a count and an age.
+            // “Five six-year-olds” is a count. “Five six years old” can be a range.
             if joins(k, spaceOnly: true), joins(k+1), joins(k+2),
                let count = ones.firstIndex(of: tokens[k].word), count > 0,
-               ones.contains(tokens[k+1].word), ["year", "years"].contains(tokens[k+2].word),
+               ones.contains(tokens[k+1].word), tokens[k+2].word == "year",
                ["old", "olds"].contains(tokens[k+3].word) {
-                let suffix = tokens[k+2].word == "years" && count > 1 ? "olds" : tokens[k+3].word
-                found = ("\(count) \(tokens[k+1].word)-year-\(suffix)", k + 4)
+                found = ("\(count) \(tokens[k+1].word)-year-\(tokens[k+3].word)", k + 4)
             } else if word(k) == "ten", joins(k, spaceOnly: true), word(k + 1) == "four" {
                 let clock = (k > 0 && timeWords.contains(tokens[k-1].word) && joins(k-1))
                     || (joins(k+1) && ["am", "pm"].contains(word(k+2) ?? ""))
                 let past = k > 0 && joins(k-1) && word(k-1) == "past"
-                if !past { found = (clock ? "10:04" : "10-4", k + 2) }
+                if joins(k+1), word(k+2) == "years", joins(k+2), word(k+3) == "old" { found = ("10 4", k + 2) }
+                else if !past { found = (clock ? "10:04" : "10-4", k + 2) }
             }
             if found == nil, let (value, next) = number(k) {
                 var text = String(value), end = next

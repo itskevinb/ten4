@@ -123,7 +123,11 @@ read 104 pages	read 104 pages
 read 10 4 aloud	read 10 4 aloud
 ten four year olds	10 four-year-olds
 five four year olds	5 four-year-olds
-ten four years old	10 four-year-olds
+ten four years old	10 4 years old
+he is five six years old	he is 5 6 years old
+he must be nine ten years old	he must be 9 10 years old
+the kids are thirteen fourteen years old	the kids are 13 14 years old
+two ten year old laptops	2 ten-year-old laptops
 three six-year-olds	3 six-year-olds
 twenty four years old	24 years old
 ten four-year-olds	10 four-year-olds
