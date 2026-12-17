@@ -4,9 +4,10 @@ struct Target<Element: Equatable> {
     var pid: pid_t?
     var window: Element?
     var control: Element?
+    var controlUnavailable = false
 
     func confirmedWindow(_ other: Self) -> Bool {
-        pid != nil && pid == other.pid && window != nil && window == other.window &&
+        !controlUnavailable && !other.controlUnavailable && pid != nil && pid == other.pid && window != nil && window == other.window &&
             (control == nil || control == other.control)
     }
 
@@ -53,6 +54,12 @@ extension Target where Element == ElementID {
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(app.element, keys, [], &values) == .success,
               let results = values as? [AnyObject], results.count == 2 else { return Self(pid: pid) }
-        return Self(pid: pid, window: ElementID.identify(results[0]), control: ElementID.identify(results[1]))
+        let control = ElementID.identify(results[1])
+        var error = AXError.failure
+        if CFGetTypeID(results[1]) == AXValueGetTypeID() {
+            _ = AXValueGetValue(results[1] as! AXValue, .axError, &error)
+        }
+        let unavailable = control == nil && error != .noValue && error != .attributeUnsupported
+        return Self(pid: pid, window: ElementID.identify(results[0]), control: control, controlUnavailable: unavailable)
     }
 }

@@ -184,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
-        highlight = mode == .agent || !config.disableWake ? snapshot(target.control) : .empty
+        highlight = (mode == .agent || !config.disableWake) && !target.controlUnavailable ? snapshot(target.control) : .empty
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)

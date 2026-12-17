@@ -5,11 +5,13 @@ final class DeliveryTests: XCTestCase {
     func testSelection() {
         let r = NSRange(location: 1, length: 3)
         let s = Selection(text: " x ", range: r)
-        var focus = 7
-        let captured = Selection.capture(focus) { $0 == 7 ? s : nil }
-        focus = 8
-        XCTAssertEqual(captured?.text, " x ")
-        XCTAssertNil(Selection.capture(nil as Int?) { _ in XCTFail(); return s })
+        guard case .selected(let captured) = Selection.classify(status: .success, text: s.text, range: r),
+              case .empty = Selection.classify(status: .success, text: "", range: nil),
+              case .empty = Selection.classify(status: .noValue, text: nil, range: nil),
+              case .empty = Selection.classify(status: .cannotComplete, text: nil, range: nil),
+              case .unsupported = Selection.classify(status: .attributeUnsupported, text: nil, range: nil)
+        else { return XCTFail() }
+        XCTAssertEqual(captured.text, " x ")
         XCTAssertTrue(s.unchanged(s))
         XCTAssertFalse(s.unchanged(Selection(text: "x", range: r)))
         XCTAssertFalse(s.unchanged(Selection(text: " x ", range: NSRange(location: 2, length: 3))))
@@ -87,6 +89,7 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(target.matches(.init(pid: 1, window: 2, control: 5)))
         XCTAssertTrue(target.matches(.init(pid: 1, window: 2)))
         XCTAssertTrue(target.matches(.init(pid: 1)))
+        XCTAssertFalse(target.confirmedWindow(.init(pid: 1, window: 2, control: 3, controlUnavailable: true)))
         let redraw = Target(pid: 1, window: 2, control: 5)
         XCTAssertTrue(target.matches(redraw) { $0 != 3 })
         XCTAssertTrue(target.matches(redraw) { $0 != 5 })

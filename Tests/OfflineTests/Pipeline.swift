@@ -168,7 +168,8 @@ final class PipelineTests: XCTestCase {
             XCTAssertTrue(Selection.refers(phrase), phrase)
             XCTAssertFalse(Selection.wantsEdit(phrase), phrase)
         }
-        for phrase in ["this week", "this afternoon", "this coming Friday", "what time is it?"] {
+        for phrase in ["this week", "this afternoon", "this coming Friday", "what time is it?",
+                       "remind me that I have a meeting", "turn it off", "make it warmer"] {
             XCTAssertFalse(Selection.refers(phrase), phrase)
         }
     }
