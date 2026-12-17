@@ -158,6 +158,26 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    func testOnlyOverlaysAtPaste() async {
+        let editor = FocusReader.App(pid: 11, name: "Editor")
+        let overlays = [FocusReader.App(pid: 12, name: nil, bundleID: "com.apple.notificationcenterui"),
+                        FocusReader.App(pid: 13, name: nil, bundleID: "com.apple.loginwindow")]
+        for workspace in overlays {
+            for ax in overlays.map(Optional.some) + [nil] {
+                var end = false
+                let p = Pipeline(reader: FocusReader(workspace: { end ? workspace : editor }, accessibility: {
+                    guard end else { return (.success, editor) }
+                    return ax == nil ? (.cannotComplete, nil) : (.success, ax)
+                }, attributes: { _ in nil }))
+                let (name, target) = p.app.beginCapture {}
+                end = true
+                await p.process("sample", name, target)
+                XCTAssertEqual(p.sent, ax == nil ? ["sample"] : [])
+                XCTAssertEqual(p.copied, ax == nil ? [] : ["sample"])
+            }
+        }
+    }
+
     func testSystemOverlays() async {
         let editor = FocusReader.App(pid: 11, name: "Editor")
         for bundle in ["com.apple.notificationcenterui", "com.apple.loginwindow"] {

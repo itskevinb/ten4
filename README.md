@@ -46,7 +46,8 @@ the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned 
 Ten4 checks the app, window and focused control before sending paste. Where a control or window is
 unavailable it uses the remaining identifiers. A redrawn or generic control in the same window
 doesn't block dictation. A switch between live text fields leaves the result on the clipboard.
-Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
+If both focus sources report only the login screen or Notification Centre at paste time,
+Ten4 leaves the result on the clipboard. Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
