@@ -3,7 +3,18 @@ import AVFoundation
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var config = Config.load()
+    private var config = Config()
+    private let settings = ConfigFile(Config.fileURL)
+    @discardableResult private func save(_ next: Config) -> Bool {
+        do {
+            try settings.save(next)
+            config = next
+            return true
+        } catch {
+            hud.show("Could not save settings. Check config.json and reload.", seconds: 8)
+            return false
+        }
+    }
     private let hotkeys = Hotkeys()
     private let recorder = Recorder()
     private let transcriber = Transcriber()
@@ -29,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         // A `claude` child that exits before reading stdin must not kill us with SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
+        do { config = try settings.read() }
+        catch { hud.show("Cannot load config.json. Using Local defaults. Fix the file and reload.", seconds: 10) }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setIcon(recording: false)
         rebuildMenu()
@@ -82,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSLog("Ten4 speech model \(model.rawValue) failed: \(error)")
                     if let loaded {
                         self.config.speechModel = loaded
-                        self.config.save()
+                        self.save(self.config)
                         self.statusLine.title = "Ready · \(loaded.title) (\(model.title) failed to load)"
                         self.hud.show("Ten4: \(model.title) failed to load, still on \(loaded.title)", seconds: 6)
                     } else {
@@ -110,8 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setSpeechModel(_ model: SpeechModel) {
         guard model != config.speechModel else { return }
-        config.speechModel = model
-        config.save()
+        var next = config
+        next.speechModel = model
+        guard save(next) else { return }
         loadSpeechModel()
         rebuildMenu()
     }
@@ -597,20 +611,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let m = s.preferredMic, !Self.cleanField(m) { return .error(400, "bad mic name") }
             if let p = s.agentPermissionMode, !Self.permissionModes.contains(p) { return .error(400, "permission mode not allowed") }
             return Self.onMain {
-                if let v = s.speechModel { setSpeechModel(v) }
-                if let v = s.outputMode { config.outputMode = v }
-                if let v = s.polishModel { config.polishModel = v }
-                if let v = s.agentModel { config.agentModel = v.isEmpty ? nil : v }
-                if let v = s.quickModel { config.quickModel = v }
-                if let v = s.agentPermissionMode { config.agentPermissionMode = v }
-                if let v = s.preferredMic { config.preferredMic = v }
-                if let v = s.disableWake { config.disableWake = v }
-                if let v = s.sounds { config.sounds = v }
-                if let v = s.replacements { config.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
-                if let v = s.vocabulary { config.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
-                if let v = s.removeFillers { config.removeFillers = v }
-                if let v = s.fillerWords { config.fillerWords = v.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-                config.save()
+                var next = config
+                let before = config.speechModel
+                if let v = s.speechModel { next.speechModel = v }
+                if let v = s.outputMode { next.outputMode = v }
+                if let v = s.polishModel { next.polishModel = v }
+                if let v = s.agentModel { next.agentModel = v.isEmpty ? nil : v }
+                if let v = s.quickModel { next.quickModel = v }
+                if let v = s.agentPermissionMode { next.agentPermissionMode = v }
+                if let v = s.preferredMic { next.preferredMic = v }
+                if let v = s.disableWake { next.disableWake = v }
+                if let v = s.sounds { next.sounds = v }
+                if let v = s.replacements { next.replacements = v.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty } }
+                if let v = s.vocabulary { next.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+                if let v = s.removeFillers { next.removeFillers = v }
+                if let v = s.fillerWords { next.fillerWords = v.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                guard save(next) else { return .error(500, "check config.json and reload") }
+                if before != next.speechModel { loadSpeechModel() }
                 rebuildMenu()
                 return .json(config)
             }
@@ -721,8 +738,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func setOutputMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let m = OutputMode(rawValue: raw) else { return }
-        config.outputMode = m
-        config.save()
+        var next = config
+        next.outputMode = m
+        guard save(next) else { return }
         rebuildMenu()
     }
 
@@ -736,7 +754,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openConfig() { NSWorkspace.shared.open(Config.fileURL) }
     @objc private func reloadConfig() {
         let before = config.speechModel
-        config = Config.load()
+        do { config = try settings.read() }
+        catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
         if config.speechModel != before { loadSpeechModel() }
         rebuildMenu()
     }
@@ -746,8 +765,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ note: Notification) { Claude.stopAll() }
 
     @objc private func toggleLogin() {
-        config.launchAtLogin = SMAppService.mainApp.status != .enabled
-        config.save()
+        var next = config
+        next.launchAtLogin = SMAppService.mainApp.status != .enabled
+        guard save(next) else { return }
         applyLaunchAtLogin()
     }
 

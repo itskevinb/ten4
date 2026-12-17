@@ -43,9 +43,9 @@ sealed class TrayApp : ApplicationContext
         var startup = new ToolStripMenuItem("Start with Windows") { Checked = StartsWithWindows(), CheckOnClick = true };
         startup.CheckedChanged += (_, _) => SetStartsWithWindows(startup.Checked);
         var fillers = new ToolStripMenuItem("Remove filler words") { Checked = config.RemoveFillers, CheckOnClick = true };
-        fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; config.Save(); };
+        fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; SaveSettings(); };
         var wake = new ToolStripMenuItem("Disable spoken trigger") { Checked = config.DisableWake, CheckOnClick = true };
-        wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; config.Save(); };
+        wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; SaveSettings(); };
         BuildSpeechMenu();
         menu.Items.AddRange(new ToolStripItem[]
         {
@@ -64,6 +64,8 @@ sealed class TrayApp : ApplicationContext
         tray.Icon = idleIcon;
         tray.Text = "Ten4";
         tray.Visible = true;
+        if (config.Error != null) tray.ShowBalloonTip(10000, "Cannot load config.json", "Using defaults. Fix the file and restart.", ToolTipIcon.Warning);
+        Log.Failed = () => Ui(() => hud.ShowText("Could not save history", 5));
 
         keys = new KeyHook();
         keys.Pressed += Start;
@@ -74,6 +76,11 @@ sealed class TrayApp : ApplicationContext
         SystemEvents.SessionEnding += (_, _) => CrashMarkers.ReleaseAll();
 
         _ = LoadModel();
+    }
+
+    void SaveSettings()
+    {
+        if (!config.Save()) hud.ShowText("Settings apply until restart only. " + config.Error, 8);
     }
 
     // MARK: Model
@@ -196,7 +203,7 @@ sealed class TrayApp : ApplicationContext
     {
         config.SpeechModel = modelId;
         config.SpeechDevice = device;
-        config.Save();
+        SaveSettings();
         runtimeFallbackDone = false;
         UpdateSpeechMenu();
         _ = LoadModel(retryAfterCrash: true);

@@ -32,12 +32,19 @@ public static class Log
 
     public static string FilePath => Path.Combine(Config.SupportDir, "log.jsonl");
 
+    public static Action? Failed;
     public static void Append(Record r)
+    {
+        try { Write(r, FilePath); }
+        catch (Exception) { Failed?.Invoke(); }
+    }
+
+    internal static void Write(Record r, string path)
     {
         lock (Gate)
         {
-            Directory.CreateDirectory(Config.SupportDir);
-            File.AppendAllText(FilePath, JsonSerializer.Serialize(r, Json) + "\n");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.AppendAllText(path, JsonSerializer.Serialize(r, Json) + "\n");
         }
     }
 }

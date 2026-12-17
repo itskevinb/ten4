@@ -40,6 +40,20 @@ static class Tests
             finally { File.Delete(wav); }
             Stitching();
             ConfigParsing();
+            Expect("null integer", "0", Config.Parse("""{"speechThreads":null}""").SpeechThreads.ToString());
+            var settings = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(settings, "{");
+                Expect("invalid config not writable", "False", Config.Load(settings).Save().ToString());
+                Expect("invalid config retained", "{", File.ReadAllText(settings));
+                File.WriteAllText(settings, "{}");
+                var loaded = Config.Load(settings);
+                Expect("atomic save", "True", loaded.Save().ToString());
+                File.WriteAllText(settings, "broken");
+                Expect("external change protected", "False", loaded.Save().ToString());
+            }
+            finally { File.Delete(settings); }
             Markers();
             FreshModelsDir();
             ProbeCrash();

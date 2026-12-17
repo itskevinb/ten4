@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -43,23 +44,38 @@ public sealed class Config
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
     };
 
-    public static Config Load()
+    string? original;
+    string? source;
+    [JsonIgnore] public string? Error { get; private set; }
+
+    public static Config Load(string? path = null)
     {
+        path ??= FilePath;
         try
         {
-            if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string data;
+            try { data = File.ReadAllText(path); }
+            catch (FileNotFoundException)
+            {
+                data = new Config().ToJson();
+                AtomicWrite(path, data, false);
+            }
+            var config = Parse(data);
+            config.source = path;
+            config.original = data;
+            return config;
         }
-        catch (JsonException) { }
-        var fresh = new Config();
-        fresh.Save();
-        return fresh;
+        catch (Exception e) { return new Config { source = path, Error = e.Message }; }
     }
 
     /// Reads config.json text. A key set to null, or missing, gets its default (JSON null would otherwise land
     /// in non-nullable settings and crash the tray menu); a 0.2 "modelDir" becomes "modelsDir".
     public static Config Parse(string json)
     {
-        var c = JsonSerializer.Deserialize<Config>(json, Json) ?? new();
+        if (JsonNode.Parse(json) is not JsonObject obj) throw new JsonException("Expected settings object");
+        foreach (var key in obj.Where(p => p.Value == null).Select(p => p.Key).ToList()) obj.Remove(key);
+        var c = obj.Deserialize<Config>(Json)!;
         var defaults = new Config();
         if (string.IsNullOrWhiteSpace(c.ModelsDir)) c.ModelsDir = defaults.ModelsDir;
         // Only the standard folder name (the README said to copy that folder): its parent is then the models dir.
@@ -90,10 +106,26 @@ public sealed class Config
         return withSeparator.Length > parent.Length ? withSeparator[..(parent.Length + 1)] : withSeparator;
     }
 
-    public void Save()
+    static void AtomicWrite(string path, string data, bool overwrite)
     {
-        Directory.CreateDirectory(SupportDir);
-        File.WriteAllText(FilePath, ToJson());
+        var temp = path + "." + Guid.NewGuid();
+        try { File.WriteAllText(temp, data); File.Move(temp, path, overwrite); }
+        finally { File.Delete(temp); }
+    }
+
+    public bool Save()
+    {
+        try
+        {
+            if (original == null || source == null || File.ReadAllText(source) != original)
+                throw new IOException("Check config.json and restart Ten4.");
+            var data = ToJson();
+            AtomicWrite(source, data, true);
+            original = data;
+            Error = null;
+            return true;
+        }
+        catch (Exception e) { Error = e.Message; return false; }
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);

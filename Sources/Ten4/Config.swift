@@ -58,7 +58,7 @@ enum SpeechModel: String, Codable, CaseIterable {
 }
 
 struct Config: Codable {
-    var outputMode: OutputMode = .compare
+    var outputMode: OutputMode = .local
     var speechModel: SpeechModel = .parakeetV2
     var claudePath: String = NSHomeDirectory() + "/.local/bin/claude"
     var polishModel: String = "sonnet"
@@ -98,9 +98,9 @@ struct Config: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
-        outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? d.outputMode
+        outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? .compare // legacy files omitted this key
         // An unknown name (hand-edited, or from a newer build) falls back to the default instead of failing the whole file.
-        speechModel = (try? c.decodeIfPresent(SpeechModel.self, forKey: .speechModel)) ?? d.speechModel
+        speechModel = SpeechModel(rawValue: try c.decodeIfPresent(String.self, forKey: .speechModel) ?? "") ?? d.speechModel
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? d.claudePath
         polishModel = try c.decodeIfPresent(String.self, forKey: .polishModel) ?? d.polishModel
         agentModel = try c.decodeIfPresent(String.self, forKey: .agentModel) ?? d.agentModel
@@ -130,21 +130,12 @@ struct Config: Codable {
 
     static var fileURL: URL { supportDir.appendingPathComponent("config.json") }
 
-    static func load() -> Config {
-        if let data = try? Data(contentsOf: fileURL),
-           let cfg = try? JSONDecoder().decode(Config.self, from: data) {
-            cfg.save() // writes back any newly added keys
-            return cfg
-        }
-        let cfg = Config()
-        cfg.save()
-        return cfg
-    }
+    static func load() -> Config { (try? ConfigFile(fileURL).read()) ?? Config() }
 
-    func save() {
+    func encoded() throws -> Data {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(self) { try? data.write(to: Config.fileURL, options: .atomic) }
+        return try enc.encode(self)
     }
 
     /// Whole words only, longest phrase first, so "claude code" wins over "claude"
@@ -165,5 +156,34 @@ struct Config: Codable {
             last = m.range.location + m.range.length
         }
         return out + ns.substring(from: last)
+    }
+}
+
+/// Compare with the last successful read before writing, including after a failed reload.
+final class ConfigFile {
+    private let url: URL
+    private var original: Data?
+    init(_ url: URL) { self.url = url }
+
+    func read() throws -> Config {
+        let bytes: Data
+        do { bytes = try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile {
+            let fresh = Config()
+            let data = try fresh.encoded()
+            try data.write(to: url, options: .withoutOverwriting)
+            original = data
+            return fresh
+        }
+        let config = try JSONDecoder().decode(Config.self, from: bytes)
+        original = bytes
+        return config
+    }
+
+    func save(_ config: Config) throws {
+        guard let original, try Data(contentsOf: url) == original else { throw CocoaError(.fileWriteUnknown) }
+        let data = try config.encoded()
+        try data.write(to: url, options: .atomic)
+        self.original = data
     }
 }
