@@ -42,6 +42,18 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(Recorder.compatible(frames: 1024, old: 48000, new: 44100))
     }
 
+    func testChildDeadline() async {
+        let job = Claude.begin()
+        XCTAssertTrue(Claude.cancelAgent())
+        XCTAssertThrowsError(try job.check())
+        Claude.end(job)
+        do {
+            _ = try await Claude.run(["5"], stdin: String(repeating: "x", count: 2_000_000),
+                                     cwd: FileManager.default.temporaryDirectory, claudePath: "/bin/sleep", timeout: 0.2)
+            XCTFail()
+        } catch { XCTAssertTrue(error.localizedDescription.contains("timed out")) }
+    }
+
     func testFocus() {
         let target = Target(pid: 1, window: 2, control: 3)
         XCTAssertFalse(target.matches(.init(pid: 2)))

@@ -55,7 +55,7 @@ enum Claude {
          "--disable-slash-commands", "--output-format", "stream-json", "--verbose", "--system-prompt", system]
     }
 
-    static func agent(_ request: String, selection: String? = nil, app: String?, config: Config, deep: Bool,
+    static func agent(_ job: Job, _ request: String, selection: String? = nil, app: String?, config: Config, deep: Bool,
                       progress: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let cap = config.maxColorTempKelvin > 0
             ? "Lights are never set cooler than \(config.maxColorTempKelvin) K (the proxy caps it). " : ""
@@ -113,7 +113,7 @@ enum Claude {
             message = String(decoding: try JSONEncoder().encode(["request": request, "selectedText": selection]), as: UTF8.self)
         }
         let out = try await run(args, stdin: message, cwd: cwd,
-                                claudePath: config.claudePath, timeout: 300, trackAsAgent: true, proxy: !restricted && !homeAssistant.isEmpty) { line in
+                                claudePath: config.claudePath, timeout: 300, job: job, proxy: !restricted && !homeAssistant.isEmpty) { line in
             if let label = progressLabel(line) { progress?(WebAccess.redacted(label)) }
         }
         // The last {"type":"result"} line carries the final reply.
@@ -161,39 +161,76 @@ enum Claude {
     // MARK: Cancelling the agent
 
     private static let agentLock = NSLock()
-    private static var agentRun: (Process, OutputCollector)?
+    /// Mutable fields are protected by agentLock.
+    final class Job: @unchecked Sendable {
+        let deadline = DispatchTime.now() + 300
+        fileprivate var stopped = false
+        fileprivate weak var process: Process?
+        fileprivate var cancelWait: (() -> Void)?
+        var cancelled: Bool { agentLock.withLock { stopped } }
+        func check() throws {
+            if cancelled { throw Ten4Error.claude("cancelled") }
+            if DispatchTime.now() >= deadline { throw Ten4Error.claude("timed out") }
+        }
+    }
+    private static var active: Job?
+    private static var quitting = false
+    static func begin() -> Job {
+        let job = Job()
+        agentLock.withLock { active = job }
+        return job
+    }
+    static func end(_ job: Job) { agentLock.withLock { if active === job { active = nil } } }
 
-    /// Stops the running agent request and everything it started. Returns false if none was running.
     @discardableResult
     static func cancelAgent() -> Bool {
-        agentLock.lock(); let current = agentRun; agentLock.unlock()
-        guard let (proc, collector) = current, proc.isRunning else { return false }
-        collector.cancelled = true
-        stop(proc)
+        agentLock.lock()
+        guard let job = active else { agentLock.unlock(); return false }
+        job.stopped = true
+        let process = job.process, cancelWait = job.cancelWait
+        agentLock.unlock()
+        cancelWait?()
+        if let process, process.isRunning { stop(process) }
         return true
     }
 
     /// Every `claude` this app has running (polish and agent), so quitting can stop them all.
     private static var running: [ObjectIdentifier: Process] = [:]
 
-    /// On quit: SIGTERM every running `claude` and everything it started, so none outlive Ten4.
     static func stopAll() {
-        agentLock.lock(); let procs = Array(running.values); agentLock.unlock()
-        for proc in procs where proc.isRunning {
-            for p in descendants(of: proc.processIdentifier) { kill(p, SIGTERM) }
-            proc.terminate()
+        agentLock.lock()
+        quitting = true
+        active?.stopped = true
+        let procs = Array(running.values)
+        agentLock.unlock()
+        for proc in procs where proc.isRunning { stop(proc, immediate: true) }
+    }
+
+    private struct Identity {
+        let pid: pid_t
+        let start: UInt64
+        init?(_ pid: pid_t) {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout.size(ofValue: info))
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+            self.pid = pid
+            start = info.pbi_start_tvsec &* 1_000_000 &+ info.pbi_start_tvusec
+        }
+        func send(_ signal: Int32) {
+            if Identity(pid)?.start == start { kill(pid, signal) }
         }
     }
 
-    /// SIGTERM the process and all its descendants (a hung osascript, a shell), SIGKILL whatever is left after 3 s.
-    private static func stop(_ proc: Process) {
+    private static func stop(_ proc: Process, immediate: Bool = false) {
+        guard proc.isRunning else { return }
         let pid = proc.processIdentifier
-        let tree = descendants(of: pid)
-        for p in tree { kill(p, SIGTERM) }
-        proc.terminate()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            for p in tree { kill(p, SIGKILL) }
-            if proc.isRunning { kill(pid, SIGKILL) }
+        let tree = (descendants(of: pid) + [pid]).compactMap(Identity.init)
+        guard proc.isRunning else { return }
+        for child in tree { child.send(immediate ? SIGKILL : SIGTERM) }
+        if !immediate {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                for child in tree { child.send(SIGKILL) }
+            }
         }
     }
 
@@ -207,9 +244,11 @@ enum Claude {
         return out
     }
 
-    private static func run(_ args: [String], stdin: String, cwd: URL, claudePath: String,
-                            timeout: TimeInterval, trackAsAgent: Bool = false, proxy: Bool = false,
-                            onLine: (@Sendable (String) -> Void)? = nil) async throws -> String {
+    static func run(_ args: [String], stdin: String, cwd: URL, claudePath: String,
+                    timeout: TimeInterval, job: Job? = nil, proxy: Bool = false,
+                    onLine: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let deadline = job?.deadline ?? DispatchTime.now() + timeout
+        try job?.check()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: claudePath)
         proc.arguments = args
@@ -229,12 +268,13 @@ enum Claude {
             if let onLine { lines.forEach(onLine) }
         }
         errPipe.fileHandleForReading.readabilityHandler = { h in collector.appendErr(h.availableData) }
-        let detach = {
+        let detach: @Sendable () -> Void = {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
         }
 
-        return try await withCheckedThrowingContinuation { cont in
+        return try await withCheckedThrowingContinuation { continuation in
+            let cont = ChildResult(continuation)
             proc.terminationHandler = { p in
                 detach()
                 // Non-blocking drain: a background process the agent started may still hold the
@@ -243,14 +283,12 @@ enum Claude {
                 collector.appendErr(drain(errPipe.fileHandleForReading.fileDescriptor))
                 agentLock.lock()
                 running[ObjectIdentifier(p)] = nil
-                if trackAsAgent { agentRun = nil }
+                if job?.process === p { job?.process = nil; job?.cancelWait = nil }
                 agentLock.unlock()
                 let (rawOut, rawErr) = collector.strings()
                 let out = WebAccess.redacted(rawOut), err = WebAccess.redacted(rawErr)
-                if collector.cancelled {
+                if job?.cancelled == true {
                     cont.resume(throwing: Ten4Error.claude("cancelled"))
-                } else if collector.timedOut {
-                    cont.resume(throwing: Ten4Error.claude("timed out after \(Int(timeout))s"))
                 } else if p.terminationReason == .uncaughtSignal || p.terminationStatus != 0 {
                     let msg = (err.isEmpty ? out : err).trimmingCharacters(in: .whitespacesAndNewlines)
                     cont.resume(throwing: Ten4Error.claude(msg.isEmpty ? "exited with \(p.terminationStatus)" : String(msg.prefix(300))))
@@ -258,25 +296,53 @@ enum Claude {
                     cont.resume(returning: out)
                 }
             }
-            do {
-                try proc.run()
-            } catch {
+            agentLock.lock()
+            guard !quitting, job?.stopped != true, DispatchTime.now() < deadline else {
+                agentLock.unlock()
                 detach()
-                cont.resume(throwing: Ten4Error.claude("could not launch \(claudePath): \(error.localizedDescription)"))
+                cont.resume(throwing: Ten4Error.claude("cancelled or timed out"))
                 return
             }
-            agentLock.lock()
-            if proc.isRunning { running[ObjectIdentifier(proc)] = proc }
-            if trackAsAgent { agentRun = (proc, collector) }
+            job?.cancelWait = { cont.resume(throwing: Ten4Error.claude("cancelled")) }
             agentLock.unlock()
-            // SIGPIPE is ignored app-wide, so this fails quietly if claude already exited.
-            try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-            try? inPipe.fileHandleForWriting.close()
 
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                guard proc.isRunning else { return }
-                collector.timedOut = true
-                stop(proc)
+            DispatchQueue.global().asyncAfter(deadline: deadline) { [weak proc, weak cont] in
+                guard let cont, cont.resume(throwing: Ten4Error.claude("timed out after \(Int(timeout))s")) else { return }
+                if let proc, proc.isRunning { stop(proc) }
+            }
+            // Launch and stdin can block independently of the deadline and cancellation.
+            DispatchQueue.global().async {
+                guard !cont.finished else { detach(); return }
+                do { try proc.run() }
+                catch {
+                    detach()
+                    cont.resume(throwing: Ten4Error.claude("could not launch child"))
+                    return
+                }
+                agentLock.lock()
+                if proc.isRunning { running[ObjectIdentifier(proc)] = proc }
+                if proc.isRunning { job?.process = proc }
+                let abort = quitting || job?.stopped == true || cont.finished
+                agentLock.unlock()
+                if abort {
+                    stop(proc, immediate: true)
+                    cont.resume(throwing: Ten4Error.claude("cancelled"))
+                    return
+                }
+                let writer = inPipe.fileHandleForWriting
+                defer { try? writer.close() }
+                let fd = writer.fileDescriptor
+                _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+                _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+                Data(stdin.utf8).withUnsafeBytes { bytes in
+                    var sent = 0
+                    while sent < bytes.count && !cont.finished {
+                        let count = write(fd, bytes.baseAddress! + sent, bytes.count - sent)
+                        if count > 0 { sent += count }
+                        else if errno == EAGAIN { usleep(5_000) }
+                        else if errno != EINTR { break }
+                    }
+                }
             }
         }
     }
@@ -308,17 +374,25 @@ enum Claude {
     }
 }
 
+/// Exactly one of cancellation, timeout, launch failure or normal exit resolves each child.
+private final class ChildResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<String, Error>?
+    init(_ continuation: CheckedContinuation<String, Error>) { self.continuation = continuation }
+    var finished: Bool { lock.withLock { continuation == nil } }
+    private func take() -> CheckedContinuation<String, Error>? {
+        lock.withLock { defer { continuation = nil }; return continuation }
+    }
+    @discardableResult func resume(throwing error: Error) -> Bool {
+        guard let pending = take() else { return false }
+        pending.resume(throwing: error)
+        return true
+    }
+    func resume(returning text: String) { take()?.resume(returning: text) }
+}
+
 private final class OutputCollector: @unchecked Sendable {
     private let lock = NSLock()
-    private var _timedOut = false, _cancelled = false
-    var timedOut: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _timedOut }
-        set { lock.lock(); _timedOut = newValue; lock.unlock() }
-    }
-    var cancelled: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _cancelled }
-        set { lock.lock(); _cancelled = newValue; lock.unlock() }
-    }
     private var out = Data(), err = Data()
     private var pending = Data()
     /// Appends stdout and returns any lines that are now complete.

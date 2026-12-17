@@ -13,7 +13,7 @@ public static class ClaudeAgent
 {
     static readonly object Gate = new();
     static Process? running;
-    static bool cancelled;
+    static CancellationTokenSource? requestCancel;
 
     const string SystemPrompt =
         "The user is talking to you by voice through Ten4, a push-to-talk tray app on their Windows PC. " +
@@ -22,16 +22,16 @@ public static class ClaudeAgent
         "it is shown in a small floating panel. Be quick: the user is waiting. " +
         "Never run a command that waits for input or could hang.";
 
-    public static bool Busy { get { lock (Gate) return running is { HasExited: false }; } }
+    public static bool Busy { get { lock (Gate) return requestCancel != null; } }
 
     /// Stops the running request and everything it started. False if nothing was running.
     public static bool Cancel()
     {
         lock (Gate)
         {
-            if (running is not { HasExited: false } p) return false;
-            cancelled = true;
-            try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            if (requestCancel == null) return false;
+            requestCancel.Cancel();
+            if (running != null) Stop(running);
             return true;
         }
     }
@@ -62,51 +62,89 @@ public static class ClaudeAgent
                 key.StartsWith("AWS_BEARER_TOKEN", StringComparison.OrdinalIgnoreCase))
                 psi.Environment.Remove(key);
 
-        using var proc = new Process { StartInfo = psi };
-        try { proc.Start(); }
-        catch (Exception e) { throw new Ten4Exception($"Could not start Claude Code ({exe}): {e.Message}"); }
-        lock (Gate) { running = proc; cancelled = false; }
+        return await Execute(psi, request, progress, TimeSpan.FromMinutes(5));
+    }
+
+    static void Stop(Process proc)
+    {
+        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    internal static async Task<string> Execute(ProcessStartInfo psi, string request, Action<string>? progress, TimeSpan duration)
+    {
+        using var cancel = new CancellationTokenSource();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+        deadline.CancelAfter(duration);
+        var token = deadline.Token;
+        lock (Gate)
+        {
+            if (requestCancel != null) throw new Ten4Exception("Claude is already running");
+            requestCancel = cancel;
+        }
+        var launch = Task.Run(() => Process.Start(psi) ?? throw new Ten4Exception("Could not launch Claude"), token);
+        Process? proc = null;
         try
         {
-            await proc.StandardInput.WriteAsync(request);
-            proc.StandardInput.Close();
-            var errTask = proc.StandardError.ReadToEndAsync();
-            string? result = null;
-            bool isError = false;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            try
+            proc = await launch.WaitAsync(token);
+            lock (Gate) running = proc;
+            using var registration = token.Register(() => Stop(proc));
+            token.ThrowIfCancellationRequested();
+            var error = proc.StandardError.ReadToEndAsync(token);
+            var output = ReadOutput(proc.StandardOutput, progress, token);
+            var input = WriteInput(proc.StandardInput, request, token);
+            await Task.WhenAll(input, output, proc.WaitForExitAsync(token)).WaitAsync(token);
+            var (result, failed) = await output;
+            if (result == null)
             {
-                while (await proc.StandardOutput.ReadLineAsync(timeout.Token) is { } line)
-                {
-                    if (!TryParse(line, out var obj)) continue;
-                    var type = obj.TryGetProperty("type", out var t) ? t.GetString() : null;
-                    if (type == "result")
-                    {
-                        result = obj.TryGetProperty("result", out var r) ? r.GetString() : "";
-                        isError = obj.TryGetProperty("is_error", out var e) && e.ValueKind == JsonValueKind.True;
-                    }
-                    else if (type == "assistant" && ProgressLabel(obj) is { } label) progress?.Invoke(label);
-                }
+                var message = (await error.WaitAsync(token)).Trim();
+                throw new Ten4Exception(message.Length > 0 ? Truncate(message, 300) : $"Claude exited with {proc.ExitCode}");
             }
-            catch (OperationCanceledException)
-            {
-                Cancel();
-                throw new Ten4Exception("Claude timed out after 5 minutes");
-            }
-            await proc.WaitForExitAsync();
-            lock (Gate) if (cancelled) throw new Ten4Exception("Cancelled");
-            if (result is null)
-            {
-                var err = (await errTask).Trim();
-                throw new Ten4Exception(err.Length > 0 ? Truncate(err, 300) : $"Claude exited with {proc.ExitCode}");
-            }
-            if (isError) throw new Ten4Exception(result.Length > 0 ? Truncate(result, 300) : "Request failed");
+            if (failed) throw new Ten4Exception(result.Length > 0 ? Truncate(result, 300) : "Request failed");
             return result.Trim();
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            throw new Ten4Exception(cancel.IsCancellationRequested ? "Cancelled" : "Claude timed out");
         }
         finally
         {
-            lock (Gate) if (running == proc) running = null;
+            lock (Gate) { running = null; requestCancel = null; }
+            if (proc != null) { Stop(proc); proc.Dispose(); }
+            else
+            {
+                _ = launch.ContinueWith(late =>
+                {
+                    if (late.IsCompletedSuccessfully) { Stop(late.Result); late.Result.Dispose(); }
+                    else _ = late.Exception;
+                }, TaskScheduler.Default);
+            }
         }
+    }
+
+    static async Task WriteInput(StreamWriter writer, string request, CancellationToken token)
+    {
+        await writer.WriteAsync(request.AsMemory(), token);
+        await writer.DisposeAsync();
+    }
+
+    static async Task<(string?, bool)> ReadOutput(StreamReader reader, Action<string>? progress, CancellationToken token)
+    {
+        string? result = null;
+        bool failed = false;
+        while (await reader.ReadLineAsync(token) is { } line)
+        {
+            if (!TryParse(line, out var obj)) continue;
+            var type = obj.TryGetProperty("type", out var t) ? t.GetString() : null;
+            if (type == "result")
+            {
+                result = obj.TryGetProperty("result", out var r) ? r.GetString() : "";
+                failed = obj.TryGetProperty("is_error", out var e) && e.ValueKind == JsonValueKind.True;
+            }
+            else if (type == "assistant" && ProgressLabel(obj) is { } label) progress?.Invoke(label);
+        }
+        return (result, failed);
     }
 
     static string Truncate(string s, int n) => s.Length <= n ? s : s[..n];

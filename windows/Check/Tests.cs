@@ -75,6 +75,21 @@ static class Tests
                 Expect("queued inference", "heard", model.Transcribe([]));
             }
             Expect("retire after lease", "True", engine.Disposed.ToString());
+            if (!OperatingSystem.IsWindows())
+            {
+                var fakeChild = new System.Diagnostics.ProcessStartInfo("/bin/sleep", "5")
+                {
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                fakeChild.Environment.Clear();
+                try
+                {
+                    ClaudeAgent.Execute(fakeChild, new string('x', 2_000_000), null, TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+                    Expect("blocked stdin", "timeout", "finished");
+                }
+                catch (Ten4Exception e) { Expect("blocked stdin", "Claude timed out", e.Message); }
+            }
             Downloads();
             Stitching();
             ConfigParsing();

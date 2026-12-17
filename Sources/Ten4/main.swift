@@ -465,6 +465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        let job = Claude.begin()
+        defer { Claude.end(job) }
         let selection = highlight?.text
         let banner = selection == nil ? "Claude" : "Claude · Sending selected text"
         rec.selectionChars = selection?.count
@@ -479,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let show: @Sendable (String) -> Void = { label in
                 DispatchQueue.main.async { hud.show("\(banner): “\(request)”\n\(label)…") }
             }
-            var reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: false, progress: show)
+            var reply = try await Claude.agent(job, request, selection: selection, app: app, config: cfg, deep: false, progress: show)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
@@ -496,10 +498,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard allowed else { throw Ten4Error.claude("tool use declined") }
                 }
                 show("Thinking harder")
-                reply = try await Claude.agent(request, selection: selection, app: app, config: cfg, deep: true, progress: show)
+                reply = try await Claude.agent(job, request, selection: selection, app: app, config: cfg, deep: true, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 rec.agentTier = "deep"
             }
+            try job.check()
             let final = reply
             rec.claudeText = final
             if let highlight, Selection.wantsEdit(request),
