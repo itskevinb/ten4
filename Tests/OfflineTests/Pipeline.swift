@@ -104,6 +104,23 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.messages.count, 1)
     }
 
+    func testDictationAndVoiceStopWhileWaiting() async {
+        let p = Pipeline()
+        let visible = expectation(description: "waiting for tool permission")
+        p.replies = [Claude.escalate]
+        p.app.confirm = { job in
+            await ToolPermission().ask(job, timeout: 2) { _ in visible.fulfill() }
+        }
+        let asking = Task { await p.run("Hey Claude, explain this", .selected(p.item)) }
+        await fulfillment(of: [visible], timeout: 1)
+        await p.run("still working")
+        await p.run("Hey Claude, stop")
+        await asking.value
+        XCTAssertEqual(p.sent, ["still working"])
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertTrue(p.screen.messages.contains("Cancelled the Claude request"))
+    }
+
     func testToolDecision() async {
         let p = Pipeline()
         p.replies = [Claude.escalate]

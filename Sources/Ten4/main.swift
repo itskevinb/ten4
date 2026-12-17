@@ -535,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 rec.quickMs = ms(since: t0)
                 if selection != nil {
                     let allowed = await confirm(job)
+                    try job.check()
                     guard allowed else { throw Ten4Error.claude("tool use declined") }
                 }
                 show("Thinking harder")
