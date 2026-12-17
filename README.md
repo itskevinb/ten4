@@ -8,7 +8,7 @@ Push-to-talk dictation with on-device speech-to-text, plus a voice front end for
   on macOS; sherpa-onnx on the CPU or OpenVINO on an Intel NPU on Windows). Spoken numbers become digits
   ("fifty percent" → 50%, "at four thirty" → 4:30) and "comma", "question mark" etc. become punctuation.
   Filler sounds ("um", "uh", "er") are left out of what's pasted; "like", "so" and "you know" stay.
-- **Ask Claude:** a second hotkey (macOS) or "Hey Claude, …" (Windows) sends the request to the Claude Code CLI
+- **Ask Claude:** a second hotkey (macOS) or "Hey Claude, …" (both platforms) sends the request to the Claude Code CLI
   (`claude -p`) running on your machine, with your own Claude Code settings and connectors, and shows the
   reply in a small floating panel.
 - **Optional Home Assistant (macOS):** simple light commands ("turn off the office lights", "set the living
@@ -30,14 +30,30 @@ otherwise with the identity that signed the installed `~/Applications/Ten4.app`,
 Development" identity (with several it lists them and stops: set `SIGN_ID`). A stable signing identity keeps the
 Microphone and Accessibility permissions across rebuilds; an ad-hoc build (`SIGN_ID=-`) works but macOS asks again
 after every rebuild. On first launch, grant Microphone and Accessibility (used to paste and to read
-the hotkeys). The speech model downloads from Hugging Face on first use.
+the hotkeys). Speech models download from pinned Hugging Face revisions. FluidAudio may refresh an older cache once.
 
 - **Hold fn**: dictate into the focused app. **fn+Shift** (or add Shift while holding fn): lock, so it keeps
   listening after you let go; it stops after 2.5 s of quiet or at the next fn press.
 - **Hold left ⌃⌥**: ask Claude. Double-tap for hands-free.
 - Menu → output mode: **Local only** (paste the on-device text), **Claude polish** (Claude cleans up the text
   first, ~2 s), **Compare** (paste local, log Claude's version for the comparison report).
-- Settings page: menu → Open Ten4… (served on `http://127.0.0.1:47823/`). Menu → Open config… / Reload config for the file below.
+- Open settings from **Open Ten4…** in the menu. Reopen it there after restarting the app to authorize the tab.
+  Use Open config… / Reload config after editing the file. If it cannot be read, Ten4 warns you and keeps
+  your last valid settings or Local defaults. Fix the file and reload before saving again.
+
+Ten4 checks the app, window and focused control before sending paste. Where a control or window is
+unavailable it uses the remaining identifiers. If the target changed, the text stays on the clipboard.
+Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
+
+Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
+Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
+“hey”, “hay”, “hate” or “heh”. The real “Claude” also works with “hi”, “okay”, “ok” and “yo”.
+
+For “Hey Claude, rewrite this”, highlight text before speaking. The panel indicates when a request
+includes selected text. Ten4 reads it through Accessibility when recording starts. Apps without this
+support send no selection. Selections over 20,000 characters are refused. Selected requests start
+without tools and ask before enabling them. Only a spoken edit request can replace text. If the
+control, range or exact content cannot be verified again, the result stays on the clipboard.
 
 For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
 sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and
@@ -50,7 +66,10 @@ API billing.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `outputMode` | `compare` | `local`, `claude` or `compare` |
+| `outputMode` | `local` | `local`, `claude` or `compare`. Existing files without this key retain Compare |
+| `disableWake` | `false` | Ignore the spoken trigger |
+| `keepFailedAudio` | `false` | Keep the latest failed recording, including Ask Claude, in `last-failed.wav` |
+| `historyDays` | `0` | Keep history indefinitely. A positive day count enables expiry at startup and daily |
 | `speechModel` | `parakeet-v2` | `parakeet-v2`, `parakeet-v3`, `parakeet-ultra`, `phonon-2`, `parakeet-110m` |
 | `preferredMic` | `""` | part of an input device's name; empty = the system default input |
 | `claudePath` | `~/.local/bin/claude` | the Claude Code CLI |
@@ -66,19 +85,23 @@ API billing.
 | `homeAssistantTokenFile` | `~/.config/ten4/ha-token` | file holding a Home Assistant long-lived access token (keep it `chmod 600`) |
 | `maxColorTempKelvin` | `3500` | colour temperatures Ten4 sends to Home Assistant are capped here (warm light); 0 = no cap |
 
-Every dictation is logged to `~/Library/Application Support/Ten4/log.jsonl` on your Mac (menu → Open comparison
-report builds a page from it). Nothing is sent anywhere except to Claude Code when you use polish or Ask Claude,
-and to your Home Assistant when configured.
+Ten4 stores plaintext dictations, requests, replies and errors in the private app support folder
+(`log.jsonl`). Open comparison report creates `report.html` there. **Delete history…** removes
+the log, report and saved audio. Enabling expiry clears the report so it can be rebuilt from retained
+entries. The settings page loads recent entries first. Search and statistics cover the loaded pages.
 
 ### Home Assistant
 
 With `homeAssistantURL` set, light commands Ten4 can match exactly (on/off, brightness, colour, warm/cool white
 for a light, a room (area) or a light within a room) run straight against Home Assistant. Anything else goes to
-Claude, which reaches Home Assistant only through Ten4's loopback proxy at `http://127.0.0.1:47823/api/ha/`
-(`GET states?domain=&q=`, `GET states/<entity_id>`, `POST services/<domain>/<service>`, `POST template`; every call
-needs the header `X-Ten4: 1`). Ten4 adds the token itself, so Claude never sees it. The proxy is bound to
-127.0.0.1 and refuses browser pages (Host check plus a custom header that needs a CORS preflight, which is never
-answered), but any process running as you can use it.
+Claude. Ten4's loopback proxy adds the Home Assistant token to outbound requests. It grants the agent
+a separate per-launch credential through its environment. The settings page uses its own credential.
+Reload config to change or disable the connection. Decimal levels skip the direct command path.
+
+### Offline checks
+
+Run `swift test -j 4`, `dotnet run --project windows/Check -- test` and `node scripts/check-web.mjs`
+from the repository root. They use synthetic inputs and temporary files.
 
 ### Testing without the mic
 

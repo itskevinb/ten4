@@ -160,6 +160,7 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
 
     <section class="card">
       <h2>Agent</h2>
+      <div class="hint">Highlight text before speaking to include it via Accessibility (up to 20,000 characters). Edits require the original selection. Otherwise the result stays on the clipboard.</div>
       <div class="field">
         <label class="l" for="quickModel">Quick model</label>
         <select id="quickModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
@@ -168,7 +169,7 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
       <div class="field">
         <label class="l" for="agentModel">Deep model</label>
         <select id="agentModel"><option value="">Claude Code default</option><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
-        <div class="hint">Takes over when the quick model hands off, with full memory and tools.</div>
+        <div class="hint">Handles escalated requests. Selected text starts without tools. Ten4 asks before allowing tools.</div>
       </div>
       <div class="field">
         <label class="l" for="agentPermissionMode">Permissions</label>
@@ -274,7 +275,7 @@ function save(patch, msg = "Saved") {
 }
 
 const hints = {
-  local: "Pastes the on-device text in ~0.4 s. Spoken requests and the Ask Claude hotkey still work unless disabled.",
+  local: "Pastes the on-device text in ~0.4 s. The Ask Claude hotkey still works. Spoken requests work unless you disable the trigger.",
   compare: "Pastes local text instantly, runs Claude in the background for the history.",
   claude: "Waits for Claude's cleaned-up text (~1.5–3 s) before pasting.",
 };

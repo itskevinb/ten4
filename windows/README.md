@@ -11,6 +11,11 @@ No Home Assistant or Spotify control on Windows yet.
 - **"Hey Claude, …"** at the start of a dictation sends the rest to Claude instead of pasting it. The reply
   shows in the panel above the taskbar; click the panel to copy the reply. "Hey Claude, stop" cancels,
   as does the tray menu.
+- **Tray → Disable spoken trigger** keeps spoken greetings in dictation. By default the trigger
+  accepts misheard names only with “hey”, “hay”, “hate” or “heh”. “Claude” still accepts all greetings.
+- If the foreground app, window or identifiable control changed, the result stays on the clipboard.
+  **Copy last result** retries copying after a failed paste. A sent shortcut cannot confirm insertion.
+  If a press comes while the previous recording is stopping, the panel asks you to try again.
 - **Tray → Speech model** picks the model (Parakeet v2, v3, Ultra) and where it runs (auto, NPU, Intel GPU,
   CPU), and shows what's actually running. The old model keeps working until the new one has loaded.
 - Spoken numbers become digits ("four" → 4, "fifty percent" → 50%, "at four thirty" → 4:30, "forty
@@ -36,9 +41,14 @@ No Home Assistant or Spotify control on Windows yet.
   `agentPermissionMode` (`auto` by default; use `default` if your plan doesn't have auto mode),
   `replacements` (whole-word fixes, e.g. `"cloud code": "Claude Code"`), `removeFillers` (`true`), `fillerWords`
   (`um`, `uh`, `er`, `erm`, `hm`, `hmm`, `mm`, `mhm`; stretched spellings match too), `claudePath`, `modelsDir` (0.2's `modelDir`
-  is read once and converted), `speechThreads` (CPU only). A key set to `null` means its default. Restart Ten4 after editing by hand (the tray menu applies its own choices live).
+  is read once and converted), `speechThreads` (CPU only). Set `disableWake` to `true` to disable voice requests.
+  A key set to `null` means its default. Invalid files are preserved. A warning tells you when defaults
+  are in use or a change could only be applied for this session. Restart Ten4 after editing by hand (the tray menu applies its own choices live).
 - `%APPDATA%\Ten4\log.jsonl`: one line per dictation or Claude request, with timings and the speech model and
   device that heard it, plus a `"mode":"model"` line each time a model loads (what it runs on, why it fell back).
+  History is private to your account and stored in plaintext. Use **Delete history…** to clear it.
+  `historyDays` defaults to 0 (keep indefinitely). A positive value expires older entries at startup and daily.
+  Failed recordings are never stored.
 
 ## Speech models and the NPU
 
@@ -60,7 +70,8 @@ No Home Assistant or Spotify control on Windows yet.
   tray menu again. Quitting or shutting Windows down mid-load doesn't count as a crash.
 - The first NPU compile takes a minute or two (the HUD says so); the result is cached in
   `%LOCALAPPDATA%\Ten4\models\openvino-cache`.
-- Every download is checked against a pinned SHA-256 before it's kept, so a proxy's error page can't stick.
+- Downloads are checked against pinned SHA-256 values and staged before installation. Repaired
+  installations preserve the incomplete folder with an `.incomplete-` suffix for manual recovery.
 - Needs Intel's NPU driver (Device Manager → Neural processors → Intel(R) AI Boost). "GPU" means Intel graphics;
   OpenVINO can't use an NVIDIA card.
 
