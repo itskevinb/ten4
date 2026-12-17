@@ -30,6 +30,13 @@ static class Tests
             var wav = Path.GetTempFileName();
             try
             {
+                foreach (var header in new[] { "FFFFFFFF", "00000000" })
+                {
+                    File.WriteAllBytes(wav, Convert.FromHexString("52494646" + header + "57415645666D74201000000001000100803E0000007D00000200100064617461" + header + "0040"));
+                    Expect("streaming PCM", "True", (Wav.Read16kMono(wav).Single() == 0.5f).ToString());
+                }
+                File.WriteAllBytes(wav, Convert.FromHexString("524946463E00000057415645666D742028000000FEFF0100803E0000007D00000200100016001000040000000100000000001000800000AA00389B7164617461020000000040"));
+                Expect("extensible PCM", "True", (Wav.Read16kMono(wav).Single() == 0.5f).ToString());
                 foreach (var hex in new[] { "524946460C000000574156454A554E4BF8FFFFFF", "524946460C00000057415645666D742000000000", "00" })
                 {
                     File.WriteAllBytes(wav, Convert.FromHexString(hex));
