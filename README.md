@@ -62,6 +62,8 @@ and window. Leave the text highlighted until the edit arrives. If no text can be
 selection requests stop. Other questions run normally. A selection over 20,000 characters
 stops a request that would include it. Selected requests start without tools.
 A floating panel asks before allowing tools for that request. It cancels after one minute.
+To answer by keyboard, navigate to Ten4 in the menu bar and choose **Allow tools once with
+selected text** or **Cancel Claude request**.
 You can keep dictating or say “Hey Claude, stop” while it’s open. Only a recognised spoken edit
 can replace text. Ten4 checks the control, range and text again, or repeats Copy for a selection
 read that way. If verification fails, or an edit was suggested without clear edit intent, the

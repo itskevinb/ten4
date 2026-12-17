@@ -3,7 +3,13 @@ import AVFoundation
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var confirm: @MainActor (Claude.Job) async -> Bool = { await ToolPermission().ask($0) }
+    private var permission: ToolPermission? { didSet { refreshChrome() } }
+    lazy var confirm: @MainActor (Claude.Job) async -> Bool = { [weak self] job in
+        let prompt = ToolPermission()
+        self?.permission = prompt
+        defer { self?.permission = nil }
+        return await prompt.ask(job)
+    }
     private var config = Config()
     lazy var settings = ConfigFile(Config.fileURL)
 
@@ -823,6 +829,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if agentBusy {
             let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Claude is working…"
             menu.addItem(NSMenuItem(title: req, action: nil, keyEquivalent: ""))
+            if let permission {
+                // Bind to this specific prompt. A stale menu cannot approve a later request.
+                add(menu, "Allow tools once with selected text", #selector(ToolPermission.allow)).target = permission
+            }
             add(menu, "Cancel Claude request", #selector(cancelAgent), key: ".")
         }
         menu.addItem(.separator())
