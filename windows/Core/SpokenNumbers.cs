@@ -127,20 +127,20 @@ public static class SpokenNumbers
         while (i < tokens.Count)
         {
             var found = Time(i);
-            // Two adjacent small numbers before an age are a count and an age.
+            // “Five six-year-olds” is a count. “Five six years old” can be a range.
             if (Joins(i, spaceOnly: true) && Joins(i+1) && Joins(i+2) &&
                 OnesIndex(Word(i)) is var count && count > 0 && OnesIndex(Word(i+1)) >= 0 &&
-                Word(i+2) is "year" or "years" && Word(i+3) is "old" or "olds")
+                Word(i+2) == "year" && Word(i+3) is "old" or "olds")
             {
-                var suffix = Word(i+2) == "years" && count > 1 ? "olds" : Word(i+3);
-                found = ($"{count} {Word(i+1)}-year-{suffix}", i + 4);
+                found = ($"{count} {Word(i+1)}-year-{Word(i+3)}", i + 4);
             }
             else if (Word(i) == "ten" && Joins(i, spaceOnly: true) && Word(i + 1) == "four")
             {
                 var clock = (i > 0 && TimeWords.Contains(tokens[i-1].Word) && Joins(i-1))
                     || (Joins(i+1) && Word(i+2) is "am" or "pm");
                 var past = i > 0 && Joins(i-1) && Word(i-1) == "past";
-                if (!past) found = (clock ? "10:04" : "10-4", i + 2);
+                if (Joins(i+1) && Word(i+2) == "years" && Joins(i+2) && Word(i+3) == "old") found = ("10 4", i + 2);
+                else if (!past) found = (clock ? "10:04" : "10-4", i + 2);
             }
             if (found is null && Number(i) is var (value, next))
             {
