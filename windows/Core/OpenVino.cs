@@ -176,16 +176,18 @@ public static unsafe class OpenVino
         public void Reshape(IReadOnlyList<(string Name, long[] Dims)> inputs)
         {
             var names = stackalloc IntPtr[inputs.Count];
+            new Span<IntPtr>(names, inputs.Count).Clear();
             var shapes = stackalloc PartialShape[inputs.Count];
-            var dims = new List<IntPtr>();
+            var dims = new List<IntPtr>(inputs.Count);
             try
             {
                 for (int i = 0; i < inputs.Count; i++)
                 {
+                    ArgumentNullException.ThrowIfNull(inputs[i].Dims);
                     names[i] = Marshal.StringToCoTaskMemUTF8(inputs[i].Name);
-                    var d = (Dimension*)Marshal.AllocCoTaskMem(sizeof(Dimension) * inputs[i].Dims.Length);
-                    for (int k = 0; k < inputs[i].Dims.Length; k++) d[k] = new Dimension { Min = inputs[i].Dims[k], Max = inputs[i].Dims[k] };
+                    var d = (Dimension*)Marshal.AllocCoTaskMem(checked(sizeof(Dimension) * inputs[i].Dims.Length));
                     dims.Add((IntPtr)d);
+                    for (int k = 0; k < inputs[i].Dims.Length; k++) d[k] = new Dimension { Min = inputs[i].Dims[k], Max = inputs[i].Dims[k] };
                     shapes[i] = new PartialShape { Rank = new Dimension { Min = inputs[i].Dims.Length, Max = inputs[i].Dims.Length }, Dims = d };
                 }
                 Check(ov_model_reshape(Handle, names, shapes, (nuint)inputs.Count), "reshape");

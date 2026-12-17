@@ -16,6 +16,17 @@ static class Tests
         {
             Transcriber.ForgetDevices();
             Transcriber.FakeDevices = () => new() { "CPU" };
+            // Fail after one native allocation pair, before any model call. Cleanup must
+            // ignore the remaining name slots and propagate the original error.
+            using (var stub = new OpenVino.Model(IntPtr.Zero))
+            {
+                try
+                {
+                    stub.Reshape([("first", [1]), ("invalid", null!), ("unused", [1])]);
+                    Expect("reshape cleanup", "rejected", "accepted");
+                }
+                catch (ArgumentException) { Expect("reshape cleanup", "rejected", "rejected"); }
+            }
             var wav = Path.GetTempFileName();
             try
             {
