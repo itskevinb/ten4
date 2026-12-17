@@ -53,6 +53,7 @@ private final class Pipeline: @unchecked Sendable {
 
     init(reader: FocusReader? = nil) {
         app.hud = screen
+        app.performQuick = { _ in "fake transport" }
         app.append = { _ in }
         app.polish = { text, _, _ in text }
         app.confirm = { [unowned self] _ in allowed }
@@ -199,31 +200,30 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.sent, ["first", " second"])
     }
 
-    func testRequestBoundaries() async {
-        for request in ["change it to blue", "change this to blue", "make it less bright", "fix it", "edit the note called groceries",
-                        "how do I make a selection in Photoshop", "dim this", "make that brighter", "is that thing still running"] {
-            let p = Pipeline()
-            for highlight in [Highlight.empty, .selected(p.item)] {
-                await p.run("Hey Claude, " + request, highlight)
+    func testRequestBoundaries() async throws {
+        let data = try String(contentsOfFile: "test-phrases/selection.tsv", encoding: .utf8)
+        for row in data.split(separator: "\n") {
+            let parts = row.components(separatedBy: "\t")
+            let request = parts[0], expected = parts[1]
+            for highlighted in [true, false] {
+                let p = Pipeline()
+                p.replies = [Claude.replaceMarker + "\nnew"]
+                await p.run("Hey Claude, " + request, highlighted ? .selected(p.item) : .empty)
+                let label = "\(request), highlighted \(highlighted)"
+                if request == "what is this" && !highlighted {
+                    XCTAssertEqual(p.screen.messages.last, "fake transport")
+                    continue
+                }
+                let stop = !highlighted && ["edit", "required"].contains(expected)
+                let send = highlighted && expected != "none"
+                let replace = highlighted && ["edit", "optionalEdit"].contains(expected)
+                XCTAssertEqual(p.messages.count, stop ? 0 : 1, label)
+                XCTAssertEqual(p.screen.messages.last?.contains("Could not read"), stop, label)
+                XCTAssertEqual(p.messages.first?.contains("selectedText") ?? false, send, label)
+                XCTAssertEqual(p.args.first?.contains("--tools") ?? false, send, label)
+                XCTAssertEqual(p.sent, replace ? ["new"] : [], label)
             }
-            XCTAssertEqual(p.messages.count, 2, request)
-            XCTAssertFalse(p.messages.contains { $0.contains("selectedText") }, request)
         }
-        for request in ["rewrite this", "fix the selected text", "rewrite this show description"] {
-            let p = Pipeline()
-            await p.run("Hey Claude, " + request)
-            XCTAssertTrue(p.messages.isEmpty)
-            XCTAssertTrue(p.screen.messages.last?.contains("Could not read") == true)
-            p.replies = [Claude.replaceMarker + "\nnew"]
-            await p.run("Hey Claude, " + request, .selected(p.item))
-            XCTAssertTrue(p.messages.last?.contains("original") == true)
-            XCTAssertEqual(p.sent, ["new"])
-        }
-        let p = Pipeline()
-        p.replies = [Claude.replaceMarker + "\nnew"]
-        await p.run("Hey Claude, what does this track do in the code", .selected(p.item))
-        XCTAssertTrue(p.messages.last?.contains("original") == true)
-        XCTAssertTrue(p.sent.isEmpty)
     }
 
     func testAppSources() async {
