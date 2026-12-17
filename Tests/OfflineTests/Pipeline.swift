@@ -27,12 +27,13 @@ private final class Pipeline: @unchecked Sendable {
     var copied = [String]()
     var allowed = false
 
-    init() {
+    init(reader: FocusReader? = nil) {
         app.hud = screen
         app.append = { _ in }
         app.polish = { text, _, _ in text }
         app.confirm = { [unowned self] _ in allowed }
-        app.currentFocus = { [unowned self] in target }
+        if let reader { app.focusReader = reader }
+        else { app.currentFocus = { [unowned self] in target } }
         app.snapshot = { [unowned self] _ in .selected(item) }
         app.copySelection = { [unowned self] valid in
             guard valid(), !copies.isEmpty else { return nil }
@@ -52,9 +53,14 @@ private final class Pipeline: @unchecked Sendable {
     }
 
     func run(_ text: String, _ selection: Highlight = .empty, slot: DeliveryOrder.Slot? = nil) async {
+        await process(text, nil, target, selection, slot: slot)
+    }
+
+    func process(_ text: String, _ name: String?, _ target: Focus, _ selection: Highlight = .empty,
+                 slot: DeliveryOrder.Slot? = nil) async {
         app.recognize = { _, _ in (text, "fake") }
         await app.process(.dictate, slot: slot ?? order.reserve(), samples: [], rate: 16000, seconds: 1,
-                          mic: "", released: Date(), stages: "", app: nil, target: target, highlight: selection, cfg: cfg)
+                          mic: "", released: Date(), stages: "", app: name, target: target, highlight: selection, cfg: cfg)
     }
 }
 
@@ -73,15 +79,17 @@ final class PipelineTests: XCTestCase {
 
     func testCaptureStartsBeforeAX() {
         var recording = false
-        let (name, target) = AppDelegate.beginCapture(workspace: { recording ? 2 : 1 },
-            record: { recording = true }, focused: {
-                XCTAssertTrue(recording)
-                return ("changed", 2)
-            }, inspect: { pid in
-                XCTAssertTrue(recording)
-                XCTAssertEqual(pid, 1)
-                return Focus(pid: pid)
-            }, name: { _ in "original" })
+        let app = AppDelegate()
+        app.focusReader = FocusReader(workspace: {
+            recording ? .init(pid: 2, name: "changed") : .init(pid: 1, name: "original")
+        }, accessibility: {
+            XCTAssertTrue(recording)
+            return (.success, .init(pid: 2, name: "changed"))
+        }, attributes: { _ in
+            XCTAssertTrue(recording)
+            return nil
+        })
+        let (name, target) = app.beginCapture { recording = true }
         XCTAssertEqual(name, "original")
         XCTAssertEqual(target.pid, 1)
     }
@@ -103,9 +111,11 @@ final class PipelineTests: XCTestCase {
             var captured: (String?, Focus)?
             keys.onStart = { mode in
                 XCTAssertEqual(mode, .dictate)
-                captured = AppDelegate.beginCapture(workspace: { recording ? front : before },
-                    record: { recording = true }, focused: { (name, front) },
-                    inspect: { Focus(pid: $0) }, name: { $0 == editor ? "Editor" : "Ten4" })
+                p.app.focusReader = FocusReader(workspace: {
+                    let pid = recording ? front : before
+                    return .init(pid: pid, name: pid == editor ? "Editor" : "Ten4")
+                }, accessibility: { (.success, .init(pid: front, name: name)) }, attributes: { _ in nil })
+                captured = p.app.beginCapture { recording = true }
             }
             keys.flagsChanged(event)
             keys.apply([])
@@ -120,6 +130,125 @@ final class PipelineTests: XCTestCase {
                                 highlight: .empty, cfg: p.cfg)
             XCTAssertEqual(p.sent, ["sample"])
             XCTAssertTrue(p.copied.isEmpty)
+        }
+    }
+
+    func testAppSources() async {
+        for (startError, endError) in [(true, true), (true, false), (false, true), (false, false)] {
+            for switched in [false, true] {
+                let label = "start failure \(startError), end failure \(endError), switched \(switched)"
+                var end = false
+                let reader = FocusReader(workspace: {
+                    .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor")
+                }, accessibility: {
+                    if end ? endError : startError { return (.cannotComplete, nil) }
+                    return (.success, .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor"))
+                }, attributes: { _ in nil })
+                let p = Pipeline(reader: reader)
+                var records = [Record]()
+                p.app.append = { records.append($0) }
+                for text in ["first", "second"] {
+                    end = false
+                    let (name, target) = p.app.beginCapture {}
+                    end = true
+                    await p.process(text, name, target)
+                }
+                XCTAssertEqual(records.compactMap(\.app), ["Editor", "Editor"], label)
+                XCTAssertEqual(p.sent, switched ? [] : ["first", " second"], label)
+                XCTAssertEqual(p.copied, switched ? ["first", "second"] : [], label)
+                end = false
+                let (name, target) = p.app.beginCapture {}
+                end = true
+                await p.process("Hey Claude, tell me a joke", name, target)
+                XCTAssertTrue(p.args.last?.joined().contains("Frontmost app when they spoke: Editor.") == true, label)
+            }
+        }
+    }
+
+    func testDifferentProcessIDsAcrossSources() async {
+        // The AX process differs from the frontmost workspace process. The
+        // workspace alone can be compared across the two observations.
+        for failFirst in [false, true] {
+            for switched in [false, true] {
+                var end = false
+                let p = Pipeline(reader: FocusReader(workspace: {
+                    .init(pid: end && switched ? 72 : 71, name: "Editor")
+                }, accessibility: {
+                    if end != failFirst { return (.cannotComplete, nil) }
+                    return (.success, .init(pid: 73, name: "Editor"))
+                }, attributes: { app in [app, NSNull()] }))
+                let (name, target) = p.app.beginCapture {}
+                end = true
+                await p.process("sample", name, target)
+                XCTAssertEqual(p.sent, switched ? [] : ["sample"])
+                XCTAssertEqual(p.copied, switched ? ["sample"] : [])
+            }
+        }
+    }
+
+    func testFallbackDetectsChangedWindowOrField() async {
+        for changeWindow in [false, true] {
+            var end = false
+            let p = Pipeline(reader: FocusReader(workspace: { .init(pid: 11, name: "Editor") },
+                accessibility: { (.apiDisabled, nil) }, attributes: { _ in
+                    [AXUIElementCreateApplication(end && changeWindow ? 24 : 23),
+                     AXUIElementCreateApplication(end && !changeWindow ? 26 : 25)]
+                }))
+            p.app.readRole = { _ in kAXTextFieldRole }
+            let (name, target) = p.app.beginCapture {}
+            end = true
+            await p.process("sample", name, target)
+            XCTAssertEqual(p.copied, ["sample"])
+            XCTAssertTrue(p.sent.isEmpty)
+        }
+    }
+
+    func testFallbackCopyWindow() async {
+        for hasWindow in [true, false] {
+            var inspected = 0
+            let p = Pipeline(reader: FocusReader(workspace: { .init(pid: 11, name: "Editor") },
+                accessibility: { (.cannotComplete, nil) }, attributes: { app in
+                    XCTAssertTrue(CFEqual(app, AXUIElementCreateApplication(11)))
+                    inspected += 1
+                    guard hasWindow else { return nil }
+                    var error = AXError.noValue
+                    return [AXUIElementCreateApplication(12), AXValueCreate(.axError, &error)!]
+                }))
+            p.copies = ["original", "original"]
+            p.replies = [Claude.replaceMarker + "\nedited"]
+            let (name, target) = p.app.beginCapture {}
+            await p.process("Hey Claude, rewrite this", name, target, .unsupported)
+            XCTAssertGreaterThan(inspected, 0)
+            XCTAssertEqual(p.sent, hasWindow ? ["edited"] : [])
+            XCTAssertEqual(p.messages.count, hasWindow ? 1 : 0)
+            XCTAssertEqual(p.copies.count, hasWindow ? 0 : 2)
+        }
+    }
+
+    func testIgnoreLoginWindowDuringStart() async {
+        var recording = false
+        let p = Pipeline(reader: FocusReader(workspace: {
+            recording ? .init(pid: 11, name: "Editor") : .init(pid: 42, name: "loginwindow")
+        }, accessibility: { (.success, .init(pid: 11, name: "Editor")) }, attributes: { _ in nil }))
+        let (name, target) = p.app.beginCapture { recording = true }
+        XCTAssertEqual(name, "Editor")
+        await p.process("sample", name, target)
+        XCTAssertEqual(p.sent, ["sample"])
+    }
+
+    func testIgnoreLoginWindowAndBackgroundSelf() async {
+        for app in [FocusReader.App(pid: 42, name: "loginwindow"),
+                    .init(pid: 42, name: nil, bundleID: "com.apple.loginwindow"),
+                    .init(pid: getpid(), name: "Ten4")] {
+            let p = Pipeline(reader: FocusReader(workspace: { app }, accessibility: { (.cannotComplete, nil) },
+                                                attributes: { _ in XCTFail(); return nil }))
+            let (name, target) = p.app.beginCapture {}
+            XCTAssertNil(name)
+            XCTAssertNil(target.pid)
+            await p.process("sample", name, target)
+            XCTAssertEqual(p.sent, ["sample"])
+            await p.process("Hey Claude, tell me a joke", name, target)
+            XCTAssertTrue(p.args.last?.joined().contains("Frontmost app when they spoke: unknown.") == true)
         }
     }
 

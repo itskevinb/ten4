@@ -37,7 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var polish = Claude.polish
     lazy var recognize = transcriber.recognize
     var sendPaste = Paster.paste
-    var currentFocus = { Focus.current(AppDelegate.focusedApp().1) }
+    var focusReader = FocusReader()
+    lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
     var copySelection = Paster.copySelection
@@ -172,17 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Recording
 
-    static func beginCapture(workspace: () -> pid_t?, record: () throws -> Void,
-                             focused: () -> (String?, pid_t?), inspect: (pid_t?) -> Focus,
-                             name: (pid_t) -> String?) rethrows -> (String?, Focus) {
-        let before = workspace()
+    func beginCapture(record: () throws -> Void) rethrows -> (String?, Focus) {
+        let before = focusReader.frontmost()
         try record()
-        let (app, pid) = focused()
-        // Only Accessibility can identify our own app as the focused destination.
-        if let pid, let original = before, original != getpid(), original != pid, workspace() == pid {
-            return (name(original), inspect(original))
-        }
-        return (app, inspect(pid))
+        return focusReader.current(before: before)
     }
 
     private func start(_ mode: Mode) {
@@ -195,11 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard activeMode == nil else { hotkeys.reset(mode); return }
         do {
-            (frontApp, target) = try Self.beginCapture(
-                workspace: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-                record: { try recorder.start(preferredMic: config.preferredMic) },
-                focused: Self.focusedApp, inspect: Focus.current,
-                name: { NSRunningApplication(processIdentifier: $0)?.localizedName })
+            (frontApp, target) = try beginCapture { try recorder.start(preferredMic: config.preferredMic) }
         } catch {
             hotkeys.reset(mode)
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
@@ -427,13 +417,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The last dictation pasted, to space the next one after it.
-    private var lastPaste: (pid: pid_t, at: Date, text: String)?
+    private var lastPaste: (target: Focus, at: Date, text: String)?
 
     /// Back-to-back dictations into the same app get a space between them ("…3. This is…"), but only
     /// when nothing was typed or clicked since the last paste (so a fresh prompt or moved cursor
     /// doesn't start with a stray space). Ten4's own ⌘V lands just after the paste, hence the grace.
-    private func joinedToPreviousPaste(_ text: String, pid: pid_t?) -> String {
-        guard let pid, let last = lastPaste, last.pid == pid,
+    private func joinedToPreviousPaste(_ text: String, target: Focus) -> String {
+        guard let last = lastPaste, last.target.sameApp(target) == true,
               Date().timeIntervalSince(last.at) < 120,
               hotkeys.lastInput < last.at.addingTimeInterval(0.3),
               let end = last.text.last, !end.isWhitespace,
@@ -452,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let remaining = await MainActor.run { 0.10 - Date().timeIntervalSince(lastPaste?.at ?? .distantPast) }
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
-            let out = joinedToPreviousPaste(text, pid: target.pid)
+            let out = joinedToPreviousPaste(text, target: target)
             let delivery = sendPaste(out) {
                 target.matches(self.currentFocus()) { ElementID.liveTextField(self.readRole($0)) }
             }
@@ -461,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return (delivery.rawValue, ms(since: released))
             }
             hud.hide()
-            if let pid = target.pid { lastPaste = (pid, Date(), out) }
+            if target.pid != nil { lastPaste = (target, Date(), out) }
             return ("attempted \(source)", ms(since: released))
         }
         var rec = rec
@@ -631,23 +621,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func ms(since d: Date) -> Int { Int(Date().timeIntervalSince(d) * 1000) }
-
-    /// The app with keyboard focus, per Accessibility. NSWorkspace.frontmostApplication has been
-    /// reporting "loginwindow" while Terminal was focused.
-    private static func focusedApp() -> (String?, pid_t?) {
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.15)
-        var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
-           let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
-            var pid: pid_t = 0
-            if AXUIElementGetPid(value as! AXUIElement, &pid) == .success,
-               let app = NSRunningApplication(processIdentifier: pid) {
-                return (app.localizedName, pid)
-            }
-        }
-        return (nil, nil)
-    }
 
     // MARK: Web UI (http://127.0.0.1:47823)
 
