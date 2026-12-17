@@ -13,6 +13,24 @@ actor Transcriber {
     ]
     private static let configureRegistry: Void = { ModelRegistry.revisionOverrides = revisions }()
 
+    // Only a missing or incomplete cache goes through the network downloader.
+    static func cached<T>(at cache: URL, local: (URL) throws -> T, download: (URL) async throws -> Void) async throws -> T {
+        let files = FileManager.default
+        if files.fileExists(atPath: cache.path), let loaded = try? local(cache) { return loaded }
+        let staging = cache.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let candidate = staging.appendingPathComponent(cache.lastPathComponent)
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: staging) }
+        try await download(candidate)
+        _ = try local(candidate)
+        if files.fileExists(atPath: cache.path) {
+            _ = try files.replaceItemAt(cache, withItemAt: candidate)
+        } else {
+            try files.moveItem(at: candidate, to: cache)
+        }
+        return try local(cache)
+    }
+
     private var manager: AsrManager?
     /// The model dictations are using right now.
     private(set) var loaded: SpeechModel?
@@ -25,11 +43,17 @@ actor Transcriber {
     /// transcribing until the new one is loaded and warmed up. Returns false if a newer request
     /// superseded this one while it loaded.
     @discardableResult
-    func load(_ model: SpeechModel = .parakeetV2) async throws -> Bool {
+    func load(_ model: SpeechModel = .parakeetV2, fetch: (SpeechModel) async throws -> AsrModels = { model in
+        try await cached(at: AsrModels.defaultCacheDirectory(for: model.version)) {
+            try AsrModels.loadLocal(from: $0, version: model.version)
+        } download: {
+            _ = try await AsrModels.download(to: $0, version: model.version)
+        }
+    }) async throws -> Bool {
         _ = Self.configureRegistry
         wanted = model
         if model == loaded, manager != nil { return true }
-        let models = try await AsrModels.downloadAndLoad(version: model.version)
+        let models = try await fetch(model)
         let m = AsrManager(config: .default)
         try await m.loadModels(models)
         // Warm-up so the first real dictation doesn't pay CoreML's first-run cost.
