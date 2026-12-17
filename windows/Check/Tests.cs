@@ -49,6 +49,15 @@ static class Tests
             Expect("focus fallback", "True", target.Matches(new(1, 2, 0)).ToString());
             foreach (var changed in new Focus[] { new(4, 2, 3), new(1, 4, 3), new(1, 2, 4) })
                 Expect("focus moved", "Copied", PasteCheck.Send(target, () => changed, () => true, () => throw new Exception()).ToString());
+            var recovered = default(Focus).WhileRecording(() => default).WhileRecording(() => target);
+            Expect("capture recovered", "Attempted", PasteCheck.Send(recovered, () => target, () => true, () => true).ToString());
+            Expect("capture stays pinned", "Copied", PasteCheck.Send(recovered.WhileRecording(() => new(1, 5, 0)),
+                () => new(1, 5, 0), () => true, () => true).ToString());
+            int reads = 0;
+            Expect("transient foreground", "Attempted", PasteCheck.Send(target, () => ++reads == 1 ? default : target, () => true, () => true).ToString());
+            Expect("foreground retry", "2", reads.ToString());
+            Expect("missing foreground", "Copied", PasteCheck.Send(target, () => default, () => true, () => true).ToString());
+            Expect("missing capture", "Copied", PasteCheck.Send(default, () => target, () => true, () => true).ToString());
             Expect("injection failed", "Failed", PasteCheck.Send(target, () => target, () => true, () => false).ToString());
             var lease = new ClipboardLease<string>();
             lease.Own(1, "");
