@@ -64,6 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let client = await MainActor.run { self.homeAssistant }
                 return await client.proxy(req)
             }
+            if req.method == "GET", req.path == "/api/history" {
+                let cursor = req.query["before"].flatMap(UInt64.init)
+                return await Task.detached {
+                    WebServer.Response.json((try? Log.page(Log.url, before: cursor, limit: 200)) ?? Log.Page())
+                }.value
+            }
             return self.handleWeb(req)
         }
         do { try server.start(); webServer = server } catch { NSLog("Ten4 web UI failed to start: \(error)") }
@@ -641,9 +647,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                activeMic: Recorder.inputDevice(matching: config.preferredMic)?.1,
                                launchAtLogin: SMAppService.mainApp.status == .enabled))
             }
-        case ("GET", "/api/history"):
-            let limit = min(max(Int(req.query["limit"] ?? "") ?? 500, 1), 5000)
-            return .json(Array(Log.readAll().suffix(limit).reversed()))
         case ("POST", "/api/agent/cancel"):
             let cancelled = Claude.cancelAgent()
             return .json(["cancelled": cancelled])

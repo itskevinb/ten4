@@ -94,6 +94,51 @@ enum Log {
         }
     }
 
+    struct Page: Encodable {
+        var rows: [Record] = []
+        var before: UInt64 = 0
+        var size: UInt64 = 0
+    }
+
+    /// Scan a bounded tail backwards. The cursor is the byte offset of the oldest returned row.
+    static func page(_ file: URL, before: UInt64?, limit: Int) throws -> Page {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        let end = min(before ?? size, size)
+        let start = end - min(end, 2 << 20)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var result = Page(size: size)
+        var offset = end
+        var remainder = Data()
+        while offset > start {
+            let count = min(65536, offset - start)
+            offset -= count
+            try handle.seek(toOffset: offset)
+            var bytes = try handle.read(upToCount: Int(count)) ?? Data()
+            bytes.append(remainder)
+            var stop = bytes.count
+            for i in bytes.indices.reversed() where bytes[i] == 10 {
+                if i + 1 < stop, let row = try? decoder.decode(Record.self, from: bytes[(i+1)..<stop]) {
+                    result.rows.append(row)
+                    if result.rows.count == limit {
+                        result.before = offset + UInt64(i + 1)
+                        return result
+                    }
+                }
+                stop = i
+            }
+            remainder = bytes.prefix(stop)
+        }
+        if start == 0, let first = try? decoder.decode(Record.self, from: remainder) {
+            result.rows.append(first)
+        }
+        result.before = start + UInt64(remainder.count)
+        if start == 0 || result.before >= end { result.before = start }
+        return result
+    }
+
     static func readAll() -> [Record] {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let dec = JSONDecoder()

@@ -29,6 +29,26 @@ final class Settings: XCTestCase {
         XCTAssertFalse(HomeAssistant.hasDecimal("75%."))
     }
 
+    func testHistoryPages() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var data = Data()
+        for i in 1...5 {
+            let row = Record(mode: .dictate, outputMode: "local", mic: "", audioSeconds: 1, sttMs: i,
+                             localText: String(repeating: "x", count: 40000),
+                             speechModel: i == 5 ? SpeechModel.parakeetV3.rawValue : SpeechModel.parakeetV2.rawValue)
+            data.append(try encoder.encode(row))
+            data.append(10)
+        }
+        try data.write(to: file)
+        let page = try Log.page(file, before: nil, limit: 2)
+        XCTAssertEqual(page.rows.map(\.sttMs), [5, 4])
+        XCTAssertEqual(page.rows.compactMap(\.speechModel), ["parakeet-v3", "parakeet-v2"])
+        XCTAssertEqual(try Log.page(file, before: page.before, limit: 3).rows.map(\.sttMs), [3, 2, 1])
+    }
+
     func testHistory() throws {
         XCTAssertFalse(Config().keepFailedAudio)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

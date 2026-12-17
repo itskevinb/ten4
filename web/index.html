@@ -226,6 +226,8 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
       <input type="text" id="search" placeholder="Search history">
     </div>
     <div class="list" id="list"><div class="empty">Loading…</div></div>
+    <div class="hint">Search and statistics cover loaded entries.</div>
+    <button class="btn more" id="older" hidden>Load older entries</button>
     <button class="btn more" id="more" hidden>Show more</button>
   </section>
 </main>
@@ -384,7 +386,7 @@ function renderHistory() {
     const agent = r.mode === "agent";
     const meta = `<div class="meta"><span class="tag ${agent ? "agent" : ""}">${agent ? "Agent" : "Dictation"}</span>
       <span>${when}</span><span>${esc(r.app || "")}</span><span>${r.audioSeconds.toFixed(1)} s audio</span>
-      <span>STT ${fmtMs(r.sttMs)}</span>${r.releaseToPasteMs != null ? `<span>pasted in ${fmtMs(r.releaseToPasteMs)} (${esc(r.pasted || "")})</span>` : ""}
+      <span>STT ${fmtMs(r.sttMs)}</span>${r.releaseToPasteMs != null ? `<span>delivery in ${fmtMs(r.releaseToPasteMs)} (${esc(r.pasted || "")})</span>` : ""}
       ${r.claudeMs != null ? `<span>Claude ${fmtMs(r.claudeMs)}</span>` : ""}
       ${r.beforeFillers != null ? `<span title="Heard: ${esc(r.beforeFillers)}">filler words removed</span>` : ""}
       ${r.agentTier ? `<span class="tag">${r.agentTier === "deep" ? `Deep (quick try ${fmtMs(r.quickMs)})` : r.outputMode === "quick command" ? "Instant" : "Quick"}</span>` : r.outputMode === "quick command" ? `<span class="tag">Instant</span>` : ""}</div>`;
@@ -412,12 +414,20 @@ async function pollState() {
   renderStatus();
 }
 
-async function pollHistory() {
+let before = 0, polling = false;
+async function pollHistory(older = false) {
+  if (polling || (older && !before)) return;
+  polling = true;
   try {
-    const h = await api("/api/history?limit=2000");
-    const sig = h.length + (h[0]?.date || "") + (h[0]?.claudeMs ?? "");
-    if (sig !== lastSig) { lastSig = sig; history = h; renderStats(); renderHistory(); }
-  } catch {}
+    const page = await api("/api/history" + (older ? "?before=" + before : ""));
+    if (!older && page.size === lastSig) return;
+    history = older ? history.concat(page.rows) : page.rows;
+    if (!older) lastSig = page.size;
+    before = page.before;
+    $("#older").hidden = !before;
+    renderStats();
+    renderHistory();
+  } catch {} finally { polling = false; }
 }
 
 // Events
@@ -482,6 +492,7 @@ $("#filter").addEventListener("click", (e) => {
   renderHistory();
 });
 $("#search").addEventListener("input", () => { shown = 60; renderHistory(); });
+$("#older").addEventListener("click", () => pollHistory(true));
 $("#more").addEventListener("click", () => { shown += 60; renderHistory(); });
 $("#list").addEventListener("click", async (e) => {
   const raw = e.target.dataset.copy; if (raw == null) return;
