@@ -200,7 +200,7 @@ final class PipelineTests: XCTestCase {
     }
 
     func testRequestBoundaries() async {
-        for request in ["change it to blue", "make it less bright", "fix it", "edit the note called groceries",
+        for request in ["change it to blue", "change this to blue", "make it less bright", "fix it", "edit the note called groceries",
                         "how do I make a selection in Photoshop", "dim this", "make that brighter", "is that thing still running"] {
             let p = Pipeline()
             for highlight in [Highlight.empty, .selected(p.item)] {
