@@ -16,6 +16,17 @@ static class Tests
         {
             Transcriber.ForgetDevices();
             Transcriber.FakeDevices = () => new() { "CPU" };
+            var wav = Path.GetTempFileName();
+            try
+            {
+                foreach (var hex in new[] { "524946460C000000574156454A554E4BF8FFFFFF", "524946460C00000057415645666D742000000000", "00" })
+                {
+                    File.WriteAllBytes(wav, Convert.FromHexString(hex));
+                    try { Wav.Read16kMono(wav); Expect("bad WAV", "reject", "accepted"); }
+                    catch (InvalidDataException) { Expect("bad WAV", "reject", "reject"); }
+                }
+            }
+            finally { File.Delete(wav); }
             Stitching();
             ConfigParsing();
             Markers();
