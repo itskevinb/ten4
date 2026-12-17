@@ -67,22 +67,26 @@ public sealed record ModelFiles(string Dir, IReadOnlyList<string> Files, int App
         if (Present(modelsDir)) return;
         var live = PathIn(modelsDir);
         var quarantine = live + ".incomplete";
-        // Rotate only backups previously created by this installer.
-        if (Directory.Exists(quarantine))
+        bool replacing = Directory.Exists(live);
+        if (replacing)
         {
-            if (!File.Exists(Path.Combine(quarantine, ".ten4-backup")))
-                throw new IOException("Move the existing incomplete model folder aside before repairing.");
-            Directory.Delete(quarantine, true);
+            // Mark before the rename so even an interrupted swap leaves an identifiable backup.
+            File.WriteAllText(Path.Combine(live, ".ten4-backup"), "");
+            if (Directory.Exists(quarantine))
+            {
+                if (!File.Exists(Path.Combine(quarantine, ".ten4-backup")))
+                    throw new IOException("Move the existing incomplete model folder aside before repairing.");
+                Directory.Delete(quarantine, true);
+            }
+            Directory.Move(live, quarantine);
         }
-        if (Directory.Exists(live)) Directory.Move(live, quarantine);
         try
         {
-            if (Directory.Exists(quarantine)) File.WriteAllText(Path.Combine(quarantine, ".ten4-backup"), "");
             Directory.Move(PathIn(stage), live);
         }
         catch
         {
-            if (Directory.Exists(quarantine) && !Directory.Exists(live)) Directory.Move(quarantine, live);
+            if (replacing && Directory.Exists(quarantine) && !Directory.Exists(live)) Directory.Move(quarantine, live);
             throw;
         }
     }

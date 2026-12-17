@@ -211,6 +211,14 @@ static class Tests
                 files.Publish(stage, root.FullName);
             }
             Expect("one backup", "1", Directory.GetDirectories(root.FullName, "*.incomplete*").Length.ToString());
+            // Simulate a previous installer exiting between rename and marker creation.
+            string live = files.PathIn(root.FullName);
+            string backup = live + ".incomplete";
+            File.Delete(Path.Combine(backup, ".ten4-backup"));
+            Directory.Move(live, files.PathIn(stage));
+            files.Publish(stage, root.FullName);
+            Expect("resume interrupted swap", "True", files.Present(root.FullName).ToString());
+            Expect("preserve unmarked backup", "True", Directory.Exists(backup).ToString());
             using var http = new HttpClient(new FakeHttp());
             string stale, saved;
             var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1,1,1,1,1,1 }));
