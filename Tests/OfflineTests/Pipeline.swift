@@ -133,6 +133,48 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    func testSystemOverlays() async {
+        let editor = FocusReader.App(pid: 11, name: "Editor")
+        for bundle in ["com.apple.notificationcenterui", "com.apple.loginwindow"] {
+            let overlay = FocusReader.App(pid: 42, name: "Localized", bundleID: bundle)
+            for first in [true, false] {
+                for inAX in [true, false] {
+                    for switched in [true, false] {
+                        var start = true
+                        let reader = FocusReader(workspace: {
+                            if start == first && !inAX { return overlay }
+                            return !start && switched ? .init(pid: 22, name: "Other") : editor
+                        }, accessibility: {
+                            if start == first && inAX { return (.success, overlay) }
+                            if start != first && !inAX { return (.cannotComplete, nil) }
+                            return (.success, !start && switched ? .init(pid: 22, name: "Other") : editor)
+                        }, attributes: { _ in nil })
+                        let p = Pipeline(reader: reader)
+                        let (name, target) = p.app.beginCapture {}
+                        XCTAssertEqual(name, "Editor")
+                        start = false
+                        await p.process("sample", name, target)
+                        XCTAssertEqual(p.sent, switched ? [] : ["sample"])
+                        XCTAssertEqual(p.copied, switched ? ["sample"] : [])
+                    }
+                }
+            }
+        }
+    }
+
+    func testSpacingAcrossSources() async {
+        var fallback = false
+        let p = Pipeline(reader: FocusReader(workspace: { .init(pid: 11, name: "Editor") },
+            accessibility: { fallback ? (.cannotComplete, nil) : (.success, .init(pid: 12, name: "Editor")) },
+            attributes: { _ in nil }))
+        for word in ["first", "second"] {
+            let (name, target) = p.app.beginCapture {}
+            await p.process(word, name, target)
+            fallback.toggle()
+        }
+        XCTAssertEqual(p.sent, ["first", " second"])
+    }
+
     func testAppSources() async {
         for (startError, endError) in [(true, true), (true, false), (false, true), (false, false)] {
             for switched in [false, true] {
