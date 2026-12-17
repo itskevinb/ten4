@@ -59,7 +59,7 @@ public sealed class Transcriber : IDisposable
     public string? Fallback { get; }
     public long LoadMs { get; }
 
-    Transcriber(ISpeechEngine engine, SpeechModel model, string device, string detail, string? fallback, long loadMs)
+    internal Transcriber(ISpeechEngine engine, SpeechModel model, string device, string detail, string? fallback, long loadMs)
     {
         this.engine = engine;
         Model = model;
@@ -263,6 +263,30 @@ public sealed class Transcriber : IDisposable
     }
 
     bool disposed;
+    readonly object lifetime = new();
+    int leases;
+    bool retired;
+
+    public IDisposable Lease()
+    {
+        lock (lifetime)
+        {
+            if (retired) throw new ModelSwitchedException();
+            leases++;
+            return new Reservation(this);
+        }
+    }
+
+    sealed class Reservation(Transcriber owner) : IDisposable
+    {
+        int released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref released, 1) != 0) return;
+            lock (owner.lifetime)
+                if (--owner.leases == 0 && owner.retired) owner.Close();
+        }
+    }
 
     public string Transcribe(float[] samples16k)
     {
@@ -277,6 +301,15 @@ public sealed class Transcriber : IDisposable
     }
 
     public void Dispose()
+    {
+        lock (lifetime)
+        {
+            retired = true;
+            if (leases == 0) Close();
+        }
+    }
+
+    void Close()
     {
         lock (gate)
         {

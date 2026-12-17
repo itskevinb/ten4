@@ -67,6 +67,14 @@ static class Tests
                 catch (IOException) { }
                 Expect($"dispose after {failure}", "True", broken.Disposed.ToString());
             }
+            var engine = new FakeEngine();
+            var model = new Transcriber(engine, SpeechModels.V2, "cpu", "", null, 0);
+            using (model.Lease())
+            {
+                model.Dispose();
+                Expect("queued inference", "heard", model.Transcribe([]));
+            }
+            Expect("retire after lease", "True", engine.Disposed.ToString());
             Stitching();
             ConfigParsing();
             Expect("null integer", "0", Config.Parse("""{"speechThreads":null}""").SpeechThreads.ToString());
@@ -103,6 +111,13 @@ static class Tests
         }
         Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    sealed class FakeEngine : ISpeechEngine
+    {
+        public bool Disposed;
+        public string Transcribe(float[] samples) => Disposed ? throw new ObjectDisposedException("engine") : "heard";
+        public void Dispose() => Disposed = true;
     }
 
     sealed class FakeRecorder : ICaptureDevice

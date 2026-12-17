@@ -278,7 +278,11 @@ sealed class TrayApp : ApplicationContext
         var (speechModel, speechDevice) = (t.Model.Id, t.Device);
         try
         {
-            heard = await Task.Run(() => config.ApplyReplacements(t.Transcribe(samples)));
+            var lease = t.Lease();
+            heard = await Task.Run(() =>
+            {
+                using (lease) return config.ApplyReplacements(t.Transcribe(samples));
+            });
         }
         catch (Exception e)
         {
