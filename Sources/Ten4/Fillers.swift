@@ -128,6 +128,12 @@ enum Fillers {
         if isWord(p) || notBefore.contains(p) { return false }
         if p == dot, i > 1, isWord(s[i - 2]) { return false }            // "file.um"
         if isBlank(p), i > 1, isDigit(s[i - 2]) { return false }         // "5 mm"
+        if isBlank(p), i + 1 < s.count, s[i] == 109, s[i+1] == 109 {
+            var j = i - 1
+            while j > 0 && isLetter(s[j-1]) { j -= 1 }
+            let word = String(decoding: s[j..<(i-1)], as: UTF16.self).lowercased()
+            if word == "one" || SpokenNumbers.apply(word).last?.isNumber == true { return false }
+        }
         return true
     }
 

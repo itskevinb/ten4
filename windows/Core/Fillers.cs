@@ -143,6 +143,13 @@ public static class Fillers
         if (IsWord(p) || NotBefore.Contains(p)) return false;
         if (p == '.' && i > 1 && IsWord(s[i - 2])) return false;            // "file.um"
         if (IsBlank(p) && i > 1 && IsDigit(s[i - 2])) return false;         // "5 mm"
+        if (IsBlank(p) && s.AsSpan(i).StartsWith("mm"))
+        {
+            int j = i - 1;
+            while (j > 0 && IsLetter(s[j - 1])) j--;
+            var word = s[j..(i - 1)].ToLowerInvariant();
+            if (word == "one" || IsDigit(SpokenNumbers.Apply(word).LastOrDefault())) return false;
+        }
         return true;
     }
 

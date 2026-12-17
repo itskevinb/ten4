@@ -142,7 +142,7 @@ enum SpokenNumbers {
 
     /// "ten-four": Parakeet Ultra writes it as "104", v2 as "ten four" (→ "10 4"). Only a standalone
     /// number: IPs (.104), decimals, longer numbers, money and percentages are left alone.
-    private static let tenFour = try! NSRegularExpression(pattern: #"(?<![\d.$#])\b(?:104|10 4)\b(?!\.\d|\d|%| percent| dollars)"#)
+    private static let tenFour = try! NSRegularExpression(pattern: #"^\s*(?:104|10 4)(?=[.!?]*\s*$)"#)
 
     static func apply(_ text: String) -> String {
         let out = convert(text)
@@ -150,9 +150,9 @@ enum SpokenNumbers {
     }
 
     private static let suffixes: [(NSRegularExpression, String)] = [
-        (#"\b(\d+) dollars and (\d) cents?\b"#, "\\$$1.0$2"),
-        (#"\b(\d+) dollars and (\d\d) cents\b"#, "\\$$1.$2"),
-        (#"\b(\d+(?:\.\d+)?) dollars\b"#, "\\$$1"),
+        (#"\b(\d+(?:,\d{3})*) dollars and (\d) cents?\b"#, "\\$$1.0$2"),
+        (#"\b(\d+(?:,\d{3})*) dollars and (\d\d) cents\b"#, "\\$$1.$2"),
+        (#"\b(\d+(?:,\d{3})*(?:\.\d+)?) dollars\b"#, "\\$$1"),
         (#"(\d) percent\b"#, "$1%"),
     ].map { (try! NSRegularExpression(pattern: $0.0, options: .caseInsensitive), $0.1) }
 }

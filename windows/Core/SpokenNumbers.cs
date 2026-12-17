@@ -21,9 +21,9 @@ public static class SpokenNumbers
     /// Units written the way people usually type them: "50%", "$40", "$12.50". "a 500 dollar budget" stays.
     static readonly (Regex, string)[] Suffixes =
     [
-        (new(@"\b(\d+) dollars and (\d) cents?\b", RegexOptions.IgnoreCase), "$$$1.0$2"),
-        (new(@"\b(\d+) dollars and (\d\d) cents\b", RegexOptions.IgnoreCase), "$$$1.$2"),
-        (new(@"\b(\d+(?:\.\d+)?) dollars\b", RegexOptions.IgnoreCase), "$$$1"),
+        (new(@"\b(\d+(?:,\d{3})*) dollars and (\d) cents?\b", RegexOptions.IgnoreCase), "$$$1.0$2"),
+        (new(@"\b(\d+(?:,\d{3})*) dollars and (\d\d) cents\b", RegexOptions.IgnoreCase), "$$$1.$2"),
+        (new(@"\b(\d+(?:,\d{3})*(?:\.\d+)?) dollars\b", RegexOptions.IgnoreCase), "$$$1"),
         (new(@"(\d) percent\b", RegexOptions.IgnoreCase), "$1%"),
     ];
 
@@ -39,7 +39,7 @@ public static class SpokenNumbers
 
     /// "ten-four": Parakeet Ultra writes it as "104", v2 as "ten four" (→ "10 4"). Only a standalone
     /// number: IPs (.104), decimals, longer numbers, money and percentages are left alone.
-    static readonly Regex TenFour = new(@"(?<![\d.$#])\b(?:104|10 4)\b(?!\.\d|\d|%| percent| dollars)");
+    static readonly Regex TenFour = new(@"^\s*(?:104|10 4)(?=[.!?]*\s*$)");
 
     public static string Apply(string text) => TenFour.Replace(Convert(text), "10-4");
 
