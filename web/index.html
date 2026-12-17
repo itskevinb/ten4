@@ -160,7 +160,7 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
 
     <section class="card">
       <h2>Agent</h2>
-      <div class="hint">Highlight text before speaking to include it via Accessibility (up to 20,000 characters). Edits require the original selection. Otherwise the result stays on the clipboard.</div>
+      <div class="hint">Highlight up to 20,000 characters and refer to them in your request, such as “rewrite this”. Keep the selection in place. If Accessibility is unsupported, Ten4 may use Copy in the same window. Tools require confirmation within one minute. Unverified edits stay on the clipboard.</div>
       <div class="field">
         <label class="l" for="quickModel">Quick model</label>
         <select id="quickModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
@@ -224,7 +224,7 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
         <button data-v="dictate">Dictation</button>
         <button data-v="agent">Agent</button>
       </div>
-      <input type="text" id="search" placeholder="Search history">
+      <input type="text" id="search" placeholder="Search loaded history">
     </div>
     <div class="list" id="list"><div class="empty">Loading…</div></div>
     <div class="hint">Search and statistics cover loaded entries.</div>

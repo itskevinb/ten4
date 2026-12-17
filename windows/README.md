@@ -30,6 +30,10 @@ No Home Assistant or Spotify control on Windows yet.
 3. First run downloads the speech model into `%LOCALAPPDATA%\Ten4\models`: on a PC with an Intel NPU that's
    FluidInference's OpenVINO build of Parakeet v2 (≈1.2 GB, HuggingFace), otherwise sherpa-onnx's int8 build
    (≈460 MB, GitHub releases). If the download is blocked, copy the unpacked folder there by hand.
+   A stalled transfer times out after two minutes without data. Retry to reuse verified files and
+   clear interrupted staging for that model. A CPU load error triggers repair only after a checksum
+   mismatch. Ten4 rotates one .incomplete backup per model. For older archives with no recorded
+   checksums, a load error alone leaves the existing files in place.
 4. For "Hey Claude": install Claude Code (native installer, so `claude.exe` lands in `%USERPROFILE%\.local\bin`),
    run `claude` once in a terminal and sign in with the account you want it to use.
 5. Tray menu → **Start with Windows** if you want it at login.

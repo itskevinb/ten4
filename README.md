@@ -30,30 +30,45 @@ otherwise with the identity that signed the installed `~/Applications/Ten4.app`,
 Development" identity (with several it lists them and stops: set `SIGN_ID`). A stable signing identity keeps the
 Microphone and Accessibility permissions across rebuilds; an ad-hoc build (`SIGN_ID=-`) works but macOS asks again
 after every rebuild. On first launch, grant Microphone and Accessibility (used to paste and to read
-the hotkeys). Speech models download from pinned Hugging Face revisions. FluidAudio may refresh an older cache once.
+the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned Hugging Face revisions and are checked in a separate folder before installation.
 
 - **Hold fn**: dictate into the focused app. **fn+Shift** (or add Shift while holding fn): lock, so it keeps
   listening after you let go; it stops after 2.5 s of quiet or at the next fn press.
 - **Hold left ⌃⌥**: ask Claude. Double-tap for hands-free.
 - Menu → output mode: **Local only** (paste the on-device text), **Claude polish** (Claude cleans up the text
-  first, ~2 s), **Compare** (paste local, log Claude's version for the comparison report).
+  first, ~2 s, in dictation order), **Compare** (paste local, log Claude's version for the comparison report).
 - Open settings from **Open Ten4…** in the menu. Reopen it there after restarting the app to authorize the tab.
   Use Open config… / Reload config after editing the file. If it cannot be read, Ten4 warns you and keeps
-  your last valid settings or Local defaults. Fix the file and reload before saving again.
+  your last valid settings or Local defaults. An unreadable file leaves Launch at login alone.
+  Fix the file and reload before saving again. The menu link works once for one minute. History
+  starts with the latest 2,000 entries. Loading older entries extends search and statistics.
 
 Ten4 checks the app, window and focused control before sending paste. Where a control or window is
-unavailable it uses the remaining identifiers. If the target changed, the text stays on the clipboard.
+unavailable it uses the remaining identifiers. A redrawn or generic control in the same window
+doesn't block dictation. A switch between live text fields leaves the result on the clipboard.
 Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
 “hey”, “hay”, “hate” or “heh”. The real “Claude” also works with “hi”, “okay”, “ok” and “yo”.
 
-For “Hey Claude, rewrite this”, highlight text before speaking. The panel indicates when a request
-includes selected text. Ten4 reads it through Accessibility when recording starts. Apps without this
-support send no selection. Selections over 20,000 characters are refused. Selected requests start
-without tools and ask before enabling them. Only a spoken edit request can replace text. If the
-control, range or exact content cannot be verified again, the result stays on the clipboard.
+For “Hey Claude, rewrite this”, highlight text before speaking. Ten4 reads the selection through
+Accessibility when recording starts. It includes the text only for requests that refer to it, such
+as “explain this” or “fix the typos”. The panel shows when text is sent. Unrelated questions like
+“what’s on my calendar this afternoon?” work as usual, even with a long selection.
+
+If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app
+and window. Leave the text highlighted until the edit arrives. An empty, unreadable or oversized
+selection (over 20,000 characters) stops the request. Selected requests start without tools.
+A floating panel asks before allowing tools for that request. It cancels after one minute.
+You can keep dictating or say “Hey Claude, stop” while it’s open. Only a recognised spoken edit
+can replace text. Ten4 checks the control, range and text again, or repeats Copy for a selection
+read that way. If verification fails, or an edit was suggested without clear edit intent, the
+result stays on the clipboard.
+
+If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
+and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except
+in times like “at ten four”. The digits “104” and “10 4” count only as standalone dictations.
 
 For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
 sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and
