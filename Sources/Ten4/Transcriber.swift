@@ -13,14 +13,35 @@ actor Transcriber {
     ]
     private static let configureRegistry: Void = { ModelRegistry.revisionOverrides = revisions }()
 
+    // Only reclaim stages we own. The OS releases the marker lock on exit,
+    // even if the app quits while another model is still downloading.
+    private static let prefix = ".ten4-download-"
+    private static func cleanStages(in parent: URL) {
+        let files = FileManager.default
+        for stage in (try? files.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
+            where stage.lastPathComponent.hasPrefix(prefix) {
+            let fd = open(stage.appendingPathComponent(".owner").path, O_RDWR | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            try? files.removeItem(at: stage)
+        }
+    }
+
     // Only a missing or incomplete cache goes through the network downloader.
     static func cached<T>(at cache: URL, local: (URL) throws -> T, download: (URL) async throws -> Void) async throws -> T {
         let files = FileManager.default
+        let parent = cache.deletingLastPathComponent()
+        cleanStages(in: parent)
         if files.fileExists(atPath: cache.path), let loaded = try? local(cache) { return loaded }
-        let staging = cache.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let staging = parent.appendingPathComponent(prefix + UUID().uuidString)
         let candidate = staging.appendingPathComponent(cache.lastPathComponent)
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: staging) }
+        let fd = open(staging.appendingPathComponent(".owner").path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK, 0o600)
+        guard fd >= 0 else {
+            try? files.removeItem(at: staging)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { try? files.removeItem(at: staging); close(fd) }
         try await download(candidate)
         _ = try local(candidate)
         if files.fileExists(atPath: cache.path) {

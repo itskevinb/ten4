@@ -21,6 +21,18 @@ final class ModelTests: XCTestCase {
         _ = try await Transcriber.cached(at: cache, local: read) {
             try "good".write(to: $0, atomically: true, encoding: .utf8)
         }
+        let stale = root.appendingPathComponent(".ten4-download-stale")
+        let foreign = root.appendingPathComponent(".ten4-download-unmarked")
+        for dir in [stale, foreign] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data().write(to: stale.appendingPathComponent(".owner"))
+        let other = root.appendingPathComponent("second")
+        _ = try await Transcriber.cached(at: other, local: read) { stage in
+            try "active".write(to: stage, atomically: true, encoding: .utf8)
+            _ = try await Transcriber.cached(at: cache, local: read) { _ in XCTFail() }
+            XCTAssertEqual(try read(stage), "active")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path))
         let result = try await Transcriber.cached(at: cache, local: read) { _ in XCTFail() }
         XCTAssertEqual(result, "good")
         do {
