@@ -74,8 +74,8 @@ can replace text. Ten4 checks the control, range and text again, or repeats Copy
 read that way. If verification fails, or an edit was suggested without clear edit intent, the
 result stays on the clipboard. Typing during verification cancels replacement. If you copy
 something else during verification, use **Copy last result** to recover the edit. After a Copy
-timeout, Ten4 briefly watches for a late response to restore the previous clipboard. It stops
-watching on new input or another paste.
+timeout, Ten4 watches for late non-empty text for about two seconds to restore the previous
+clipboard. It stops watching on new input or another paste. A clipboard clear stays cleared.
 
 If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
 and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except

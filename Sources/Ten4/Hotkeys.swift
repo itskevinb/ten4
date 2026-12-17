@@ -65,16 +65,22 @@ final class Hotkeys {
         otherKeyPressed()
     }
 
+    func handleKey(_ event: NSEvent) {
+        keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData),
+                shortcut: !event.modifierFlags.intersection([.command, .control]).isEmpty)
+    }
+
+    func mouseDown() {
+        duringCopy?(true)
+        lastInput = Date()
+    }
+
     func start() {
         let flags: (NSEvent) -> Void = { [weak self] e in self?.flagsChanged(e) }
-        let keys: (NSEvent) -> Void = { [weak self] event in
-            self?.keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData),
-                          shortcut: !event.modifierFlags.intersection([.command, .control]).isEmpty)
-        }
+        let keys: (NSEvent) -> Void = { [weak self] in self?.handleKey($0) }
         // Clicks move the cursor, so they count as input for spacing back-to-back dictations.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.duringCopy?(true)
-            self?.lastInput = Date()
+            self?.mouseDown()
         } as Any)
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: flags) as Any)
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: keys) as Any)

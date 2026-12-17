@@ -86,7 +86,10 @@ final class Paster {
             guard validate(), count() == observed else { return nil }
             let text = read()
             guard count() == observed, validate(), count() == observed else { return nil }
-            if text == nil && poll < 103 { continue }
+            guard let text, !text.isEmpty else {
+                if poll < 103 { continue }
+                return nil
+            }
             restoreOriginal(observed)
             return text
         }
@@ -130,7 +133,8 @@ final class Paster {
             watchLateCopy(before: before, original: original, validate: validate)
         } else if current != before {
             // Restore only the exact change already present at the first typed key.
-            guard posted, !shortcut, current == atTyping else { throw ClipboardChanged() }
+            guard posted, !shortcut, current == atTyping, pb.string(forType: .string)?.isEmpty == false,
+                  pb.changeCount == current else { throw ClipboardChanged() }
             lease.own(current, original: original)
             restore()
         } else {
@@ -143,20 +147,21 @@ final class Paster {
         return nil
     }
 
-    // The request has finished waiting. Never read or forward a late selection.
+    // The request has finished waiting. Only non-empty text can be a late Copy. Never forward it.
     @MainActor private func watchLateCopy(before: Int, original: [NSPasteboardItem]?, validate: @escaping () -> Bool) {
         let ticket = revision, input = hotkeys.lastInput
         Task { @MainActor in
             // Items already written by a pending restore cannot be written twice.
             guard ticket == revision, original != nil || board.changeCount == before else { return }
             let saved = original ?? snapshot(board)
-            for _ in 0..<400 {
+            for _ in 0..<200 {
                 await tick()
                 guard revision == ticket, hotkeys.lastInput == input else { return }
                 let observed = board.changeCount
                 guard observed != before else { continue }
                 for _ in 0..<3 { await tick() }
                 guard revision == ticket, hotkeys.lastInput == input, validate(),
+                      board.changeCount == observed, board.string(forType: .string)?.isEmpty == false,
                       board.changeCount == observed else { return }
                 lease.own(observed, original: saved)
                 restore()
