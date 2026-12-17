@@ -34,9 +34,18 @@ cp "$OV"/licenses/runtime/3rdparty/tbb/TBB-LICENSE "$OUT/licenses/openvino/TBB-L
 
 # .NET runtime packs bundled by the self-contained publish.
 for pack in microsoft.netcore.app.runtime.win-x64 microsoft.windowsdesktop.app.runtime.win-x64; do
-    dir=$(ls -d "$NUGET/$pack"/10.* | sort -V | tail -1)
-    for f in "$dir"/LICENSE* "$dir"/THIRD-PARTY-NOTICES*; do
-        [ -e "$f" ] && cp "$f" "$OUT/licenses/dotnet/$pack-$(basename "$f")"
+    version=$(awk -F '"' -v name="runtimepack.$pack" 'tolower($2)==name {print $4; exit}' "$OUT/Ten4.deps.json")
+    test -n "$version" || { echo "Missing runtime version for $pack" >&2; exit 1; }
+    dir="$NUGET/$pack/$version"
+    # Windows Desktop ships LICENSE only. Core also ships third-party notices.
+    for f in "$dir"/LICENSE*; do
+        test -s "$f"
+        cp "$f" "$OUT/licenses/dotnet/$pack-$(basename "$f")"
+    done
+    for f in "$dir"/THIRD-PARTY-NOTICES*; do
+        if [ "$pack" = microsoft.windowsdesktop.app.runtime.win-x64 ] && [ ! -e "$f" ]; then continue; fi
+        test -s "$f"
+        cp "$f" "$OUT/licenses/dotnet/$pack-$(basename "$f")"
     done
 done
 
