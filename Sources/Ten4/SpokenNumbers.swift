@@ -98,6 +98,11 @@ enum SpokenNumbers {
         var k = 0
         while k < tokens.count {
             var found = time(k)
+            if word(k) == "ten", joins(k, spaceOnly: true), word(k + 1) == "four" {
+                let clock = (k > 0 && timeWords.contains(tokens[k-1].word) && joins(k-1))
+                    || (joins(k+1) && ["am", "pm"].contains(word(k+2) ?? ""))
+                found = (clock ? "10:04" : "10-4", k + 2)
+            }
             if found == nil, let (value, next) = number(k) {
                 var text = String(value), end = next
                 // "zero point four" → "0.4"
