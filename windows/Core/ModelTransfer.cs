@@ -11,7 +11,6 @@ public static class ModelTransfer
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(caller);
         var idle = timeout ?? TimeSpan.FromMinutes(2);
-        deadline.CancelAfter(idle);
         var cancel = deadline.Token;
         // Reuse only complete, verified files from an interrupted download.
         if (File.Exists(target))
@@ -20,6 +19,7 @@ public static class ModelTransfer
             var digest = await SHA256.HashDataAsync(existing, caller);
             if (Convert.ToHexStringLower(digest) == sha256) return;
         }
+        deadline.CancelAfter(idle);
         var part = $"{target}.{Environment.ProcessId}.part";
         try
         {

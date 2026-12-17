@@ -14,6 +14,8 @@ static class ModelDownload
     public static async Task Ensure(ModelFiles files, string modelsDir, string title, Action<string> progress,
         CancellationToken cancel = default)
     {
+        if (files.Present(modelsDir) && !Directory.Exists(Path.Combine(modelsDir, ".stage-" + files.Dir))
+            && !Directory.Exists(Path.Combine(modelsDir, ".downloads-" + files.Dir))) return;
         Directory.CreateDirectory(modelsDir);
         using var work = new ModelWorkspace(modelsDir, files);
         if (files.Present(modelsDir)) { work.Complete(); return; }
@@ -28,7 +30,7 @@ static class ModelDownload
         var dir = files.PathIn(work.Stage);
         var label = $"Downloading {title} (≈{files.ApproxMB} MB, once)…";
         progress(label);
-        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         long done = 0, lastShown = 0, total = files.ApproxMB * 1_000_000L;
         if (files.Archive != null)
         {
