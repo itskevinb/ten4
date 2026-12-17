@@ -396,6 +396,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func paste(_ text: String, rec: Record, released: Date, slot: DeliveryOrder.Slot, target: Focus, source: String) async -> Record {
         await slot.wait()
         defer { slot.finish() }
+        // Two polishes can finish in reverse order. Give the first posted key a chance
+        // to consume its clipboard before a queued second result replaces it.
+        let remaining = await MainActor.run { 0.10 - Date().timeIntervalSince(lastPaste?.at ?? .distantPast) }
+        if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, pid: target.pid)
             let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1)) }
@@ -409,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         var rec = rec
         rec.pasted = pasted
-        rec.releaseToPasteMs = msToPaste
+        if pasted.hasPrefix("attempted ") { rec.releaseToPasteMs = msToPaste }
         return rec
     }
 

@@ -51,6 +51,16 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(target.matches(.init(pid: 1)))
     }
 
+    func testDelivery() {
+        XCTAssertFalse(Hotkeys.isUserKey(Paster.eventTag))
+        XCTAssertTrue(Hotkeys.isUserKey(nil))
+        XCTAssertTrue(Hotkeys.isUserKey(0))
+        XCTAssertEqual(Delivery.send(validate: { false }, owned: { true }, inject: { XCTFail(); return true }), .copied)
+        XCTAssertEqual(Delivery.send(validate: { true }, owned: { false }, inject: { XCTFail(); return true }), .failed)
+        XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { false }), .failed)
+        XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { true }), .attempted)
+    }
+
     func testClipboard() {
         var lease = ClipboardLease<String>()
         lease.own(1, original: "")

@@ -52,10 +52,12 @@ final class Hotkeys {
     private static let leftCtrl: UInt = 0x0000_0001
     private static let leftOpt: UInt = 0x0000_0020
 
+    static func isUserKey(_ tag: Int64?) -> Bool { tag != Paster.eventTag }
+
     func start() {
         let flags: (NSEvent) -> Void = { [weak self] e in self?.flagsChanged(e) }
         let keys: (NSEvent) -> Void = { [weak self] event in
-            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Paster.eventTag else { return }
+            guard Self.isUserKey(event.cgEvent?.getIntegerValueField(.eventSourceUserData)) else { return }
             self?.lastInput = Date()
             self?.otherKeyPressed()
         }

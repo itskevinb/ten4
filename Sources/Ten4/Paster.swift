@@ -14,6 +14,13 @@ struct ClipboardLease<Value> {
 }
 
 enum Delivery: String {
+    static func send(validate: () -> Bool, owned: () -> Bool, inject: () -> Bool) -> Delivery {
+        let matches = validate()
+        guard owned() else { return .failed }
+        guard matches else { return .copied }
+        return inject() ? .attempted : .failed
+    }
+
     case attempted
     case copied = "Target changed. Text is on the clipboard."
     case failed = "Paste failed. Use Copy last result in the menu."
@@ -45,20 +52,22 @@ enum Paster {
         }
         let ours = pb.changeCount
         lease.own(ours, original: original)
-        guard let src = CGEventSource(stateID: .privateState),
-              let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
-              let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false),
-              AXIsProcessTrusted() else { restore(); return .failed }
-        let matches = validate()
-        guard pb.changeCount == ours else { restore(); return .failed }
-        guard matches else {
-            _ = lease.take(ours)
-            return .copied
+        let result = Delivery.send(validate: validate, owned: { pb.changeCount == ours }) {
+            guard let src = CGEventSource(stateID: .privateState),
+                  let down = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false),
+                  AXIsProcessTrusted() else { return false }
+            for key in [down, up] {
+                key.flags = .maskCommand
+                key.setIntegerValueField(.eventSourceUserData, value: eventTag)
+                key.post(tap: .cghidEventTap)
+            }
+            return true
         }
-        for key in [down, up] {
-            key.flags = .maskCommand
-            key.setIntegerValueField(.eventSourceUserData, value: eventTag)
-            key.post(tap: .cghidEventTap)
+        switch result {
+        case .failed: restore(); return .failed
+        case .copied: _ = lease.take(ours); return .copied
+        case .attempted: break
         }
         let work = DispatchWorkItem { restore() }
         restoreWork = work
