@@ -54,7 +54,7 @@ Turn on **Disable spoken trigger** to dictate greetings literally. Misheard name
 
 For “Hey Claude, rewrite this”, highlight text before speaking. Ten4 reads the selection through
 Accessibility when recording starts. It includes the text only for requests that refer to it, such
-as “explain this” or “fix the typos”. The panel shows when text is sent. Unrelated questions like
+as “explain this” or “fix the typos”. Ambiguous requests like “fix it” run without the selection. The panel shows when text is sent. Unrelated questions like
 “what’s on my calendar this afternoon?” work as usual, even with a long selection.
 
 If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app

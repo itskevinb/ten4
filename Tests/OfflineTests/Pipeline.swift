@@ -175,6 +175,33 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.sent, ["first", " second"])
     }
 
+    func testRequestBoundaries() async {
+        for request in ["change it to blue", "make it less bright", "fix it", "edit the note called groceries",
+                        "how do I make a selection in Photoshop", "dim this", "make that brighter", "is that thing still running"] {
+            let p = Pipeline()
+            for highlight in [Highlight.empty, .selected(p.item)] {
+                await p.run("Hey Claude, " + request, highlight)
+            }
+            XCTAssertEqual(p.messages.count, 2, request)
+            XCTAssertFalse(p.messages.contains { $0.contains("selectedText") }, request)
+        }
+        for request in ["rewrite this", "fix the selected text", "rewrite this show description"] {
+            let p = Pipeline()
+            await p.run("Hey Claude, " + request)
+            XCTAssertTrue(p.messages.isEmpty)
+            XCTAssertTrue(p.screen.messages.last?.contains("Could not read") == true)
+            p.replies = [Claude.replaceMarker + "\nnew"]
+            await p.run("Hey Claude, " + request, .selected(p.item))
+            XCTAssertTrue(p.messages.last?.contains("original") == true)
+            XCTAssertEqual(p.sent, ["new"])
+        }
+        let p = Pipeline()
+        p.replies = [Claude.replaceMarker + "\nnew"]
+        await p.run("Hey Claude, what does this track do in the code", .selected(p.item))
+        XCTAssertTrue(p.messages.last?.contains("original") == true)
+        XCTAssertTrue(p.sent.isEmpty)
+    }
+
     func testAppSources() async {
         for (startError, endError) in [(true, true), (true, false), (false, true), (false, false)] {
             for switched in [false, true] {
