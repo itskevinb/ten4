@@ -26,16 +26,35 @@ enum Delivery: String {
     case failed = "Paste failed. Use Copy last result in the menu."
 }
 
-enum Paster {
+protocol Pasteboard {
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+    @discardableResult func clearContents() -> Int
+    @discardableResult func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool
+    func string(forType type: NSPasteboard.PasteboardType) -> String?
+    func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool
+}
+
+extension NSPasteboard: Pasteboard {}
+
+final class Paster {
+    private let hotkeys: Hotkeys
+    init(hotkeys: Hotkeys) { self.hotkeys = hotkeys }
+
+    lazy var board: Pasteboard = NSPasteboard.general
+    var post = Paster.postKey
+    var tick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }
+    var schedule: (DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: $0) }
+
     static let eventTag: Int64 = 0x54454e34
-    private static var lease = ClipboardLease<[NSPasteboardItem]>()
-    private static var restoreWork: DispatchWorkItem?
-    static var lastResult: String?
-    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    private var lease = ClipboardLease<[NSPasteboardItem]>()
+    private var restoreWork: DispatchWorkItem?
+    var lastResult: String?
+    private let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    private static var revision = 0
+    private var revision = 0
 
-    private static func post(_ code: CGKeyCode) -> Bool {
+    private static func postKey(_ code: CGKeyCode) -> Bool {
         guard let src = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false),
@@ -50,7 +69,8 @@ enum Paster {
 
     @MainActor static func probe(count: () -> Int, validate: () -> Bool, copy: () -> Bool,
                                   read: () -> String?, restoreOriginal: (Int) -> Void,
-                                  tick: () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) async -> String? {
+                                  unsettled: (Int) -> Void = { _ in },
+                                  tick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) async -> String? {
         let before = count()
         guard validate(), count() == before, copy() else { return nil }
         // Copy may clear, declare types and supply data in separate steps.
@@ -66,34 +86,96 @@ enum Paster {
             guard validate(), count() == observed else { return nil }
             let text = read()
             guard count() == observed, validate(), count() == observed else { return nil }
-            if text == nil && poll < 103 { continue }
+            if (text ?? "").isEmpty && poll < 103 { continue }
             restoreOriginal(observed)
-            return text
+            return text == "" ? nil : text
         }
+        if observed != before { unsettled(observed) }
         return nil
     }
 
-    @MainActor static func copySelection(_ validate: () -> Bool) async -> String? {
-        let pb = NSPasteboard.general
+    private struct ClipboardChanged: Error {}
+
+    @MainActor func copySelection(_ validate: @escaping () -> Bool) async throws -> String? {
+        revision += 1
+        let pb = board
         let before = pb.changeCount, ticket = revision
         let original = lease.original(before) { snapshot(pb) }
-        guard pb.changeCount == before else { return nil }
+        guard pb.changeCount == before else { throw ClipboardChanged() }
         // A pending paste restoration must not be mistaken for a late Copy.
         let pending = restoreWork
         pending?.cancel()
-        defer { if pending != nil && revision == ticket { restore() } }
-        return await probe(count: { pb.changeCount }, validate: {
-            ticket == revision && validate()
-        }, copy: { post(8) }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
+        var atTyping: Int?
+        var shortcut = false
+        hotkeys.duringCopy = { possibleCopy in
+            if possibleCopy { shortcut = true }
+            else if atTyping == nil { atTyping = pb.changeCount }
+        }
+        defer { hotkeys.duringCopy = nil }
+        var posted = false, restored = false, unsettled: Int?
+        let text = await Self.probe(count: { pb.changeCount }, validate: {
+            ticket == revision && !shortcut && validate()
+        }, copy: {
+            posted = post(8)
+            return posted
+        }, read: { pb.string(forType: .string) }, restoreOriginal: { observed in
+            // Copy can supply an image or an empty string. A clear has no items.
+            guard pb.pasteboardItems?.isEmpty == false, pb.changeCount == observed else { return }
             lease.own(observed, original: original)
             restore()
-        })
+            restored = true
+        }, unsettled: { unsettled = $0 }, tick: tick)
+        if restored { return text }
+        guard ticket == revision else { throw ClipboardChanged() }
+        let current = pb.changeCount
+        if current == unsettled && !shortcut && atTyping == nil {
+            watchLateCopy(before: before, original: original, unsettled: current, validate: validate)
+        } else if current != before {
+            // Restore only the exact change already present at the first typed key.
+            guard posted, !shortcut, current == atTyping, pb.pasteboardItems?.isEmpty == false,
+                  pb.changeCount == current else { throw ClipboardChanged() }
+            lease.own(current, original: original)
+            restore()
+        } else {
+            if pending != nil { restore() }
+            if posted && !shortcut && atTyping == nil {
+                watchLateCopy(before: pb.changeCount, original: pending == nil ? original : nil, validate: validate)
+            }
+        }
+        if shortcut { throw ClipboardChanged() }
+        return nil
     }
 
-    static func paste(_ text: String, validate: () -> Bool) -> Delivery {
+    // The request has finished waiting. Only non-empty text can be a late Copy. Never forward it.
+    @MainActor private func watchLateCopy(before: Int, original: [NSPasteboardItem]?, unsettled: Int? = nil,
+                                          validate: @escaping () -> Bool) {
+        let ticket = revision, input = hotkeys.lastInput
+        Task { @MainActor in
+            // Items already written by a pending restore cannot be written twice.
+            guard ticket == revision, original != nil || board.changeCount == before else { return }
+            let saved = original ?? snapshot(board)
+            for _ in 0..<200 {
+                await tick()
+                guard revision == ticket, hotkeys.lastInput == input else { return }
+                let observed = board.changeCount
+                guard observed != before else { continue }
+                for _ in 0..<3 { await tick() }
+                guard revision == ticket, hotkeys.lastInput == input, validate(),
+                      board.changeCount == observed else { return }
+                // A change already observed in the initial wait may still be settling.
+                let isEmpty = observed == unsettled ? board.pasteboardItems?.isEmpty : board.string(forType: .string)?.isEmpty
+                guard isEmpty == false, board.changeCount == observed else { return }
+                lease.own(observed, original: saved)
+                restore()
+                return
+            }
+        }
+    }
+
+    func paste(_ text: String, validate: () -> Bool) -> Delivery {
         revision += 1
         lastResult = text
-        let pb = NSPasteboard.general
+        let pb = board
         let before = pb.changeCount
         let original = lease.original(before) { snapshot(pb) }
         guard before == pb.changeCount else { return .failed }
@@ -118,33 +200,33 @@ enum Paster {
         case .copied: _ = lease.take(ours); return .copied
         case .attempted: break
         }
-        let work = DispatchWorkItem { restore() }
+        let work = DispatchWorkItem { [weak self] in self?.restore() }
         restoreWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        schedule(work)
         return .attempted
     }
 
-    static func restore() {
+    func restore() {
         revision += 1
         restoreWork?.cancel()
         restoreWork = nil
-        let pb = NSPasteboard.general
+        let pb = board
         guard let saved = lease.take(pb.changeCount) else { return }
         pb.clearContents()
         if !saved.isEmpty { pb.writeObjects(saved) }
     }
 
-    static func copyLast() -> Bool {
+    func copyLast() -> Bool {
         revision += 1
         guard let text = lastResult else { return false }
         restoreWork?.cancel()
         lease = ClipboardLease()
-        let pb = NSPasteboard.general
+        let pb = board
         pb.clearContents()
         return pb.setString(text, forType: .string)
     }
 
-    static func snapshot(_ pb: NSPasteboard) -> [NSPasteboardItem] {
+    func snapshot(_ pb: Pasteboard) -> [NSPasteboardItem] {
         (pb.pasteboardItems ?? []).compactMap { item in
             let copy = NSPasteboardItem()
             var any = false

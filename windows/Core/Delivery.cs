@@ -2,9 +2,11 @@ namespace Ten4;
 
 public readonly record struct Focus(uint Process, nint Window, nint Control)
 {
+    public Focus WhileRecording(Func<Focus> current) => Window == 0 ? current() : this;
+
     public bool Matches(Focus current) =>
         (Process == 0 || current.Process == 0 || Process == current.Process) &&
-        (Window == 0 || current.Window == 0 || Window == current.Window) &&
+        Window != 0 && Window == current.Window &&
         (Control == 0 || current.Control == 0 || Control == current.Control);
 }
 
@@ -27,7 +29,13 @@ public static class PasteCheck
 {
     public static Delivery Send(Focus target, Func<Focus> current, Func<bool> owned, Func<bool> inject)
     {
-        var same = target.Matches(current());
+        var front = current();
+        if (front.Window == 0)
+        {
+            Thread.Sleep(20);
+            front = current();
+        }
+        var same = target.Matches(front);
         if (!owned()) return Delivery.Failed;
         if (!same) return Delivery.Copied;
         return inject() ? Delivery.Attempted : Delivery.Failed;

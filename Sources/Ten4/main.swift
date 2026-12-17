@@ -28,20 +28,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
     }
-    private let hotkeys = Hotkeys()
+    let hotkeys = Hotkeys()
     private let recorder = Recorder()
     private let transcriber = Transcriber()
     lazy var hud: Feedback = HUD()
     var append: (Record) -> Void = Log.append
     var transport: Claude.Transport?
     var polish = Claude.polish
+    var performQuick = QuickCommands.run
     lazy var recognize = transcriber.recognize
-    var sendPaste = Paster.paste
+    lazy var paster = Paster(hotkeys: hotkeys)
+    lazy var sendPaste = paster.paste
     var focusReader = FocusReader()
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
-    var copySelection = Paster.copySelection
+    lazy var copySelection = paster.copySelection
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -342,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return
             }
-            if QuickCommands.match(request) != nil {
+            if QuickCommands.match(request, highlight: highlight) != nil {
                 await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
@@ -374,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == .agent {
             slot.finish()
-            if QuickCommands.match(text) != nil {
+            if QuickCommands.match(text, highlight: highlight) != nil {
                 await MainActor.run { agentBusy = false }
                 await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
             } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
@@ -467,7 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
         do {
-            let msg = try await QuickCommands.run(command)
+            let msg = try await performQuick(command)
             rec.claudeText = msg
             await MainActor.run { hud.show(msg, seconds: 3) }
         } catch {
@@ -507,9 +509,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
-            case .unsupported: highlight = await readByCopy(target)
+            case .unsupported: highlight = try? await readByCopy(target)
             }
-            if highlight == nil && scope != .optional {
+            if highlight == nil && scope.needsText {
                 await MainActor.run {
                     agentBusy = false
                     hud.show("Could not read selected text. Select it and try again.", seconds: 6)
@@ -563,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rec.claudeText = final
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
-                if let highlight, scope == .edit {
+                if let highlight, scope.canReplace {
                     rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
                 } else {
                     rec.pasted = await MainActor.run {
@@ -589,10 +591,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func readByCopy(_ target: Focus) async -> Selection? {
+    @MainActor private func readByCopy(_ target: Focus) async throws -> Selection? {
         let input = hotkeys.lastInput
         guard target.confirmedWindow(currentFocus()),
-              let text = await copySelection({
+              let text = try await copySelection({
                   self.hotkeys.lastInput == input && target.confirmedWindow(self.currentFocus())
               }), !text.isEmpty else { return nil }
         return Selection(text: text, range: nil, copied: true)
@@ -600,13 +602,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
         let input = hotkeys.lastInput
-        let check = selection.copied ? await readByCopy(target) : nil
-        if selection.copied && hotkeys.lastInput != input {
-            Paster.lastResult = text
-            hud.show("Input changed. Use Copy last result in the menu.", seconds: 5)
+        let check: Selection?
+        do { check = selection.copied ? try await readByCopy(target) : nil }
+        catch {
+            paster.lastResult = text
+            hud.show("Clipboard changed. Use Copy last result in the menu.", seconds: 5)
             return Delivery.failed.rawValue
         }
         let result = sendPaste(text) {
+            guard self.hotkeys.lastInput == input else { return false }
             let now = self.currentFocus()
             if selection.copied {
                 guard target.confirmedWindow(now), let check else { return false }
@@ -861,7 +865,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func copyLast() {
-        hud.show(Paster.copyLast() ? "Copied" : "Nothing copied", seconds: 3)
+        hud.show(paster.copyLast() ? "Copied" : "Nothing copied", seconds: 3)
     }
     @objc private func openWeb() {
         guard webServer?.ready == true else { hud.show("Settings server unavailable", seconds: 5); return }
@@ -873,7 +877,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete")
         if alert.runModal() == .alertSecondButtonReturn {
-            Paster.lastResult = nil
+            paster.lastResult = nil
             Log.maintain(days: 0, delete: true)
         }
     }
@@ -898,7 +902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Every way out (menu, a quit signal, logout) comes through here: don't leave a `claude` run behind.
-    func applicationWillTerminate(_ note: Notification) { Paster.restore(); Claude.stopAll() }
+    func applicationWillTerminate(_ note: Notification) { paster.restore(); Claude.stopAll() }
 
     @objc private func toggleLogin() {
         var next = config

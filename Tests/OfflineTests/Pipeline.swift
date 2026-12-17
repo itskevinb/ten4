@@ -3,6 +3,36 @@ import ApplicationServices
 import AppKit
 @testable import Ten4
 
+private final class Board: Ten4.Pasteboard {
+    private var written = [NSPasteboardItem]()
+    var changeCount = 0
+    var pasteboardItems: [NSPasteboardItem]?
+    var text: String? { string(forType: .string) }
+    func clearContents() -> Int {
+        changeCount += 1
+        pasteboardItems = nil
+        return changeCount
+    }
+    func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool {
+        pasteboardItems = objects as? [NSPasteboardItem]
+        guard let pasteboardItems else { return false }
+        for item in pasteboardItems {
+            XCTAssertFalse(written.contains { $0 === item }, "A pasteboard item can only be written once")
+            written.append(item)
+        }
+        return true
+    }
+    func string(forType type: NSPasteboard.PasteboardType) -> String? {
+        pasteboardItems?.first?.string(forType: type)
+    }
+    @discardableResult func setString(_ string: String, forType type: NSPasteboard.PasteboardType = .string) -> Bool {
+        _ = clearContents()
+        let item = NSPasteboardItem()
+        pasteboardItems = [item]
+        return item.setString(string, forType: type)
+    }
+}
+
 private final class Screen: Feedback, @unchecked Sendable {
     var messages = [String]()
     func show(_ text: String, seconds: TimeInterval?) { messages.append(text) }
@@ -29,6 +59,7 @@ private final class Pipeline: @unchecked Sendable {
 
     init(reader: FocusReader? = nil) {
         app.hud = screen
+        app.performQuick = { _ in "fake transport" }
         app.append = { _ in }
         app.polish = { text, _, _ in text }
         app.confirm = { [unowned self] _ in allowed }
@@ -130,6 +161,94 @@ final class PipelineTests: XCTestCase {
                                 highlight: .empty, cfg: p.cfg)
             XCTAssertEqual(p.sent, ["sample"])
             XCTAssertTrue(p.copied.isEmpty)
+        }
+    }
+
+    func testOnlyOverlaysAtPaste() async {
+        let editor = FocusReader.App(pid: 11, name: "Editor")
+        let overlays = [FocusReader.App(pid: 12, name: nil, bundleID: "com.apple.notificationcenterui"),
+                        FocusReader.App(pid: 13, name: nil, bundleID: "com.apple.loginwindow")]
+        for workspace in overlays {
+            for ax in overlays.map(Optional.some) + [nil] {
+                var end = false
+                let p = Pipeline(reader: FocusReader(workspace: { end ? workspace : editor }, accessibility: {
+                    guard end else { return (.success, editor) }
+                    return ax == nil ? (.cannotComplete, nil) : (.success, ax)
+                }, attributes: { _ in nil }))
+                let (name, target) = p.app.beginCapture {}
+                end = true
+                await p.process("sample", name, target)
+                XCTAssertEqual(p.sent, ax == nil ? ["sample"] : [])
+                XCTAssertEqual(p.copied, ax == nil ? [] : ["sample"])
+            }
+        }
+    }
+
+    func testSystemOverlays() async {
+        let editor = FocusReader.App(pid: 11, name: "Editor")
+        for bundle in ["com.apple.notificationcenterui", "com.apple.loginwindow"] {
+            let overlay = FocusReader.App(pid: 42, name: "Localized", bundleID: bundle)
+            for first in [true, false] {
+                for inAX in [true, false] {
+                    for switched in [true, false] {
+                        var start = true
+                        let reader = FocusReader(workspace: {
+                            if start == first && !inAX { return overlay }
+                            return !start && switched ? .init(pid: 22, name: "Other") : editor
+                        }, accessibility: {
+                            if start == first && inAX { return (.success, overlay) }
+                            if start != first && !inAX { return (.cannotComplete, nil) }
+                            return (.success, !start && switched ? .init(pid: 22, name: "Other") : editor)
+                        }, attributes: { _ in nil })
+                        let p = Pipeline(reader: reader)
+                        let (name, target) = p.app.beginCapture {}
+                        XCTAssertEqual(name, "Editor")
+                        start = false
+                        await p.process("sample", name, target)
+                        XCTAssertEqual(p.sent, switched ? [] : ["sample"])
+                        XCTAssertEqual(p.copied, switched ? ["sample"] : [])
+                    }
+                }
+            }
+        }
+    }
+
+    func testSpacingAcrossSources() async {
+        var fallback = false
+        let p = Pipeline(reader: FocusReader(workspace: { .init(pid: 11, name: "Editor") },
+            accessibility: { fallback ? (.cannotComplete, nil) : (.success, .init(pid: 12, name: "Editor")) },
+            attributes: { _ in nil }))
+        for word in ["first", "second"] {
+            let (name, target) = p.app.beginCapture {}
+            await p.process(word, name, target)
+            fallback.toggle()
+        }
+        XCTAssertEqual(p.sent, ["first", " second"])
+    }
+
+    func testRequestBoundaries() async throws {
+        let data = try String(contentsOfFile: "test-phrases/selection.tsv", encoding: .utf8)
+        for row in data.split(separator: "\n") {
+            let parts = row.components(separatedBy: "\t")
+            let request = parts[0], expected = parts[1]
+            for highlighted in [true, false] {
+                let p = Pipeline()
+                p.replies = [Claude.replaceMarker + "\nnew"]
+                await p.run("Hey Claude, " + request, highlighted ? .selected(p.item) : .empty)
+                let label = "\(request), highlighted \(highlighted)"
+                if request == "what is this" && !highlighted {
+                    XCTAssertEqual(p.screen.messages.last, "fake transport")
+                    continue
+                }
+                let stop = !highlighted && ["edit", "required"].contains(expected)
+                let send = highlighted && expected != "none"
+                let replace = highlighted && ["edit", "optionalEdit"].contains(expected)
+                XCTAssertEqual(p.messages.count, stop ? 0 : 1, label)
+                XCTAssertEqual(p.screen.messages.last?.contains("Could not read"), stop, label)
+                XCTAssertEqual(p.messages.first?.contains("selectedText") ?? false, send, label)
+                XCTAssertEqual(p.args.first?.contains("--tools") ?? false, send, label)
+                XCTAssertEqual(p.sent, replace ? ["new"] : [], label)
+            }
         }
     }
 
@@ -356,6 +475,235 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(p.messages.count, 3)
     }
 
+    @MainActor func testPendingRestoreDuringCopy() async {
+        let p = Pipeline(), board = Board()
+        let paster = p.app.paster
+        paster.board = board
+        p.app.sendPaste = paster.paste
+        p.app.copySelection = paster.copySelection
+        var pending: DispatchWorkItem?
+        paster.schedule = { pending = $0 }
+        paster.post = { _ in true }
+        board.setString("original clipboard")
+        await p.run("first")
+        XCTAssertEqual(board.text, "first")
+        var poll = 0
+        paster.tick = {
+            poll += 1
+            if poll == 1 {
+                XCTAssertTrue(pending?.isCancelled == true)
+                if pending?.isCancelled == false { pending?.perform() }
+            }
+            if poll == 8 { board.setString("selection") }
+        }
+        await p.run("Hey Claude, explain this", .unsupported)
+        XCTAssertTrue(p.messages.last?.contains("selection") == true)
+        XCTAssertFalse(p.messages.last?.contains("original clipboard") == true)
+        XCTAssertEqual(board.text, "original clipboard")
+    }
+
+    @MainActor func testTypingBeforeEditPaste() async {
+        let p = Pipeline(), board = Board()
+        let paster = p.app.paster
+        paster.board = board
+        paster.post = { _ in XCTFail("Pasted after typing"); return false }
+        p.app.sendPaste = paster.paste
+        p.replies = [Claude.replaceMarker + "\nnew"]
+        var copies = 0
+        p.app.copySelection = { [weak app = p.app] valid in
+            guard valid() else { return nil }
+            copies += 1
+            if copies == 2 { app?.hotkeys.keyDown(tag: nil) }
+            return "selection"
+        }
+        await p.run("Hey Claude, rewrite this", .unsupported)
+        XCTAssertEqual(copies, 2)
+        XCTAssertEqual(board.text, "new")
+        XCTAssertTrue(p.screen.messages.last?.contains("clipboard") == true)
+    }
+
+    @MainActor func testClipboardDuringVerification() async {
+        for action in ["typed", "copy", "copy after typing"] {
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            p.app.copySelection = paster.copySelection
+            p.app.sendPaste = paster.paste
+            p.replies = [Claude.replaceMarker + "\nnew"]
+            var copies = 0, poll = 0
+            paster.post = { code in
+                XCTAssertEqual(code, 8)
+                copies += 1
+                poll = 0
+                return true
+            }
+            board.setString("saved")
+            paster.tick = { [weak app = p.app] in
+                poll += 1
+                if poll == 1 { board.setString("selection") }
+                guard copies == 2 else { return }
+                if poll == 2 { app?.hotkeys.keyDown(tag: nil, shortcut: action == "copy") }
+                if action != "typed" && poll == 3 { board.setString("user copy") }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            XCTAssertEqual(copies, 2)
+            XCTAssertEqual(board.text, action == "typed" ? "new" : "user copy")
+            XCTAssertEqual(paster.lastResult, "new")
+            XCTAssertTrue(p.screen.messages.last?.contains(action == "typed" ? "clipboard" : "Copy last result") == true)
+        }
+    }
+
+    @MainActor func testCopyInputEvents() throws {
+        let keys = Hotkeys()
+        var events = [Bool]()
+        keys.duringCopy = { events.append($0) }
+        keys.mouseDown()
+        for flags in [CGEventFlags.maskCommand, .maskControl, .maskShift] {
+            let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true))
+            key.flags = flags
+            keys.handleKey(try XCTUnwrap(NSEvent(cgEvent: key)))
+        }
+        XCTAssertEqual(events, [true, true, true, false])
+    }
+
+    @MainActor func testPasteInterruptsCopy() async {
+        let p = Pipeline(), board = Board()
+        let paster = p.app.paster
+        paster.board = board
+        paster.post = { _ in true }
+        board.setString("saved")
+        var poll = 0
+        paster.tick = { [weak app = p.app] in
+            poll += 1
+            if poll == 1 {
+                XCTAssertEqual(app?.paster.paste("new") { false }, .copied)
+                // Typing sees the new paste, which must not be taken for our Copy.
+                app?.hotkeys.keyDown(tag: nil)
+            }
+        }
+        do {
+            _ = try await paster.copySelection { true }
+            XCTFail("Copy must report loss of clipboard ownership")
+        } catch {}
+        XCTAssertEqual(board.text, "new")
+    }
+
+    @MainActor func testEarlyNonTextCopy() async {
+        for (response, arrival) in [("image", 10), ("empty string", 10), ("clear", 10), ("image", 102), ("clear", 102)] {
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            paster.post = { code in XCTAssertEqual(code, 8); return true }
+            p.app.copySelection = paster.copySelection
+            board.setString("saved")
+            var poll = 0
+            paster.tick = {
+                poll += 1
+                guard poll == arrival else { return }
+                switch response {
+                case "image": board.setString("image", forType: .png)
+                case "empty string": board.setString("")
+                default: _ = board.clearContents()
+                }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            for _ in 0..<20 where arrival == 102 && poll < 107 { await Task.yield() }
+            XCTAssertTrue(p.messages.isEmpty)
+            XCTAssertEqual(board.text, response == "clear" ? nil : "saved", response)
+            if response == "clear" { XCTAssertNil(board.pasteboardItems) }
+        }
+    }
+
+    @MainActor func testLateCopyBoundaries() async {
+        for action in ["window", "paste", "clear", "empty", "image", "timeout", "pending"] {
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            paster.post = { _ in true }
+            paster.schedule = { _ in }
+            p.app.copySelection = paster.copySelection
+            board.setString("saved")
+            if action == "pending" { XCTAssertEqual(paster.paste("temporary") { true }, .attempted) }
+            var poll = 0
+            paster.tick = { [weak app = p.app] in
+                poll += 1
+                guard poll == 104 else { return }
+                switch action {
+                case "window":
+                    app?.currentFocus = { Focus(pid: 1) }
+                    board.setString("other window")
+                case "paste": XCTAssertEqual(app?.paster.paste("new") { false }, .copied)
+                case "clear": _ = board.clearContents()
+                case "empty": board.setString("")
+                case "image": board.setString("image", forType: .png)
+                case "pending":
+                    XCTAssertEqual(board.text, "saved")
+                    board.setString("late")
+                default: break
+                }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            for _ in 0..<20 where poll < 104 { await Task.yield() }
+            XCTAssertGreaterThanOrEqual(poll, 104, action)
+            XCTAssertTrue(p.messages.isEmpty)
+            switch action {
+            case "window": XCTAssertEqual(board.text, "other window")
+            case "paste":
+                XCTAssertEqual(board.text, "new")
+                XCTAssertEqual(poll, 104)
+            case "clear": XCTAssertNil(board.pasteboardItems)
+            case "empty": XCTAssertEqual(board.text, "")
+            case "image": XCTAssertEqual(board.string(forType: .png), "image")
+            case "timeout": XCTAssertEqual(poll, 303)
+            default: XCTAssertEqual(board.text, "saved")
+            }
+        }
+    }
+
+    @MainActor func testUserCopyAfterTimeout() async {
+        let p = Pipeline(), board = Board()
+        let paster = p.app.paster
+        paster.board = board
+        paster.post = { _ in true }
+        p.app.copySelection = paster.copySelection
+        board.setString("saved")
+        var poll = 0
+        paster.tick = { [weak app = p.app] in
+            poll += 1
+            if poll == 104 {
+                app?.hotkeys.keyDown(tag: nil, shortcut: true)
+                board.setString("user copy")
+            }
+        }
+        await p.run("Hey Claude, rewrite this", .unsupported)
+        await Task.yield()
+        XCTAssertEqual(board.text, "user copy")
+        XCTAssertTrue(p.messages.isEmpty)
+    }
+
+    @MainActor func testSlowAndInterruptedCopy() async {
+        for arrival in [1, 102, 130] {
+            let slow = arrival > 1
+            let p = Pipeline(), board = Board()
+            let paster = p.app.paster
+            paster.board = board
+            paster.post = { code in XCTAssertEqual(code, 8); return true }
+            p.app.copySelection = paster.copySelection
+            board.setString("saved")
+            var poll = 0
+            paster.tick = { [weak app = p.app] in
+                poll += 1
+                if poll == arrival { board.setString("selection") }
+                if !slow && poll == 2 { app?.hotkeys.keyDown(tag: nil) }
+            }
+            await p.run("Hey Claude, rewrite this", .unsupported)
+            XCTAssertTrue(p.messages.isEmpty)
+            for _ in 0..<20 where poll < arrival + 3 && slow { await Task.yield() }
+            XCTAssertEqual(board.text, "saved")
+            if slow { XCTAssertGreaterThanOrEqual(poll, arrival + 3) }
+        }
+    }
+
     @MainActor func testProbe() async {
         for writes in [[1], [1, 1], [1, 3], [1, 12], [70], [100]] {
             var poll = 0, count = 0
@@ -410,7 +758,8 @@ final class PipelineTests: XCTestCase {
         let data = try String(contentsOfFile: "test-phrases/selection.tsv", encoding: .utf8)
         for row in data.split(separator: "\n") {
             let parts = row.components(separatedBy: "\t")
-            XCTAssertEqual(Selection.scope(parts[0]).rawValue, parts[1], parts[0])
+            let normalized = Dictation.text(parts[0], fillers: nil)
+            XCTAssertEqual(Selection.scope(normalized).rawValue, parts[1], parts[0])
         }
     }
 

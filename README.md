@@ -46,7 +46,8 @@ the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned 
 Ten4 checks the app, window and focused control before sending paste. Where a control or window is
 unavailable it uses the remaining identifiers. A redrawn or generic control in the same window
 doesn't block dictation. A switch between live text fields leaves the result on the clipboard.
-Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
+If both focus sources report only the login screen or Notification Centre at paste time,
+Ten4 leaves the result on the clipboard. Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
@@ -54,11 +55,15 @@ Turn on **Disable spoken trigger** to dictate greetings literally. Misheard name
 
 For “Hey Claude, rewrite this”, highlight text before speaking. Ten4 reads the selection through
 Accessibility when recording starts. It includes the text only for requests that refer to it, such
-as “explain this” or “fix the typos”. The panel shows when text is sent. Unrelated questions like
+as “explain this” or “fix the typos”. “Fix it” and “clean up my notes” use
+a highlight if present and run normally without one. Naming a specific note lets Claude use
+the highlight as context but prevents it from replacing the highlight. With a selection
+visible to Accessibility, “what is this” asks about the text. Otherwise it asks what’s playing.
+The panel shows when text is sent. Unrelated questions like
 “what’s on my calendar this afternoon?” work as usual, even with a long selection.
 
 If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app
-and window. Leave the text highlighted until the edit arrives. If no text can be read, edits and explicit
+and window. Leave the text highlighted until the edit arrives. If no text can be read, edits such as “rewrite this” and explicit
 selection requests stop. Other questions run normally. A selection over 20,000 characters
 stops a request that would include it. Selected requests start without tools.
 A floating panel asks before allowing tools for that request. It cancels after one minute.
@@ -67,11 +72,15 @@ selected text** or **Cancel Claude request**.
 You can keep dictating or say “Hey Claude, stop” while it’s open. Only a recognised spoken edit
 can replace text. Ten4 checks the control, range and text again, or repeats Copy for a selection
 read that way. If verification fails, or an edit was suggested without clear edit intent, the
-result stays on the clipboard.
+result stays on the clipboard. Typing during verification cancels replacement. If you copy
+something else during verification, use **Copy last result** to recover the edit. After a Copy
+timeout, Ten4 watches for late non-empty text for about two seconds to restore the previous
+clipboard. It stops watching on new input or another paste. A clipboard clear stays cleared.
 
 If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
 and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except
-in times like “at ten four”. The digits “104” and “10 4” count only as standalone dictations.
+in times like “at ten four” and ages like “ten four year olds” (10 four-year-olds).
+The digits “104” and “10 4” count only as standalone dictations.
 
 For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
 sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and

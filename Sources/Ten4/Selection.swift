@@ -44,7 +44,12 @@ struct Selection {
             .replacingOccurrences(of: #"\b(?:this|that) (?:or )?(?:coming |past |next |last )?(?:morning|afternoon|evening|night|day|week|weekend|month|quarter|year|hour|minute|second|time|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|winter|january|february|march|april|may|june|july|august|september|october|november|december)\b"#, with: "when", options: .regularExpression)
     }
 
-    enum Scope: String { case none, optional, required, edit }
+    enum Scope: String {
+        case none, optional, required, edit, optionalEdit
+
+        var needsText: Bool { self == .required || self == .edit }
+        var canReplace: Bool { self == .edit || self == .optionalEdit }
+    }
 
     static func scope(_ request: String) -> Scope {
         let text = words(request)
@@ -52,14 +57,20 @@ struct Selection {
             text.range(of: pattern, options: .regularExpression) != nil
         }
         let explicit = has(#"\b(?:selection|(?:selected|highlighted) \w+|i (?:(?:have|ve) )?(?:selected|highlighted))\b"#)
+            && !has(#"\b(?:make a selection|natural selection|selection of)\b"#)
         if !explicit {
-            if has(#"\b(?:this|that|these|those) (?:songs?|tracks?|albums?|playlists?|music|artists?|videos?|movies?|shows?|podcasts?|rooms?|lights?|lamps?|switches?|fans?|speakers?|devices?|places?|cities|city|area|house|building|location|street|town|country|restaurant)\b"#)
-                || has(#"\b(?:turn|play|skip|undo) (?:this|that|these|those)(?! into\b)(?: (?:up|down|on|off|please))*$"#)
-                || has(#"\bchange (?:this|that|it) to (?:\d+|\w+ percent|on|off)\b"#) {
+            // Retain the broad pronoun default, except for commands about the environment.
+            let object = #"(?:this|that|these|those|it)"#
+            if has(#"\b(?:this|that|these|those) (?:songs?|tracks?|albums?|playlists?|music|artists?|videos?|movies?|shows?|podcasts?|rooms?|lights?|lamps?|switches?|fans?|speakers?|devices?|places?|cities|city|area|house|building|location|street|town|country|restaurant|door code)\b(?! description\b| do in the code\b)"#)
+                || has(#"\b(?:turn|play|pause|resume|stop|skip|undo|dim|mute|unmute|close|minimize|maximize) "# + object + #"(?: (?:up|down|on|off|again|please|on repeat))*$"#)
+                || has(#"\b(?:close|minimize|maximize|move) "# + object + #" (?:windows?|tabs?)\b"#)
+                || has(#"\b(?:remind me (?:to|about|of|that)|play (?:more|something) like|add .* to my playlist|(?:change|fix) (?:my|the) (?:message notifications|email settings)|(?:is|are) (?:this|that|these|those) (?:thing )?(?:still )?(?:on|off|running)(?: please)?$)\b"#)
+                || has(#"\b(?:change|set|make) "# + object + #" (?:to )?(?:(?:more|less|a bit|a little|a lot|much) )?(?:\d+(?: degrees?| percent)?|one (?:degree|percent)|on|off|bright(?:er)?|dim(?:mer)?|warm(?:er)?|cool(?:er)?|loud(?:er)?|quiet(?:er)?|blue|red|green|white)(?: please)?$"#)
+                || has(#"\b(?:change|set|fix|replace) .+ (?:on|in) (?:my|the) (?:phone|computer|voicemail|front door|dryer)(?: please)?$"#) {
                 return .none
             }
         }
-        if edit(text) { return .edit }
+        if let intent = edit(text) { return intent }
         if explicit { return .required }
         // Remove conjunctions, keeping standalone pronouns such as “explain that”.
         let clauses = #"\b(?:remind me|make sure|tell me|check|remember|ensure|confirm|know|think|say) that |\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would|came|comes|is|are|tomorrow)\b"#
@@ -68,14 +79,22 @@ struct Selection {
         return remaining.range(of: reference, options: .regularExpression) == nil ? .none : .optional
     }
 
-    static func wantsEdit(_ request: String) -> Bool { scope(request) == .edit }
+    static func wantsEdit(_ request: String) -> Bool { scope(request).canReplace }
 
-    private static func edit(_ text: String) -> Bool {
+    private static func edit(_ text: String) -> Scope? {
         let opening = #"^(?:(?:(?:can|could|would|will) you|please|um|uh|just|kindly|i (?:want|need) you to|i d like you to|go ahead and) )*"#
         let verb = #"(?:rewrite|rephrase|reword|simplify|fix|edit|shorten|expand|translate|reformat|format|continue|correct|replace|polish|revise|improve|change|clean(?: up)?|convert|proofread|tighten|trim|condense|clarify)"#
-        let noun = #"(?:text|selection|paragraphs?|sentences?|spelling|grammar|punctuation|typos?|wording|draft|e mail|email|message|reply|letter|note|document|code|mistakes?|errors?|parts?|lines?)"#
+        let noun = #"(?:text|selection|paragraphs?|sentences?|spelling|grammar|punctuation|typos?|wording|draft|e mail|email|message|reply|letter|notes?|document|code|mistakes?|errors?|parts?|lines?)"#
         let subject = #"(?:this|it|that|these|those|(?:all (?:of )?)?(?:(?:my|the|any) )?(?:(?:selected|highlighted) )?"# + noun + #")"#
-        let edit = opening + "(?:" + verb + " " + subject + #"|remove (?:the )?typos?|(?:turn|make) (?:this|that|it|the selection|these notes|those notes) into \w+|make (?:this|that|it|the text) (?:more|less|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
-        return text.range(of: edit, options: .regularExpression) != nil
+        let edit = opening + "(?:" + verb + " " + subject + #"|remove (?:the )?typos?|(?:turn|make) (?:this|that|it|the selection|these notes|those notes|my notes|the notes) into \w+|make (?:this|that|it|the text) (?:a bit |a little )?(?:more|less|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
+        guard text.range(of: edit, options: .regularExpression) != nil else { return nil }
+        // A later file or note name does not change the direct object in “fix this …”.
+        let action = opening + "(?:" + verb + #"|turn|make) "#
+        if text.range(of: action + #"this\b"#, options: .regularExpression) != nil { return .edit }
+        // A named destination may use context but must never replace the local selection.
+        if text.range(of: #"\b(?:(?:my|the) (?:notes?|document|email|message|draft|file) (?:from|about)|(?:notes?|document|email|message|draft|file) (?:called|named))\b"#,
+                      options: .regularExpression) != nil { return .optional }
+        let ambiguous = action + #"(?:it|(?:my|the) notes?)\b"#
+        return text.range(of: ambiguous, options: .regularExpression) == nil ? .edit : .optionalEdit
     }
 }

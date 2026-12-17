@@ -40,8 +40,10 @@ enum QuickCommands {
          """)),
     ]
 
-    static func match(_ request: String) -> Command? {
+    static func match(_ request: String, highlight: Highlight = .empty) -> Command? {
         let cleaned = request.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        // A visible selection disambiguates the bare question from a music query.
+        if case .selected = highlight, ["what is this", "what's this"].contains(cleaned.lowercased()) { return nil }
         let range = NSRange(location: 0, length: (cleaned as NSString).length)
         return rules.first { $0.0.firstMatch(in: cleaned, range: range) != nil }?.1
     }

@@ -243,7 +243,15 @@ sealed class TrayApp : ApplicationContext
         tray.Icon = listeningIcon;
         hud.ShowText("● Listening");
         maxTimer.Start();
-        try { await starting; }
+        try
+        {
+            while (capture == starting && target.Window == 0 && !starting.IsFaulted)
+            {
+                await Task.Delay(20);
+                if (capture == starting) target = target.WhileRecording(Paster.Current);
+            }
+            await starting;
+        }
         catch (Exception e)
         {
             if (capture != starting) return;
@@ -261,7 +269,7 @@ sealed class TrayApp : ApplicationContext
         capture = null;
         maxTimer.Stop();
         stopping = true;
-        var destination = target;
+        var destination = target.WhileRecording(Paster.Current);
         var released = Stopwatch.StartNew();
         processing++;
         try
