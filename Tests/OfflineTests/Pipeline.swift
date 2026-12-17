@@ -732,7 +732,8 @@ final class PipelineTests: XCTestCase {
         let data = try String(contentsOfFile: "test-phrases/selection.tsv", encoding: .utf8)
         for row in data.split(separator: "\n") {
             let parts = row.components(separatedBy: "\t")
-            XCTAssertEqual(Selection.scope(parts[0]).rawValue, parts[1], parts[0])
+            let normalized = Dictation.text(parts[0], fillers: nil)
+            XCTAssertEqual(Selection.scope(normalized).rawValue, parts[1], parts[0])
         }
     }
 
