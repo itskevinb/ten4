@@ -71,7 +71,7 @@ result stays on the clipboard.
 
 If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
 and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except
-in times like “at ten four”. The digits “104” and “10 4” count only as standalone dictations.
+in times like “at ten four” and ages like “ten four year olds” (10 four-year-olds). The digits “104” and “10 4” count only as standalone dictations.
 
 For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
 sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and
