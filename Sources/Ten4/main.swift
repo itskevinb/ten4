@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isRecording = false
     /// Watches hands-free recordings for silence (and a 5-minute cap).
     private var silenceTimer: Timer?
+    private let deliveries = DeliveryOrder()
     /// The delayed stop of the previous recording, if it hasn't run yet.
     private var pendingStop: DispatchWorkItem?
     private var modelReady = false
@@ -207,7 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             hud.show("Transcribing…")
-            Task { await self.process(mode, samples: samples, rate: rate, seconds: seconds, mic: mic,
+            let slot = deliveries.reserve()
+            Task { await self.process(mode, slot: slot, samples: samples, rate: rate, seconds: seconds, mic: mic,
                                       released: released, stages: stages, app: app, target: target, highlight: highlight, cfg: cfg) }
         }
         pendingStop = work
@@ -240,8 +242,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func process(_ mode: Mode, samples: [Float], rate: Double, seconds: Double, mic: String,
+    private func process(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
                          released: Date, stages: String, app: String?, target: Focus, highlight: Selection?, cfg: Config) async {
+        defer { slot.finish() }
         let heard: String, model: String
         let asrStart = Date()
         do {
@@ -281,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
         if mode == .dictate, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+            slot.finish()
             if Wake.isCancel(request) {
                 await MainActor.run {
                     hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
@@ -318,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if mode == .agent {
+            slot.finish()
             if QuickCommands.match(text) != nil {
                 await MainActor.run { agentBusy = false }
                 await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
@@ -331,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch cfg.outputMode {
         case .local:
-            rec = await paste(local, rec: rec, released: released, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
             Log.append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
@@ -340,15 +345,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let polished = try await Claude.polish(text, app: app, config: cfg)
                 rec.claudeText = polished
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(polished, rec: rec, released: released, target: target, source: "claude")
+                rec = await paste(polished, rec: rec, released: released, slot: slot, target: target, source: "claude")
             } catch {
                 rec.claudeError = error.localizedDescription
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(local, rec: rec, released: released, target: target, source: "local (Claude failed)")
+                rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local (Claude failed)")
             }
             Log.append(rec)
         case .compare:
-            rec = await paste(local, rec: rec, released: released, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
             let t0 = Date()
             do {
                 rec.claudeText = try await Claude.polish(text, app: app, config: cfg)
@@ -378,7 +383,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Pastes only if the app that was in front when recording started is still in front;
     /// otherwise leaves the text on the clipboard so nothing lands in the wrong window.
-    private func paste(_ text: String, rec: Record, released: Date, target: Focus, source: String) async -> Record {
+    private func paste(_ text: String, rec: Record, released: Date, slot: DeliveryOrder.Slot, target: Focus, source: String) async -> Record {
+        await slot.wait()
+        defer { slot.finish() }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, pid: target.pid)
             let delivery = Paster.paste(out) { target.matches(.current(Self.focusedApp().1)) }
@@ -522,6 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// reporting "loginwindow" while Terminal was focused.
     private static func focusedApp() -> (String?, pid_t?) {
         let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.025)
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
            let value, CFGetTypeID(value) == AXUIElementGetTypeID() {

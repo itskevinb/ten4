@@ -1,7 +1,8 @@
 import AppKit
 
 /// Small floating pill at the bottom of the screen. Never takes focus.
-final class HUD {
+/// All panel access is dispatched to the main thread.
+final class HUD: @unchecked Sendable {
     private let panel: NSPanel
     private let label = NSTextField(wrappingLabelWithString: "")
     private var hideWork: DispatchWorkItem?

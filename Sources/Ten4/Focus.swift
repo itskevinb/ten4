@@ -23,8 +23,8 @@ struct ElementID: Equatable {
         return result
     }
 
-    func child(_ name: String) -> Self? {
-        guard let value = attribute(name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    static func identify(_ value: AnyObject) -> Self? {
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let child = value as! AXUIElement
         AXUIElementSetMessagingTimeout(child, 0.05)
         return Self(element: child)
@@ -37,9 +37,12 @@ extension Target where Element == ElementID {
     static func current(_ pid: pid_t?) -> Self {
         guard let pid else { return Self() }
         let app = ElementID(element: AXUIElementCreateApplication(pid))
-        AXUIElementSetMessagingTimeout(app.element, 0.05)
-        let window = app.child(kAXFocusedWindowAttribute)
-        let control = app.child(kAXFocusedUIElementAttribute)
-        return Self(pid: pid, window: window, control: control)
+        // One bounded AX round trip, with independent fallbacks for unsupported attributes.
+        AXUIElementSetMessagingTimeout(app.element, 0.025)
+        let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute] as CFArray
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(app.element, keys, [], &values) == .success,
+              let results = values as? [AnyObject], results.count == 2 else { return Self(pid: pid) }
+        return Self(pid: pid, window: ElementID.identify(results[0]), control: ElementID.identify(results[1]))
     }
 }

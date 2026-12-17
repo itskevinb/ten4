@@ -24,6 +24,19 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(Claude.selectionArguments("test").prefix(3), ["-p", "--tools", ""])
     }
 
+    @MainActor func testOrder() async {
+        let queue = DeliveryOrder()
+        let first = queue.reserve(), skipped = queue.reserve(), last = queue.reserve()
+        var events = [Int]()
+        skipped.finish()
+        let work = Task { await last.wait(); events.append(2); last.finish() }
+        await Task.yield()
+        events.append(1)
+        first.finish()
+        await work.value
+        XCTAssertEqual(events, [1, 2])
+    }
+
     func testFocus() {
         let target = Target(pid: 1, window: 2, control: 3)
         XCTAssertFalse(target.matches(.init(pid: 2)))
