@@ -162,10 +162,22 @@ static class Tests
         }
     }
 
-    sealed class FakeHttp : HttpMessageHandler
+    sealed class SlowBody : MemoryStream
+    {
+        int remaining = 6;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (remaining-- <= 0) return 0;
+            await Task.Delay(50, token);
+            buffer.Span[0] = 1;
+            return 1;
+        }
+    }
+
+    sealed class FakeHttp(bool slow = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-            Task.FromResult(new HttpResponseMessage { Content = new StreamContent(new StalledBody()) });
+            Task.FromResult(new HttpResponseMessage { Content = new StreamContent(slow ? new SlowBody() : new StalledBody()) });
     }
 
     static void Downloads()
@@ -200,6 +212,25 @@ static class Tests
             }
             Expect("one backup", "1", Directory.GetDirectories(root.FullName, "*.incomplete*").Length.ToString());
             using var http = new HttpClient(new FakeHttp());
+            string stale, saved;
+            var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1,1,1,1,1,1 }));
+            using (var work = new ModelWorkspace(root.FullName, files))
+            {
+                stale = work.Stage;
+                saved = Path.Combine(work.Downloads, "saved");
+                using var slow = new HttpClient(new FakeHttp(true));
+                ModelTransfer.Fetch(slow, "urn:ten4:test", saved, digest, _ => { }, default, TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+                Expect("steady progress exceeds idle timeout", "6", File.ReadAllBytes(saved).Length.ToString());
+            }
+            Directory.CreateDirectory(stale);
+            File.WriteAllText(Path.Combine(stale, "unfinished"), "partial");
+            using (var retry = new ModelWorkspace(root.FullName, files))
+            {
+                Expect("stale stage cleaned", "0", Directory.GetFiles(retry.Stage).Length.ToString());
+                ModelTransfer.Fetch(http, "urn:ten4:test", saved, digest, _ => throw new Exception(), default, TimeSpan.FromMilliseconds(100)).GetAwaiter().GetResult();
+                Expect("reuse verified file", "True", File.Exists(saved).ToString());
+                retry.Complete();
+            }
             try
             {
                 ModelTransfer.Fetch(http, "urn:ten4:test", Path.Combine(root.FullName, "test"),

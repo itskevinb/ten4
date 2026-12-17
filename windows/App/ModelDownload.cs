@@ -14,54 +14,51 @@ static class ModelDownload
     public static async Task Ensure(ModelFiles files, string modelsDir, string title, Action<string> progress,
         CancellationToken cancel = default)
     {
-        if (files.Present(modelsDir)) return;
         Directory.CreateDirectory(modelsDir);
-        var stage = Path.Combine(modelsDir, ".stage-" + Guid.NewGuid());
-        Directory.CreateDirectory(stage);
-        try
-        {
-            await Download(files, stage, title, progress, cancel);
-            cancel.ThrowIfCancellationRequested();
-            files.Publish(stage, modelsDir);
-        }
-        finally { Directory.Delete(stage, true); }
+        using var work = new ModelWorkspace(modelsDir, files);
+        if (files.Present(modelsDir)) { work.Complete(); return; }
+        await Download(files, work, title, progress, cancel);
+        cancel.ThrowIfCancellationRequested();
+        files.Publish(work.Stage, modelsDir);
+        work.Complete();
     }
 
-    static async Task Download(ModelFiles files, string modelsDir, string title, Action<string> progress, CancellationToken cancel)
+    static async Task Download(ModelFiles files, ModelWorkspace work, string title, Action<string> progress, CancellationToken cancel)
     {
-        var dir = files.PathIn(modelsDir);
+        var dir = files.PathIn(work.Stage);
         var label = $"Downloading {title} (≈{files.ApproxMB} MB, once)…";
         progress(label);
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
         long done = 0, lastShown = 0, total = files.ApproxMB * 1_000_000L;
         if (files.Archive != null)
         {
-            var archive = Path.Combine(modelsDir, files.Dir + ".tar.bz2");
-            try
+            var archive = Path.Combine(work.Downloads, files.Dir + ".tar.bz2");
+            await ModelTransfer.Fetch(http, files.Archive, archive, files.ExpectedSha256(files.Archive), n => Report(done += n), cancel);
+            progress($"Unpacking {title}…");
+            await Task.Run(() =>
             {
-                await ModelTransfer.Fetch(http, files.Archive, archive, files.ExpectedSha256(files.Archive), n => Report(done += n), cancel);
-                progress($"Unpacking {title}…");
-                await Task.Run(() =>
-                {
-                    // The archive holds one folder named like files.Dir.
-                    using var file = File.OpenRead(archive);
-                    using var bz = new BZip2InputStream(file);
-                    TarFile.ExtractToDirectory(bz, modelsDir, overwriteFiles: true);
-                    files.RecordExtraction(modelsDir);
-                }, cancel);
-            }
-            finally { TryDelete(archive); }
+                using var file = File.OpenRead(archive);
+                using var bz = new BZip2InputStream(file);
+                TarFile.ExtractToDirectory(bz, work.Stage, overwriteFiles: false);
+                files.RecordExtraction(work.Stage);
+            }, cancel);
         }
         else
         {
             Directory.CreateDirectory(dir);
             foreach (var f in files.Files)
             {
-                var target = Path.Combine(dir, Path.GetFileName(f));
+                var target = Path.Combine(work.Downloads, Path.GetFileName(f));
                 await ModelTransfer.Fetch(http, files.Url(f), target, files.ExpectedSha256(f), n => Report(done += n), cancel);
             }
+            foreach (var f in files.Files)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(f);
+                File.Copy(Path.Combine(work.Downloads, name), Path.Combine(dir, name));
+            }
         }
-        if (!files.Present(modelsDir)) throw new Ten4Exception($"Model downloaded, but files are missing in {dir}");
+        if (!files.Present(work.Stage)) throw new Ten4Exception($"Model downloaded, but files are missing in {dir}");
 
         void Report(long d)
         {
@@ -69,12 +66,5 @@ static class ModelDownload
             lastShown = d;
             progress($"{label} {Math.Min(99, 100 * d / Math.Max(1, total))}%");
         }
-    }
-
-    static void TryDelete(string path)
-    {
-        try { File.Delete(path); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 }
