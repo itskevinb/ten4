@@ -489,20 +489,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func runAgent(_ request: String, app: String?, target: Focus, highlight captured: Highlight, cfg: Config, rec: Record) async {
         var rec = rec
         let highlight: Selection?
-        if Selection.refers(request) {
+        let scope = Selection.scope(request)
+        if scope != .none {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
             case .unsupported: highlight = await readByCopy(target)
             }
-            guard let highlight else {
+            if highlight == nil && scope != .optional {
                 await MainActor.run {
                     agentBusy = false
                     hud.show("Could not read selected text. Select it and try again.", seconds: 6)
                 }
                 return
             }
-            guard !highlight.tooLong else {
+            if highlight?.tooLong == true {
                 await MainActor.run {
                     agentBusy = false
                     hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
@@ -549,7 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rec.claudeText = final
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
-                if let highlight, Selection.wantsEdit(request) {
+                if let highlight, scope == .edit {
                     rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
                 } else {
                     rec.pasted = await MainActor.run {

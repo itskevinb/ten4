@@ -58,8 +58,9 @@ as “explain this” or “fix the typos”. The panel shows when text is sent.
 “what’s on my calendar this afternoon?” work as usual, even with a long selection.
 
 If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app
-and window. Leave the text highlighted until the edit arrives. An empty, unreadable or oversized
-selection (over 20,000 characters) stops the request. Selected requests start without tools.
+and window. Leave the text highlighted until the edit arrives. If no text can be read, edits and explicit
+selection requests stop. Other questions run normally. A selection over 20,000 characters
+stops a request that would include it. Selected requests start without tools.
 A floating panel asks before allowing tools for that request. It cancels after one minute.
 You can keep dictating or say “Hey Claude, stop” while it’s open. Only a recognised spoken edit
 can replace text. Ten4 checks the control, range and text again, or repeats Copy for a selection

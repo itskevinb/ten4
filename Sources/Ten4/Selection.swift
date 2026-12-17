@@ -41,24 +41,41 @@ struct Selection {
         request.lowercased()
             .replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: #"\b(?:this|that) (?:coming |past |next |last )?(?:morning|afternoon|evening|night|day|week|weekend|month|quarter|year|hour|minute|second|time|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|winter|january|february|march|april|may|june|july|august|september|october|november|december)\b"#, with: "when", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(?:this|that) (?:or )?(?:coming |past |next |last )?(?:morning|afternoon|evening|night|day|week|weekend|month|quarter|year|hour|minute|second|time|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|winter|january|february|march|april|may|june|july|august|september|october|november|december)\b"#, with: "when", options: .regularExpression)
     }
 
-    static func refers(_ request: String) -> Bool {
+    enum Scope: String { case none, optional, required, edit }
+
+    static func scope(_ request: String) -> Scope {
         let text = words(request)
-        let reference = #"\b(?:this|that|selection|selected text|highlighted text|what i (?:ve )?(?:selected|highlighted)|i (?:selected|highlighted))\b"#
-        // In “remind me that I…” or “a song that sounds…”, that joins two clauses.
-        let clauses = #"\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would)\b"#
-        let explicit = text.replacingOccurrences(of: clauses, with: "", options: .regularExpression)
-        return explicit.range(of: reference, options: .regularExpression) != nil || wantsEdit(request)
+        func has(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        let explicit = has(#"\b(?:selection|(?:selected|highlighted) \w+|i (?:(?:have|ve) )?(?:selected|highlighted))\b"#)
+        if !explicit {
+            if has(#"\b(?:this|that|these|those) (?:songs?|tracks?|albums?|playlists?|music|artists?|videos?|movies?|shows?|podcasts?|rooms?|lights?|lamps?|switches?|fans?|speakers?|devices?|places?|cities|city|area|house|building|location|street|town|country|restaurant)\b"#)
+                || has(#"\b(?:turn|play|skip|undo) (?:this|that|these|those)(?! into\b)(?: (?:up|down|on|off|please))*$"#)
+                || has(#"\bchange (?:this|that|it) to (?:\d+|\w+ percent|on|off)\b"#) {
+                return .none
+            }
+        }
+        if edit(text) { return .edit }
+        if explicit { return .required }
+        // Remove conjunctions, keeping standalone pronouns such as “explain that”.
+        let clauses = #"\b(?:remind me|make sure|tell me|check|remember|ensure|confirm|know|think|say) that |\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would|came|comes|is|are|tomorrow)\b"#
+        let remaining = text.replacingOccurrences(of: clauses, with: " ", options: .regularExpression)
+        let reference = #"\b(?:this|that|these|those|summari[sz]e it|check (?:the )?spelling)\b"#
+        return remaining.range(of: reference, options: .regularExpression) == nil ? .none : .optional
     }
 
-    static func wantsEdit(_ request: String) -> Bool {
-        let opening = #"^(?:(?:(?:can|could|would|will) you|please|just|kindly|i (?:want|need) you to|i d like you to|go ahead and) )*"#
+    static func wantsEdit(_ request: String) -> Bool { scope(request) == .edit }
+
+    private static func edit(_ text: String) -> Bool {
+        let opening = #"^(?:(?:(?:can|could|would|will) you|please|um|uh|just|kindly|i (?:want|need) you to|i d like you to|go ahead and) )*"#
         let verb = #"(?:rewrite|rephrase|reword|simplify|fix|edit|shorten|expand|translate|reformat|format|continue|correct|replace|polish|revise|improve|change|clean(?: up)?|convert|proofread|tighten|trim|condense|clarify)"#
-        let noun = #"(?:text|selection|paragraphs?|sentences?|spelling|grammar|punctuation|typos?|wording|draft|e mail|email|message|reply|letter|note|document|code|mistakes?|errors?)"#
+        let noun = #"(?:text|selection|paragraphs?|sentences?|spelling|grammar|punctuation|typos?|wording|draft|e mail|email|message|reply|letter|note|document|code|mistakes?|errors?|parts?|lines?)"#
         let subject = #"(?:this|it|that|these|those|(?:all (?:of )?)?(?:(?:my|the|any) )?(?:(?:selected|highlighted) )?"# + noun + #")"#
-        let edit = opening + "(?:" + verb + " " + subject + #"|turn (?:this|that|it|the selection) into \w+|make (?:this|that|it|the text) (?:more|less|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
-        return words(request).range(of: edit, options: .regularExpression) != nil
+        let edit = opening + "(?:" + verb + " " + subject + #"|remove (?:the )?typos?|(?:turn|make) (?:this|that|it|the selection|these notes|those notes) into \w+|make (?:this|that|it|the text) (?:more|less|shorter|longer|clearer|simpler|formal|professional|concise|polite|friendly|readable|better|sound|a list|bullet points)\b|translate (?:to|into) \w+|(?:rewrite|rephrase|simplify|proofread|reword|shorten|polish)$)\b"#
+        return text.range(of: edit, options: .regularExpression) != nil
     }
 }

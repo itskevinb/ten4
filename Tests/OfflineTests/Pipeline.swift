@@ -173,21 +173,27 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    func testPhrases() {
-        for phrase in ["clean this up", "turn this into bullet points", "reword this", "simplify this",
-                       "rewrite my email", "shorten the email", "just fix this", "please can you rewrite this",
-                       "I want you to rewrite this", "fix all the typos", "translate to French", "convert this to JSON",
-                       "fix the typos", "Could you please clean up the draft?"] {
-            XCTAssertTrue(Selection.wantsEdit(phrase), phrase)
-            XCTAssertTrue(Selection.refers(phrase), phrase)
+    func testPhrases() throws {
+        let data = try String(contentsOfFile: "test-phrases/selection.tsv", encoding: .utf8)
+        for row in data.split(separator: "\n") {
+            let parts = row.components(separatedBy: "\t")
+            XCTAssertEqual(Selection.scope(parts[0]).rawValue, parts[1], parts[0])
         }
-        for phrase in ["explain this", "read that", "the selected text", "what I highlighted"] {
-            XCTAssertTrue(Selection.refers(phrase), phrase)
-            XCTAssertFalse(Selection.wantsEdit(phrase), phrase)
+    }
+
+    func testOptionalSelection() async {
+        let p = Pipeline()
+        p.copies = ["unrelated"]
+        for selection in [Highlight.empty, .selected(p.item), .unsupported] {
+            await p.run("Hey Claude, turn this song up", selection)
         }
-        for phrase in ["this week", "this afternoon", "this coming Friday", "what time is it?",
-                       "remind me that I have a meeting", "turn it off", "make it warmer"] {
-            XCTAssertFalse(Selection.refers(phrase), phrase)
-        }
+        XCTAssertEqual(p.copies, ["unrelated"])
+        await p.run("Hey Claude, explain this", .empty)
+        await p.run("Hey Claude, explain the text I have selected", .empty)
+        XCTAssertEqual(p.messages.count, 4)
+        XCTAssertFalse(p.messages.contains { $0.contains("selectedText") })
+        XCTAssertFalse(p.args.contains { $0.contains("--tools") })
+        await p.run("Hey Claude, explain the text I have selected", .selected(p.item))
+        XCTAssertTrue(p.messages.last?.contains("original") == true)
     }
 }
