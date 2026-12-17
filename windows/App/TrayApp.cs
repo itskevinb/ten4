@@ -19,7 +19,8 @@ sealed class TrayApp : ApplicationContext
     readonly Config config = Config.Load();
     readonly Hud hud = new();
     readonly NotifyIcon tray = new();
-    readonly Recorder recorder = new();
+    Task<Capture>? capture;
+    readonly SemaphoreSlim delivery = new(1, 1);
     readonly KeyHook keys;
     readonly Icon idleIcon = LoadIcon("idle"), listeningIcon = LoadIcon("listening"), workingIcon = LoadIcon("working");
     readonly System.Windows.Forms.Timer maxTimer = new() { Interval = MaxRecordingMs };
@@ -30,7 +31,7 @@ sealed class TrayApp : ApplicationContext
     int loadGeneration;
     CancellationTokenSource? loadCancel;
     readonly SemaphoreSlim loadLock = new(1, 1);
-    bool processing;              // between key release and the paste / Claude hand-off
+    int processing;              // between key release and the paste / Claude hand-off
     DateTime hudHeldUntil;        // a Claude reply stays readable
     bool runtimeFallbackDone;     // the NPU/GPU failed mid-dictation once; now on the CPU until the next pick
     Focus target;
@@ -70,9 +71,9 @@ sealed class TrayApp : ApplicationContext
         Log.Failed = () => Ui(() => hud.ShowText("Could not save history", 5));
 
         keys = new KeyHook();
-        keys.Pressed += Start;
-        keys.Released += () => _ = StopAndProcess();
-        keys.Cancelled += CancelRecording;
+        keys.Pressed += () => Ui(Start);
+        keys.Released += () => Ui(() => _ = StopAndProcess());
+        keys.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
         maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
         SystemEvents.SessionEnding += (_, _) => CrashMarkers.ReleaseAll();
@@ -153,7 +154,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// The HUD isn't showing something the user is waiting on (recording, transcribing, a Claude reply).
-    bool HudFree => !recorder.IsRecording && !stopping && !processing && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
+    bool HudFree => capture == null && !stopping && processing == 0 && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
 
     /// Swaps in a loaded transcriber unless a newer load superseded it. Logs what loaded and any fallback.
     bool Install(int gen, Transcriber t)
@@ -213,46 +214,62 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Recording
 
-    void Start()
+    async void Start()
     {
-        if (recorder.IsRecording || stopping) return;
+        if (capture != null || stopping)
+        {
+            hud.ShowText("Finishing the previous recording. Press again in a moment.", 3);
+            return;
+        }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         target = Paster.Current();
-        try { recorder.Start(); }
-        catch (Exception e) { hud.ShowText($"Mic error: {e.Message}", 4); return; }
+        var starting = capture = Task.Run(() => new Capture(new Recorder()));
         tray.Icon = listeningIcon;
         hud.ShowText("● Listening");
         maxTimer.Start();
+        try { await starting; }
+        catch (Exception e)
+        {
+            if (capture != starting) return;
+            capture = null;
+            maxTimer.Stop();
+            RestoreIcon();
+            hud.ShowText($"Mic error: {e.Message}", 4);
+        }
     }
 
-    void CancelRecording()
+    async Task StopAndProcess(bool discard = false)
     {
-        if (!recorder.IsRecording) return;
-        maxTimer.Stop();
-        recorder.Stop();
-        RestoreIcon();
-        hud.Hide();
-    }
-
-    async Task StopAndProcess()
-    {
-        if (!recorder.IsRecording || stopping) return;
-        processing = true;
-        try { await TranscribeAndDeliver(); }
-        finally { processing = false; }
-    }
-
-    async Task TranscribeAndDeliver()
-    {
+        if (capture == null || stopping) return;
+        var session = capture;
+        capture = null;
         maxTimer.Stop();
         stopping = true;
         var destination = target;
-        var frontApp = ForegroundApp(destination.Process);
         var released = Stopwatch.StartNew();
-        await Task.Delay(TimeSpan.FromSeconds(TailSeconds));
-        var samples = recorder.Stop();
-        stopping = false;
-        RestoreIcon();
+        processing++;
+        try
+        {
+            float[] samples;
+            try
+            {
+                if (!discard) await Task.Delay(TimeSpan.FromSeconds(TailSeconds));
+                var active = await session;
+                samples = await Task.Run(active.Finish);
+            }
+            finally { stopping = false; RestoreIcon(); }
+            if (discard) { hud.Hide(); return; }
+            await delivery.WaitAsync();
+            try { await TranscribeAndDeliver(samples, destination, released); }
+            finally { delivery.Release(); }
+        }
+        catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
+        finally { processing--; }
+    }
+
+    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released)
+    {
+        var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
         if (seconds < MinSeconds) { hud.Hide(); return; }
         hud.ShowText("Transcribing…");
@@ -286,7 +303,7 @@ sealed class TrayApp : ApplicationContext
         {
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
             if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
-            await RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice });
+            _ = RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice });
             return;
         }
         hud.Hide();
@@ -334,7 +351,7 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Helpers
 
-    void RestoreIcon() => tray.Icon = recorder.IsRecording ? listeningIcon : ClaudeAgent.Busy ? workingIcon : idleIcon;
+    void RestoreIcon() => tray.Icon = capture != null ? listeningIcon : ClaudeAgent.Busy ? workingIcon : idleIcon;
 
     void SetStatus(string s)
     {
@@ -380,6 +397,7 @@ sealed class TrayApp : ApplicationContext
 
     void Quit()
     {
+        _ = StopAndProcess(discard: true);
         loadCancel?.Cancel();
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();

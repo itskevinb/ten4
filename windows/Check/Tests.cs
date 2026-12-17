@@ -48,6 +48,25 @@ static class Tests
             Expect("rapid paste", "", lease.Original(1, () => "temporary"));
             Expect("intervening copy", "new", lease.Original(2, () => "new"));
             lease.Restore(2, _ => throw new Exception());
+            var fake = new FakeRecorder();
+            var recording = new Capture(fake);
+            var pending = recording.Finish();
+            Expect("await final packet", "False", pending.IsCompleted.ToString());
+            fake.Data([0, 1], 2);
+            fake.Done(null);
+            Expect("tail collected", "1", pending.Result.Length.ToString());
+            var next = new FakeRecorder();
+            var second = new Capture(next);
+            fake.Data([0, 1], 2);
+            next.Done(null);
+            Expect("late callback ignored", "0", second.Finish().Result.Length.ToString());
+            foreach (var failure in new[] { "start", "stop" })
+            {
+                var broken = new FakeRecorder { Failure = failure };
+                try { new Capture(broken).Finish().GetAwaiter().GetResult(); }
+                catch (IOException) { }
+                Expect($"dispose after {failure}", "True", broken.Disposed.ToString());
+            }
             Stitching();
             ConfigParsing();
             Expect("null integer", "0", Config.Parse("""{"speechThreads":null}""").SpeechThreads.ToString());
@@ -84,6 +103,22 @@ static class Tests
         }
         Console.WriteLine(failures == 0 ? "all passed" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    sealed class FakeRecorder : ICaptureDevice
+    {
+        public string? Failure;
+        public bool Disposed;
+        public Action<byte[], int> Data = null!;
+        public Action<Exception?> Done = null!;
+        public void Start(Action<byte[], int> data, Action<Exception?> done)
+        {
+            if (Failure == "start") throw new IOException();
+            Data = data;
+            Done = done;
+        }
+        public void Stop() { if (Failure == "stop") throw new IOException(); }
+        public void Dispose() => Disposed = true;
     }
 
     static void Expect(string name, string expected, string actual)
