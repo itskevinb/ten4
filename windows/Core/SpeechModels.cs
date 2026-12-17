@@ -20,14 +20,66 @@ public sealed record ModelFiles(string Dir, IReadOnlyList<string> Files, int App
             return info.Exists && info.Length > 0;
         });
 
+    const string Manifest = ".verified-sha256";
+
+    static string Digest(string path)
+    {
+        using var file = File.OpenRead(path);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
+    }
+
+    // Only record hashes after extraction from a verified publisher archive.
+    public void RecordExtraction(string stage)
+    {
+        string dir = PathIn(stage);
+        var hashes = Files.ToDictionary(f => Path.GetFileName(f), f => Digest(Path.Combine(dir, Path.GetFileName(f))));
+        File.WriteAllText(Path.Combine(dir, Manifest), System.Text.Json.JsonSerializer.Serialize(hashes));
+    }
+
+    internal void CheckAfterLoadFailure(string root)
+    {
+        try
+        {
+            string dir = PathIn(root);
+            var expected = Archive == null ? Sha256 :
+                System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(dir, Manifest)));
+            if (expected == null) return;
+            foreach (var f in Files)
+            {
+                string name = Path.GetFileName(f);
+                if (expected.TryGetValue(name, out var hash) && hash.Length == 64 && hash.All(Uri.IsHexDigit)
+                    && !Digest(Path.Combine(dir, name)).Equals(hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.WriteAllText(Path.Combine(dir, ".repair"), "");
+                    return;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            // An unreadable file or a legacy install without hashes is not proof of corruption.
+        }
+    }
+
     public void Publish(string stage, string modelsDir)
     {
         if (!Present(stage)) throw new InvalidDataException("Incomplete model extraction");
         if (Present(modelsDir)) return;
         var live = PathIn(modelsDir);
-        var quarantine = live + ".incomplete-" + Guid.NewGuid();
+        var quarantine = live + ".incomplete";
+        // Rotate only backups previously created by this installer.
+        if (Directory.Exists(quarantine))
+        {
+            if (!File.Exists(Path.Combine(quarantine, ".ten4-backup")))
+                throw new IOException("Move the existing incomplete model folder aside before repairing.");
+            Directory.Delete(quarantine, true);
+        }
         if (Directory.Exists(live)) Directory.Move(live, quarantine);
-        try { Directory.Move(PathIn(stage), live); }
+        try
+        {
+            if (Directory.Exists(quarantine)) File.WriteAllText(Path.Combine(quarantine, ".ten4-backup"), "");
+            Directory.Move(PathIn(stage), live);
+        }
         catch
         {
             if (Directory.Exists(quarantine) && !Directory.Exists(live)) Directory.Move(quarantine, live);

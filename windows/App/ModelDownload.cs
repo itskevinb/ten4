@@ -47,6 +47,7 @@ static class ModelDownload
                     using var file = File.OpenRead(archive);
                     using var bz = new BZip2InputStream(file);
                     TarFile.ExtractToDirectory(bz, modelsDir, overwriteFiles: true);
+                    files.RecordExtraction(modelsDir);
                 }, cancel);
             }
             finally { TryDelete(archive); }

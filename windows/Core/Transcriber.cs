@@ -145,11 +145,9 @@ public sealed class Transcriber : IDisposable
                 if (dev == "cpu")
                 {
                     try { return Start(() => new SherpaParakeet(dir, threads), m, dev, "CPU, sherpa-onnx", reason); }
-                    catch
+                    catch (Exception error) when (error is not OutOfMemoryException)
                     {
-                        // A legacy extraction may have stopped partway through a nonempty file.
-                        if (files.Archive != null && files.Present(modelsDir))
-                            File.WriteAllText(Path.Combine(dir, ".repair"), "");
+                        files.CheckAfterLoadFailure(modelsDir);
                         throw;
                     }
                 }

@@ -183,6 +183,22 @@ static class Tests
             foreach (var name in files.Files) File.WriteAllText(Path.Combine(files.PathIn(stage), name), "ok");
             files.Publish(stage, root.FullName);
             Expect("complete install", "True", files.Present(root.FullName).ToString());
+            files.CheckAfterLoadFailure(root.FullName);
+            Expect("legacy load failure preserves model", "True", files.Present(root.FullName).ToString());
+            files.RecordExtraction(root.FullName);
+            files.CheckAfterLoadFailure(root.FullName);
+            Expect("verified files survive load failure", "True", files.Present(root.FullName).ToString());
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                File.WriteAllText(Path.Combine(files.PathIn(root.FullName), files.Files[0]), "changed");
+                files.CheckAfterLoadFailure(root.FullName);
+                Expect("digest mismatch needs repair", "False", files.Present(root.FullName).ToString());
+                Directory.CreateDirectory(files.PathIn(stage));
+                foreach (var name in files.Files) File.WriteAllText(Path.Combine(files.PathIn(stage), name), "ok");
+                files.RecordExtraction(stage);
+                files.Publish(stage, root.FullName);
+            }
+            Expect("one backup", "1", Directory.GetDirectories(root.FullName, "*.incomplete*").Length.ToString());
             using var http = new HttpClient(new FakeHttp());
             try
             {
