@@ -76,7 +76,7 @@ sealed class TrayApp : ApplicationContext
             id = process.MainModule?.FileName;
         }
         catch (Exception) { }
-        knownApp = !string.IsNullOrWhiteSpace(id) && config.Error == null;
+        knownApp = !string.IsNullOrWhiteSpace(id) && config.LoadError == null;
         profile = config.DictationProfile(id);
         profiles.Enabled = id != null;
         profiles.DropDownItems.Clear();
@@ -141,7 +141,7 @@ sealed class TrayApp : ApplicationContext
         tray.Icon = idleIcon;
         tray.Text = "Ten4";
         tray.Visible = true;
-        if (config.Error != null) tray.ShowBalloonTip(10000, "Cannot load config.json", "Using defaults. Fix the file and restart.", ToolTipIcon.Warning);
+        if (config.LoadError != null) tray.ShowBalloonTip(10000, "Cannot load config.json", "Using defaults. Fix the file and restart.", ToolTipIcon.Warning);
         Log.Failed = () => Ui(() => hud.ShowText("Could not save history", 5));
 
         _ = Task.Run(() => Log.Maintain(config.HistoryDays));
@@ -178,7 +178,7 @@ sealed class TrayApp : ApplicationContext
 
     void SaveSettings()
     {
-        if (!config.Save()) hud.ShowText("Settings apply until restart only. " + config.Error, 8);
+        if (!config.Save()) hud.ShowText("Settings apply until restart only. " + config.SaveError, 8);
     }
 
     // MARK: Model

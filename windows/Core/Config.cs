@@ -48,7 +48,7 @@ public sealed class Config
     }
 
     public string? DictationProfile(string? executable) =>
-        string.IsNullOrWhiteSpace(executable) || Error != null ? "terminal" : Profile(executable);
+        string.IsNullOrWhiteSpace(executable) || LoadError != null ? "terminal" : Profile(executable);
 
     /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
     public string SpeechDevice { get; set; } = "auto";
@@ -81,7 +81,8 @@ public sealed class Config
 
     string? original;
     string? source;
-    [JsonIgnore] public string? Error { get; private set; }
+    [JsonIgnore] public string? LoadError { get; private init; }
+    [JsonIgnore] public string? SaveError { get; private set; }
 
     public static Config Load(string? path = null)
     {
@@ -101,7 +102,7 @@ public sealed class Config
             config.original = data;
             return config;
         }
-        catch (Exception e) { return new Config { source = path, Error = e.Message }; }
+        catch (Exception e) { return new Config { source = path, LoadError = e.Message }; }
     }
 
     /// Reads config.json text. A key set to null, or missing, gets its default (JSON null would otherwise land
@@ -157,10 +158,10 @@ public sealed class Config
             var data = ToJson();
             AtomicWrite(source, data, true);
             original = data;
-            Error = null;
+            SaveError = null;
             return true;
         }
-        catch (Exception e) { Error = e.Message; return false; }
+        catch (Exception e) { SaveError = e.Message; return false; }
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);

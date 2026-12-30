@@ -164,7 +164,12 @@ static class Tests
                 var loaded = Config.Load(settings);
                 Expect("atomic save", "True", loaded.Save().ToString());
                 File.WriteAllText(settings, "broken");
+                loaded.SetProfile("tool.exe", "technical");
                 Expect("external change protected", "False", loaded.Save().ToString());
+                Expect("save error distinct from load", "True", (loaded.LoadError == null && loaded.SaveError != null).ToString());
+                Expect("failed save keeps global", "global", loaded.DictationProfile("editor.exe") ?? "global");
+                Expect("failed save keeps profile", "technical", loaded.DictationProfile("tool.exe")!);
+                Expect("failed load stays local", "terminal", Config.Load(settings).DictationProfile("editor.exe")!);
             }
             finally { File.Delete(settings); }
             Markers();
