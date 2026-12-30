@@ -156,7 +156,6 @@ sealed class TrayApp : ApplicationContext
         keys.Gesture.Released += () => Ui(() => _ = StopAndProcess());
         keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
         maxTimer.Tick += (_, _) => { maxTimer.Stop(); keys.Gesture.Cutoff(); };
-        // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
         SystemEvents.SessionSwitch += (_, e) =>
         {
             if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
@@ -168,6 +167,7 @@ sealed class TrayApp : ApplicationContext
                     if (locked) _ = StopAndProcess(discard: true);
                 });
         };
+        // Shutting down mid-load is not a crash.
         SystemEvents.SessionEnding += (_, _) =>
         {
             CrashMarkers.ReleaseAll();
@@ -505,7 +505,11 @@ sealed class TrayApp : ApplicationContext
     {
         await Task.Yield(); // let the transcription slot go before any provider or UI wait
         bool Valid() => !flow.Cancelled && !locked && !quitting && capture == null && original.Input == keys.Gesture.Input;
-        if (!Valid()) { if (!flow.Cancelled && !locked && !quitting) hud.ShowText("Selection changed", 4); return; }
+        if (!Valid())
+        {
+            if (!flow.Cancelled && !locked && !quitting) hud.ShowText("Selection changed", 4);
+            return;
+        }
         async Task<string> Rewrite()
         {
             if (ClaudeAgent.Busy) throw new InvalidOperationException();

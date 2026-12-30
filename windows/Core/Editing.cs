@@ -8,6 +8,9 @@ public sealed record Highlight(string Text, int Offset, long Input)
     public static bool Editable(bool enabled, bool password, object? readOnly, bool valueReadOnly) =>
         enabled && !password && readOnly is false && !valueReadOnly;
 
+    public static bool Stable(string text, int offset, string latestText, int latestOffset, object? readOnly) =>
+        readOnly is false && text == latestText && offset == latestOffset;
+
     public bool Matches(Highlight? current) => this == current && Offset >= 0 && Text.Length is > 0 and <= 20000;
 }
 

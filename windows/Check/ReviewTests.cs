@@ -8,6 +8,14 @@ static class ReviewTests
         Task<bool> Valid() => Task.FromResult(true);
         Task<Focus> Current() => Task.FromResult(target);
         bool Never() => throw new Exception("unexpected injection");
+        foreach (char c in "\r\n\t\0\b\u001b\u007f\u0085\u2028\u2029")
+        {
+            var blocked = await PasteCheck.Send("a" + c + "b", target,
+                () => throw new Exception("unexpected read"), Never, Valid, Never);
+            expect("never inject controls", "CopyOnly", blocked.ToString());
+        }
+        expect("plain Unicode", "Attempted", (await PasteCheck.Send("résumé", target,
+            Current, () => true, Valid, () => true)).ToString());
         foreach (var changed in new Focus[] { default, new(0, 2, 3), new(4, 2, 3), new(1, 4, 3),
                     new(1, 2, 4), new(1, 2, 3, "other"), new(1, 2, 3, null, true) })
         {
@@ -122,11 +130,11 @@ static class ReviewTests
         keys.Cutoff();
         expect("cutoff once, shortcut and lost release discarded", "3/1/2", $"{starts}/{deliveries}/{discarded}");
 
-        foreach (char c in "\r\n\t\0\b\u001b\u007f\u0085\u2028\u2029")
-            expect("never inject controls", "CopyOnly", PasteCheck.Type("a" + c + "b", () => throw new Exception()).ToString());
-        expect("plain Unicode", "Attempted", PasteCheck.Type("résumé", () => true).ToString());
         foreach (var attribute in new object?[] { null, new object(), true })
             expect("uncertain or read only", "False", Highlight.Editable(true, false, attribute, false).ToString());
+        expect("same text moved during read", "False", Highlight.Stable("a", 1, "a", 2, false).ToString());
+        expect("same offset changed during read", "False", Highlight.Stable("a", 1, "b", 1, false).ToString());
+        expect("became read only", "False", Highlight.Stable("a", 1, "a", 1, true).ToString());
         expect("disabled", "False", Highlight.Editable(false, false, false, false).ToString());
         expect("secret", "False", Highlight.Editable(true, true, false, false).ToString());
         expect("value read only", "False", Highlight.Editable(true, false, false, true).ToString());

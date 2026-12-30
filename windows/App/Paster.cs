@@ -19,7 +19,8 @@ static class Paster
         return PasteCheck.Send(text, target, Current, unchanged,
             async () => original == null || original.Matches(await Selection(target, original.Input)),
             () => (target with { Field = null }).Matches(Native()) &&
-                GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
+                GetAsyncKeyState(0x10) >= 0 && GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
+                GetAsyncKeyState(0x5B) >= 0 && GetAsyncKeyState(0x5C) >= 0 &&
                 SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
     }
 
@@ -46,9 +47,10 @@ static class Paster
     {
         try
         {
-            if (target.Field == null || !target.Matches(ReadFocus())) return null;
+            if (string.IsNullOrEmpty(target.Field) || !target.Matches(ReadFocus())) return null;
             var field = AutomationElement.FocusedElement;
-            if (field == null || field.Current.IsPassword || string.Join(".", field.GetRuntimeId()) != target.Field ||
+            if (field == null || !field.Current.HasKeyboardFocus || field.Current.IsPassword ||
+                field.Current.ProcessId != target.Process || string.Join(".", field.GetRuntimeId()) != target.Field ||
                 !field.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) return null;
             var document = (TextPattern)pattern;
             var ranges = document.GetSelection();
@@ -60,10 +62,19 @@ static class Paster
                 return null;
             var text = range.GetText(20001);
             if (text.Length is 0 or > 20000) return null;
-            var prefix = document.DocumentRange;
-            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
-            var offset = prefix.GetText(100001).Length;
+            int Offset(TextPatternRange selection)
+            {
+                var prefix = document.DocumentRange;
+                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selection, TextPatternRangeEndpoint.Start);
+                return prefix.GetText(100001).Length;
+            }
+            var offset = Offset(range);
             if (offset > 100000 || !target.Matches(ReadFocus())) return null;
+            // Ranges may follow live edits, so compare numeric offsets too.
+            var latest = document.GetSelection();
+            if (latest.Length != 1 || !range.Compare(latest[0]) ||
+                !Highlight.Stable(text, offset, latest[0].GetText(20001), Offset(latest[0]),
+                    latest[0].GetAttributeValue(TextPattern.IsReadOnlyAttribute))) return null;
             return new(text, offset, input);
         }
         catch (Exception) { return null; }

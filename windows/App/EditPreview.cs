@@ -27,7 +27,7 @@ sealed class EditPreview : Form
         foreach (var action in EditFlow.Choices(text))
         {
             var button = new Button { Text = action.ToString(), AutoSize = true };
-            button.Click += (_, _) => answer.TrySetResult(action);
+            button.Click += (_, _) => { if (answer.TrySetResult(action)) Hide(); };
             actions.Controls.Add(button);
         }
         var scroll = new Panel { AutoScroll = true, Dock = DockStyle.Fill };

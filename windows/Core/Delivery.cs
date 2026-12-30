@@ -18,18 +18,15 @@ public static class PasteCheck
     public static bool CanType(string text) => text.Length > 0 &&
         !text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
 
-    public static Delivery Type(string text, Func<bool> inject) =>
-        !CanType(text) ? Delivery.CopyOnly : inject() ? Delivery.Attempted : Delivery.Failed;
-
     // Re-check input on the caller's UI context after every asynchronous boundary.
     public static async Task<Delivery> Send(string text, Focus target, Func<Task<Focus>> current,
         Func<bool> unchanged, Func<Task<bool>> verify, Func<bool> inject)
     {
         if (!CanType(text)) return Delivery.CopyOnly;
         if (!unchanged() || !target.Matches(await current()) || !unchanged() ||
-            !await verify() || !unchanged() || !target.Matches(await current()) || !unchanged())
+            !target.Matches(await current()) || !unchanged() || !await verify() || !unchanged())
             return Delivery.Withheld;
-        return Type(text, inject);
+        return inject() ? Delivery.Attempted : Delivery.Failed;
     }
 }
 
