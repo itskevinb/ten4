@@ -37,13 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var polish = Claude.polish
     var performQuick = QuickCommands.run
     lazy var recognize = transcriber.recognize
-    lazy var paster = Paster(hotkeys: hotkeys)
+    lazy var paster = Paster()
     lazy var sendPaste = paster.paste
-    var focusReader = FocusReader()
+    var focusReader = FocusReader(windowNumber: FocusReader.uniqueWindow)
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
-    var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
-    lazy var copySelection = paster.copySelection
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -197,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
+        target.inputAtStart = hotkeys.lastInput
         highlight = (mode == .agent || !config.disableWake) && !target.controlUnavailable ? snapshot(target.control) : .empty
         activeMode = mode
         setIcon(recording: true)
@@ -425,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// when nothing was typed or clicked since the last paste (so a fresh prompt or moved cursor
     /// doesn't start with a stray space). Ten4's own ⌘V lands just after the paste, hence the grace.
     private func joinedToPreviousPaste(_ text: String, target: Focus) -> String {
-        guard let last = lastPaste, last.target.sameApp(target) == true,
+        guard let last = lastPaste, last.target.matches(target),
               Date().timeIntervalSince(last.at) < 120,
               hotkeys.lastInput < last.at.addingTimeInterval(0.3),
               let end = last.text.last, !end.isWhitespace,
@@ -435,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Pastes only if the app that was in front when recording started is still in front;
-    /// otherwise leaves the text on the clipboard so nothing lands in the wrong window.
+    /// otherwise keeps the text in memory so nothing lands in the wrong window.
     private func paste(_ text: String, rec: Record, released: Date, slot: DeliveryOrder.Slot, target: Focus, source: String) async -> Record {
         await slot.wait()
         defer { slot.finish() }
@@ -446,7 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, target: target)
             let delivery = sendPaste(out) {
-                target.matches(self.currentFocus()) { ElementID.liveTextField(self.readRole($0)) }
+                target.matches(self.currentFocus())
             }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
@@ -509,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
-            case .unsupported: highlight = try? await readByCopy(target)
+            case .unsupported: highlight = nil
             }
             if highlight == nil && scope.needsText {
                 await MainActor.run {
@@ -570,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     rec.pasted = await MainActor.run {
                         let result = sendPaste(final) { false }
-                        let message = result == .copied ? "Suggested edit copied to the clipboard." : result.rawValue
+                        let message = result.rawValue
                         hud.show(message, seconds: 6)
                         return message
                     }
@@ -591,33 +590,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func readByCopy(_ target: Focus) async throws -> Selection? {
-        let input = hotkeys.lastInput
-        guard target.confirmedWindow(currentFocus()),
-              let text = try await copySelection({
-                  self.hotkeys.lastInput == input && target.confirmedWindow(self.currentFocus())
-              }), !text.isEmpty else { return nil }
-        return Selection(text: text, range: nil, copied: true)
-    }
-
     @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
-        let input = hotkeys.lastInput
-        let check: Selection?
-        do { check = selection.copied ? try await readByCopy(target) : nil }
-        catch {
-            paster.lastResult = text
-            hud.show("Clipboard changed. Use Copy last result in the menu.", seconds: 5)
-            return Delivery.failed.rawValue
-        }
         let result = sendPaste(text) {
-            guard self.hotkeys.lastInput == input else { return false }
             let now = self.currentFocus()
-            if selection.copied {
-                guard target.confirmedWindow(now), let check else { return false }
-                return selection.text.utf8.elementsEqual(check.text.utf8)
-            }
-            guard target.matches(now), target.control != nil, target.control == now.control,
-                  case .selected(let current) = self.snapshot(now.control) else { return false }
+            guard target.confirmedWindow(now), let control = now.control,
+                  case .selected(let current) = self.snapshot(control),
+                  target.inputAtStart.map({ $0 == self.hotkeys.lastInput }) ?? true else { return false }
             return selection.unchanged(current)
         }
         hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)

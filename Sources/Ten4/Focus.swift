@@ -19,21 +19,22 @@ struct Target<Element: Equatable> {
     }
 
     func confirmedWindow(_ other: Self) -> Bool {
-        !controlUnavailable && !other.controlUnavailable && sameApp(other) == true &&
-            pid == other.pid && window != nil && window == other.window &&
-            (control == nil || control == other.control)
+        matches(other) && window != nil
     }
 
-    func matches(_ other: Self, isText: (Element) -> Bool = { _ in true }) -> Bool {
-        if other.overlaysOnly { return false }
-        let same = sameApp(other)
-        if same == false { return false }
-        // AX elements from different processes cannot establish a window switch.
-        if let pid, let current = other.pid, pid != current { return same == true }
-        if let window, let current = other.window, window != current { return false }
-        if let control, let current = other.control, control != current, isText(control), isText(current) { return false }
-        return true
+    func matches(_ other: Self) -> Bool {
+        guard !overlaysOnly, !other.overlaysOnly, !controlUnavailable, !other.controlUnavailable,
+              let pid, pid > 0, pid == other.pid, sameApp(other) != false,
+              workspacePID == nil || other.workspacePID == nil || workspacePID == other.workspacePID,
+              window == other.window, control == other.control else { return false }
+        // A stable window can suffice when neither observation exposes a field.
+        return window != nil || (windowNumber != nil && windowNumber == other.windowNumber)
     }
+
+    var windowNumber: Int?
+    var bundleID: String?
+    var inputAtStart: Date?
+
 }
 
 struct ElementID: Equatable {
@@ -98,6 +99,17 @@ struct FocusReader {
         return values as? [AnyObject]
     }
 
+    var windowNumber: (pid_t) -> Int? = { _ in nil }
+
+    static func uniqueWindow(_ pid: pid_t) -> Int? {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let matches = windows.filter {
+            $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
+        }
+        return matches.count == 1 ? matches[0][kCGWindowNumber as String] as? Int : nil
+    }
+
     func frontmost() -> App? { usable(workspace()) }
 
     private func usable(_ app: App?) -> App? {
@@ -119,13 +131,18 @@ struct FocusReader {
         if let before, before.pid != app.pid, front?.pid == app.pid {
             return (before.name, inspect(before.pid, workspacePID: before.pid, fromWorkspace: true))
         }
-        return (app.name ?? (app.pid == front?.pid ? front?.name : nil),
-                inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil))
+        var result = inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil)
+        result.bundleID = app.bundleID
+        if let front, front.pid != app.pid { result.controlUnavailable = true }
+        return (app.name ?? front?.name, result)
     }
 
     private func inspect(_ pid: pid_t, workspacePID: pid_t?, fromWorkspace: Bool) -> Focus {
         var target = Focus(pid: pid, workspacePID: workspacePID, fromWorkspace: fromWorkspace)
-        guard let results = attributes(AXUIElementCreateApplication(pid)), results.count == 2 else { return target }
+        guard let results = attributes(AXUIElementCreateApplication(pid)), results.count == 2 else {
+            target.windowNumber = windowNumber(pid)
+            return target
+        }
         let control = ElementID.identify(results[1])
         var error = AXError.failure
         if CFGetTypeID(results[1]) == AXValueGetTypeID() {
@@ -133,6 +150,7 @@ struct FocusReader {
         }
         let unavailable = control == nil && error != .noValue && error != .attributeUnsupported
         target.window = ElementID.identify(results[0])
+        if target.window == nil { target.windowNumber = windowNumber(pid) }
         target.control = control
         target.controlUnavailable = unavailable
         return target

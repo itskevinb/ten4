@@ -83,17 +83,17 @@ final class DeliveryTests: XCTestCase {
     }
 
     func testFocus() {
+        XCTAssertNil(QuickCommands.match("what is this?", highlight: .unsupported))
         let target = Target(pid: 1, window: 2, control: 3)
         XCTAssertFalse(target.matches(.init(pid: 2)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 4)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 2, control: 5)))
-        XCTAssertTrue(target.matches(.init(pid: 1, window: 2)))
-        XCTAssertTrue(target.matches(.init(pid: 1)))
+        XCTAssertFalse(target.matches(.init(pid: 1, window: 2)))
+        XCTAssertFalse(target.matches(.init(pid: 1)))
         XCTAssertFalse(target.confirmedWindow(.init(pid: 1, window: 2, control: 3, controlUnavailable: true)))
         let redraw = Target(pid: 1, window: 2, control: 5)
-        XCTAssertTrue(target.matches(redraw) { $0 != 3 })
-        XCTAssertTrue(target.matches(redraw) { $0 != 5 })
-        XCTAssertFalse(target.matches(redraw) { _ in true })
+        XCTAssertFalse(target.matches(redraw))
+        XCTAssertTrue(Target<Int>(pid: 1, window: 2).matches(.init(pid: 1, window: 2)))
     }
 
     func testDelivery() {
@@ -105,7 +105,7 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(Hotkeys.isUserKey(Paster.eventTag))
         XCTAssertTrue(Hotkeys.isUserKey(nil))
         XCTAssertTrue(Hotkeys.isUserKey(0))
-        XCTAssertEqual(Delivery.send(validate: { false }, owned: { true }, inject: { XCTFail(); return true }), .copied)
+        XCTAssertEqual(Delivery.send(validate: { false }, owned: { true }, inject: { XCTFail(); return true }), .withheld)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { false }, inject: { XCTFail(); return true }), .failed)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { false }), .failed)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { true }), .attempted)

@@ -58,7 +58,7 @@ read this to me	optional
 what's wrong with this	optional
 what do you think of this	optional
 is this correct	optional
-what is this	optional
+what is this	required
 help me rewrite this	optional
 okay rewrite this	optional
 what does this track do in the code	optional

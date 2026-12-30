@@ -54,24 +54,17 @@ final class Hotkeys {
 
     static func isUserKey(_ tag: Int64?) -> Bool { tag != Paster.eventTag }
 
-    // During Copy, ordinary typing cancels an edit but a shortcut or click
-    // may also indicate that the next pasteboard write belongs to the user.
-    var duringCopy: ((_ possibleCopy: Bool) -> Void)?
-
-    func keyDown(tag: Int64?, shortcut: Bool = false) {
+    func keyDown(tag: Int64?) {
         guard Self.isUserKey(tag) else { return }
-        duringCopy?(shortcut)
         lastInput = Date()
         otherKeyPressed()
     }
 
     func handleKey(_ event: NSEvent) {
-        keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData),
-                shortcut: !event.modifierFlags.intersection([.command, .control]).isEmpty)
+        keyDown(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData))
     }
 
     func mouseDown() {
-        duringCopy?(true)
         lastInput = Date()
     }
 

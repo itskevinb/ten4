@@ -8,7 +8,6 @@ struct Selection {
     static let maxLength = 20_000
     let text: String
     let range: NSRange?
-    var copied = false
     var tooLong: Bool { text.count > Self.maxLength }
 
     static func classify(status: AXError, text: String?, range: NSRange?) -> Highlight {
@@ -27,6 +26,17 @@ struct Selection {
             var r = CFRange()
             if AXValueGetValue(value as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0 {
                 range = NSRange(location: r.location, length: r.length)
+            }
+        }
+        // Some editors expose AXStringForRange but no AXSelectedText.
+        // Never synthesize Copy: its asynchronous result has no ownership token.
+        if status != .success, let range, range.length > 0, range.length <= maxLength,
+           let parameter = control.attribute(kAXSelectedTextRangeAttribute) {
+            var result: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(control.element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                          parameter, &result) == .success, let text = result as? String,
+               text.utf16.count == range.length {
+                return .selected(Self(text: text, range: range))
             }
         }
         return classify(status: status, text: value as? String, range: range)
@@ -56,6 +66,7 @@ struct Selection {
         func has(_ pattern: String) -> Bool {
             text.range(of: pattern, options: .regularExpression) != nil
         }
+        if ["what is this", "what s this"].contains(text) { return .required }
         let explicit = has(#"\b(?:selection|(?:selected|highlighted) \w+|i (?:(?:have|ve) )?(?:selected|highlighted))\b"#)
             && !has(#"\b(?:make a selection|natural selection|selection of)\b"#)
         if !explicit {
