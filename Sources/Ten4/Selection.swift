@@ -50,10 +50,9 @@ struct Selection {
     var tooLong: Bool { text.count > Self.maxLength }
 
     static func classify(status: AXError, text: String?, range: NSRange?) -> Highlight {
-        if range?.length == 0 { return .empty }
         guard status == .success, let text else { return .unsupported }
-        if text.isEmpty { return range == nil ? .empty : .unsupported }
         if let range, range.length != text.utf16.count { return .unsupported }
+        if text.isEmpty { return .empty }
         return .selected(Self(text: text, range: range))
     }
 
