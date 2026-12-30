@@ -45,7 +45,7 @@ sealed class TrayApp : ApplicationContext
         var version = typeof(TrayApp).Assembly.GetName().Version?.ToString(3);
         var actual = transcriber?.Device switch
         {
-            "cpu" => "CPU · sherpa-onnx",
+            "cpu" => transcriber.DeviceDetail,
             "npu" => "NPU encoder + CPU · OpenVINO",
             "gpu" => "GPU encoder + CPU · OpenVINO",
             _ => "Unknown"
@@ -387,8 +387,15 @@ sealed class TrayApp : ApplicationContext
             using var lease = t.Lease();
             var token = loadCancel!.Token;
             var generation = loadGeneration;
-            var (raw, cpu) = await Task.Run(() => t.Recognize(samples,
-                () => t.LocalCpu(config.ModelsDir, config.SpeechThreads), token));
+            var (raw, cpu) = await Task.Run(() => t.Recognize(samples, () =>
+            {
+                Ui(() =>
+                {
+                    if (!token.IsCancellationRequested && capture == null)
+                        hud.ShowText("Accelerator failed. Preparing this model on the local CPU…", 8);
+                });
+                return t.LocalCpu(config.ModelsDir, config.SpeechThreads);
+            }, token));
             if (cpu != null)
             {
                 if (token.IsCancellationRequested) { cpu.Dispose(); return; }
@@ -405,8 +412,8 @@ sealed class TrayApp : ApplicationContext
         catch (Exception e)
         {
             runtimeFailure = speechDevice == "cpu" || e is ModelSwitchedException
-                ? "Recognition failed" : "Accelerator failed. Local CPU retry unavailable or failed.";
-            hud.ShowText(runtimeFailure, 6);
+                ? "Recognition failed" : "Local CPU retry unavailable or failed. Choose Speech model → CPU to prepare it, then dictate again.";
+            hud.ShowText(runtimeFailure, 10);
             Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, Text = "", Error = runtimeFailure, SpeechModel = speechModel, SpeechDevice = speechDevice });
             return;
         }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using SherpaOnnx;
 
 namespace Ten4;
@@ -271,12 +272,24 @@ public sealed class Transcriber : IDisposable
 
     // Runtime recovery is strictly local. The normal loader can download files
     // or substitute another model, so it is deliberately not used here.
-    public Transcriber LocalCpu(string directory, int threads)
+    public Transcriber LocalCpu(string directory, int threads) =>
+        LocalCpu(directory, RuntimeInformation.OSArchitecture == Architecture.X64,
+            path => new SherpaParakeet(path, threads),
+            path => new OpenVinoParakeet(path, "CPU", forceStatic: true, cpuF32: true));
+
+    internal Transcriber LocalCpu(string directory, bool nativeX64,
+        Func<string, ISpeechEngine> sherpa, Func<string, ISpeechEngine> openVino)
     {
-        var files = Model.Sherpa;
-        if (!files.Present(directory)) throw new Ten4Exception("CPU model isn't cached");
-        return Start(() => new SherpaParakeet(files.PathIn(directory), threads),
-            Model, "cpu", "CPU, sherpa-onnx", $"{Device.ToUpperInvariant()} failed during recognition");
+        var reason = $"{Device.ToUpperInvariant()} failed during recognition";
+        if (Model.Sherpa.Present(directory))
+            return Start(() => sherpa(Model.Sherpa.PathIn(directory)), Model, "cpu", "CPU, sherpa-onnx", reason);
+
+        // Default NPU installs already have an OpenVINO model and CPU plugin.
+        // Avoid the known native compiler crash under Windows ARM emulation.
+        if (nativeX64 && Model.Accelerated.Present(directory))
+            return Start(() => openVino(Model.Accelerated.PathIn(directory)), Model, "cpu", "CPU, OpenVINO", reason);
+
+        throw new Ten4Exception("No compatible CPU model cached");
     }
 
     public (string Text, Transcriber? Replacement) Recognize(float[] samples,

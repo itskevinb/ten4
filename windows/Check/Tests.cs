@@ -304,6 +304,41 @@ static class Tests
 
     static void Recovery()
     {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var model = SpeechModels.V2;
+            var files = model.Accelerated;
+            Directory.CreateDirectory(files.PathIn(root.FullName));
+            foreach (var name in files.Files)
+                File.WriteAllText(Path.Combine(files.PathIn(root.FullName), Path.GetFileName(name)), "fixture");
+            using var engine = new Transcriber(new Stub(_ => throw new IOException()), model, "npu", "", null, 0);
+            float[] audio = new float[16000];
+            int routed = 0;
+            try
+            {
+                var cpu = new Stub(input => ReferenceEquals(input, audio) ? "recovered" : "warmup");
+                var result = engine.Recognize(audio, () => engine.LocalCpu(root.FullName, true,
+                    _ => throw new Exception("no sherpa files"), path =>
+                    {
+                        Expect("same model directory", files.PathIn(root.FullName), path);
+                        return cpu;
+                    }), default);
+                Expect("active CPU backend", "CPU, OpenVINO", result.Replacement!.DeviceDetail);
+                using var replacement = result.Replacement;
+                if (result.Text == "recovered" && replacement?.Model == model) routed++;
+            }
+            catch (Ten4Exception) { }
+            Expect("accelerator-only install recovers on CPU", "1", routed.ToString());
+            try
+            {
+                engine.LocalCpu(root.FullName, false, _ => throw new Exception(), _ => throw new Exception());
+                Expect("emulated CPU", "refused", "opened");
+            }
+            catch (Ten4Exception) { Expect("emulated CPU", "refused", "refused"); }
+        }
+        finally { root.Delete(true); }
+
         foreach (var failure in new[] { "resume", "missing", "cancel", "load", "retry", "superseded" })
         {
             using var stop = new CancellationTokenSource();
