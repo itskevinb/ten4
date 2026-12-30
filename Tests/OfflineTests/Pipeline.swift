@@ -182,14 +182,17 @@ final class PipelineTests: XCTestCase {
     }
 
     func testReviewHelpers() async {
-        for change in ["stable", "owner", "foreign", "field", "workspace", "bundle", "missing"] {
+        let unrelated = Target(pid: 73, window: 1, control: 2, workspacePID: 71, bundleID: "org.document")
+        XCTAssertFalse(unrelated.matches(unrelated))
+        XCTAssertNil(unrelated.destinationPID)
+        for change in ["stable", "owner", "foreign", "field", "workspace", "bundle", "replaced", "missing"] {
             var end = false
             let reader = FocusReader(workspace: {
                 .init(pid: end && change == "workspace" ? 45 : 41, name: "Editor", bundleID: "org.editor",
                       bundleURL: URL(fileURLWithPath: "/Example.app"))
             }, accessibility: {
                 let nested = URL(fileURLWithPath: "/Example.app/Contents/Support/Helper.app")
-                return (.success, .init(pid: 42, name: "Helper", bundleID: "org.helper",
+                return (.success, .init(pid: 42, name: "Helper", bundleID: end && change == "replaced" ? "org.other" : "org.helper",
                                         bundleURL: end && change == "bundle" ? nil : nested))
             }, attributes: { app in
                 if change == "missing" { return nil }
@@ -492,7 +495,7 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    func testIgnoreLoginWindowDuringStart() async {
+    func testWithholdAfterLoginWindowDuringStart() async {
         var recording = false
         let p = Pipeline(reader: FocusReader(workspace: {
             recording ? .init(pid: 11, name: "Editor", bundleID: "org.editor") : .init(pid: 42, name: "loginwindow")
@@ -500,7 +503,8 @@ final class PipelineTests: XCTestCase {
         let (name, target) = p.app.beginCapture { recording = true }
         XCTAssertEqual(name, "Editor")
         await p.process("sample", name, target)
-        XCTAssertEqual(p.sent, ["sample"])
+        XCTAssertTrue(p.sent.isEmpty)
+        XCTAssertEqual(p.withheld, ["sample"])
     }
 
     func testIgnoreLoginWindowAndBackgroundSelf() async {

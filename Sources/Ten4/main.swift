@@ -211,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let input = hotkeys.lastInput
         try record()
         var captured = focusReader.current(before: before)
+        if before == nil { captured.1.controlUnavailable = true }
         captured.1.inputAtStart = input
         return captured
     }
@@ -899,7 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.submenu = sub
         menu.addItem(speech)
         menu.addItem(.separator())
-        if let id = target.bundleID, !id.isEmpty {
+        if target.identified, let id = target.bundleID, !id.isEmpty {
             let item = NSMenuItem(title: "Dictation profile · " + id, action: nil, keyEquivalent: "")
             let choices = NSMenu()
             for name in ["Global"] + Profile.allCases.map({ $0.rawValue }) {

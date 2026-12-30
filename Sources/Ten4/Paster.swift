@@ -22,7 +22,7 @@ enum Delivery: String {
     }
 
     case attempted
-    case withheld = "Target changed. Use Copy last result in the menu."
+    case withheld = "Cannot verify destination. Use Copy last result in the menu."
     case unreadable = "Cannot preserve all clipboard formats. Use Copy last result when ready."
     case failed = "Paste failed. Use Copy last result in the menu."
 }

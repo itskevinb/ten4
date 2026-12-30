@@ -6,6 +6,8 @@ struct Target<Element: Equatable> {
     var control: Element?
     var controlUnavailable = false
     var workspacePID: pid_t?
+    // Set only after validating embedding, AX ownership and both observations.
+    var helperBundleID: String?
     var fromWorkspace = false
     var overlaysOnly = false
 
@@ -13,21 +15,25 @@ struct Target<Element: Equatable> {
         matches(other) && window != nil
     }
 
-    // Only the process owning the checked AX field may receive the key.
     func recordingProfile(_ config: Config) -> Profile? {
         identified ? config.profile(bundleID) : nil
     }
 
+    // Only the process owning the checked AX field may receive the key.
     var destinationPID: pid_t? { identified ? pid : nil }
     var identified: Bool {
         guard let pid, pid > 0, let bundleID, !bundleID.isEmpty else { return false }
+        if let workspacePID, workspacePID != pid {
+            guard workspacePID > 0, helperBundleID != nil, window != nil, control != nil else { return false }
+        } else if helperBundleID != nil { return false }
         return !controlUnavailable && !overlaysOnly && !fromWorkspace &&
             (window != nil || windowNumber != nil)
     }
 
     func matches(_ other: Self) -> Bool {
         identified && other.identified && pid == other.pid && bundleID == other.bundleID &&
-            workspacePID == other.workspacePID && window == other.window &&
+            workspacePID == other.workspacePID && helperBundleID == other.helperBundleID &&
+            window == other.window &&
             windowNumber == other.windowNumber && control == other.control
     }
 
@@ -137,7 +143,7 @@ struct FocusReader {
         }
 
         // The workspace must corroborate a switch while the recorder started.
-        if let before, let front, before.pid != front.pid {
+        if let before, let front, before.pid != front.pid || before.bundleID != front.bundleID {
             var original = inspect(before.pid, workspacePID: before.pid, fromWorkspace: true)
             original.bundleID = before.bundleID
             original.controlUnavailable = true
@@ -155,6 +161,7 @@ struct FocusReader {
                   let reported = attributes(AXUIElementCreateApplication(front.pid)), reported.count == 2,
                   ElementID.identify(reported[0]) == window, ElementID.identify(reported[1]) == field
             else { return (nil, result) }
+            result.helperBundleID = axID
         } else if axID != id { return (nil, result) }
         result.bundleID = id
         return (front.name, result)
