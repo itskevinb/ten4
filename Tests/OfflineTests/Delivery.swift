@@ -50,17 +50,17 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(recorder.interrupted)
     }
 
-    @MainActor func testPermission() async {
+    @MainActor func testPreview() async {
         let job = Claude.begin()
         defer { Claude.end(job) }
-        let timeout = await ToolPermission().ask(job, timeout: 0.01) { _ in }
-        XCTAssertFalse(timeout)
-        let allowed = await ToolPermission().ask(job) { panel in
-            DispatchQueue.main.async { panel.allow(); panel.cancel() }
+        let timeout = await EditPreview().ask(job, timeout: 0.01) { _, _ in }
+        XCTAssertEqual(timeout, .cancel)
+        let applied = await EditPreview().ask(job) { panel, _ in
+            DispatchQueue.main.async { panel.apply(); panel.cancel() }
         }
-        XCTAssertTrue(allowed)
-        let cancelled = await ToolPermission().ask(job) { _ in Claude.cancelAgent() }
-        XCTAssertFalse(cancelled)
+        XCTAssertEqual(applied, .apply)
+        let cancelled = await EditPreview().ask(job) { _, _ in Claude.cancelAgent() }
+        XCTAssertEqual(cancelled, .cancel)
     }
 
     func testChildDeadline() async {

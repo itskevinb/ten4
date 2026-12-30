@@ -54,14 +54,13 @@ private final class Pipeline: @unchecked Sendable {
     var replies = [String]()
     var sent = [String]()
     var withheld = [String]()
-    var allowed = false
 
     init(reader: FocusReader? = nil) {
         app.hud = screen
         app.performQuick = { _ in "fake transport" }
         app.append = { _ in }
         app.polish = { text, _, _ in text }
-        app.confirm = { [unowned self] _ in allowed }
+        app.preview = { _, _ in .apply }
         if var reader {
             reader.windowNumber = { _ in 123 }
             app.focusReader = reader
@@ -393,12 +392,12 @@ final class PipelineTests: XCTestCase {
 
     func testDictationAndVoiceStopWhileWaiting() async {
         let p = Pipeline()
-        let visible = expectation(description: "waiting for tool permission")
-        p.replies = [Claude.escalate]
-        p.app.confirm = { job in
-            await ToolPermission().ask(job, timeout: 2) { _ in visible.fulfill() }
+        let visible = expectation(description: "waiting for preview")
+        p.replies = [Claude.replaceMarker + "new"]
+        p.app.preview = { job, _ in
+            await EditPreview().ask(job, timeout: 2) { _, _ in visible.fulfill() }
         }
-        let asking = Task { await p.run("Hey Claude, explain this", .selected(p.item)) }
+        let asking = Task { await p.run("Hey Claude, rewrite this", .selected(p.item)) }
         await fulfillment(of: [visible], timeout: 1)
         await p.run("still working")
         await p.run("Hey Claude, stop")
@@ -416,11 +415,26 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(p.messages.first?.contains("original") == true)
         XCTAssertTrue(p.args.first?.contains("--strict-mcp-config") == true)
         XCTAssertEqual(p.args.first.map { Array($0.prefix(3)) }, ["-p","--tools",""])
-        p.replies = [Claude.escalate, "done"]
-        p.allowed = true
-        await p.run("Hey Claude, explain this", .selected(p.item))
-        XCTAssertEqual(p.messages.count, 3)
-        XCTAssertFalse(p.args.last?.contains("--tools") ?? true)
+        XCTAssertTrue(p.screen.messages.last?.contains("disabled") == true)
+    }
+
+    func testLocalCommandsAndPreview() async {
+        for (edit, expected) in [(LocalEdit.uppercase, "A  B\nC"), (.spaces, "a b\nc"),
+                                 (.bullets, "• a  b\n• c"), (.numbers, "1. a  b\n2. c")] {
+            let p = Pipeline()
+            let item = Selection(text: "a  b\nc", range: NSRange(location: 0, length: 6))
+            p.app.snapshot = { _ in .selected(item) }
+            await p.run(edit.rawValue, .selected(item))
+            XCTAssertEqual(p.sent, [edit.rawValue])
+            for choice in [Decision.cancel, .apply] {
+                p.app.preview = { _, text in XCTAssertEqual(text, expected); return choice }
+                await p.app.process(.agent, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1,
+                                    mic: "", released: Date(), stages: "", app: nil, target: p.target,
+                                    highlight: .selected(item), cfg: p.cfg)
+            }
+            XCTAssertTrue(p.messages.isEmpty)
+            XCTAssertEqual(p.sent, [edit.rawValue, expected])
+        }
     }
 
     func testEdits() async {

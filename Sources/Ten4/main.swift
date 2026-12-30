@@ -3,12 +3,8 @@ import AVFoundation
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var permission: ToolPermission? { didSet { refreshChrome() } }
-    lazy var confirm: @MainActor (Claude.Job) async -> Bool = { [weak self] job in
-        let prompt = ToolPermission()
-        self?.permission = prompt
-        defer { self?.permission = nil }
-        return await prompt.ask(job)
+    var preview: @MainActor (Claude.Job, String) async -> Decision = { job, text in
+        await EditPreview().ask(job, text: text)
     }
     private var config = Config()
     lazy var settings = ConfigFile(Config.fileURL)
@@ -380,7 +376,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == .agent {
             slot.finish()
-            if QuickCommands.match(text, highlight: highlight) != nil {
+            if let edit = LocalEdit.parse(text) {
+                let job = Claude.begin()
+                defer { Claude.end(job) }
+                if case .selected(let item) = highlight, !item.tooLong {
+                    _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, job: job)
+                } else {
+                    await MainActor.run { hud.show("Select up to 20,000 characters in a supported editor.", seconds: 5) }
+                }
+                await MainActor.run { agentBusy = false }
+            } else if QuickCommands.match(text, highlight: highlight) != nil {
                 await MainActor.run { agentBusy = false }
                 await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
             } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
@@ -553,11 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
                 rec.quickMs = ms(since: t0)
-                if selection != nil {
-                    let allowed = await confirm(job)
-                    try job.check()
-                    guard allowed else { throw Ten4Error.claude("tool use declined") }
-                }
+                guard selection == nil else { throw Ten4Error.claude("Tools are disabled for selected text") }
                 show("Thinking harder")
                 reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: true, transport: transport, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -570,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
                 if let highlight, scope.canReplace {
-                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
+                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, job: job)
                 } else {
                     rec.pasted = await MainActor.run {
                         let result = sendPaste(final) { false }
@@ -595,10 +596,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
+    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection, job: Claude.Job) async -> String {
+        hud.hide()
+        let choice = await preview(job, text)
+        guard !job.cancelled, choice != .cancel else { return "Cancelled" }
+        if choice == .copy {
+            paster.lastResult = text
+            let message = paster.copyLast() ? "Copied" : Delivery.failed.rawValue
+            hud.show(message, seconds: 4)
+            return message
+        }
         let result = sendPaste(text) {
             let now = self.currentFocus()
-            guard target.confirmedWindow(now), let control = now.control,
+            guard !job.cancelled, target.confirmedWindow(now), let control = now.control,
                   case .selected(let current) = self.snapshot(control),
                   target.inputAtStart.map({ $0 == self.hotkeys.lastInput }) ?? true else { return false }
             return selection.unchanged(current)
@@ -786,10 +796,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if agentBusy {
             let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Claude is working…"
             menu.addItem(NSMenuItem(title: req, action: nil, keyEquivalent: ""))
-            if let permission {
-                // Bind to this specific prompt. A stale menu cannot approve a later request.
-                add(menu, "Allow tools once with selected text", #selector(ToolPermission.allow)).target = permission
-            }
             add(menu, "Cancel Claude request", #selector(cancelAgent), key: ".")
         }
         menu.addItem(.separator())

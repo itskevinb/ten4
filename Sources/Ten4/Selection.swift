@@ -1,5 +1,32 @@
 import AppKit
 
+enum LocalEdit: String, CaseIterable {
+    case bullets = "turn this into bullet points"
+    case uppercase = "make this uppercase"
+    case spaces = "remove the extra spaces"
+    case numbers = "number these lines"
+
+    static func parse(_ request: String) -> Self? {
+        let words = request.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        return Self(rawValue: words.replacingOccurrences(of: "upper case", with: "uppercase"))
+    }
+
+    func apply(_ text: String) -> String {
+        switch self {
+        case .uppercase: return text.uppercased()
+        case .spaces: return text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+        case .bullets, .numbers:
+            var index = 0
+            let separator = text.contains("\r\n") ? "\r\n" : "\n"
+            return text.components(separatedBy: separator).map { line in
+                guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return line }
+                index += 1
+                return (self == .bullets ? "• " : "\(index). ") + line
+            }.joined(separator: separator)
+        }
+    }
+}
+
 enum Highlight {
     case unsupported, empty, selected(Selection)
 }
