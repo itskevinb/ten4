@@ -166,7 +166,11 @@ sealed class TrayApp : ApplicationContext
                     locked = e.Reason == SessionSwitchReason.SessionLock;
                     desktop++;
                     CancelEdit();
-                    if (locked) _ = StopAndProcess(discard: true);
+                    if (locked)
+                    {
+                        hud.Hide();
+                        _ = StopAndProcess(discard: true);
+                    }
                 });
         };
         // Shutting down mid-load is not a crash.
@@ -259,7 +263,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// The HUD isn't showing something the user is waiting on (recording, transcribing, a Claude reply).
-    bool HudFree => capture == null && finishing == null && processing == 0 && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
+    bool HudFree => !locked && capture == null && finishing == null && processing == 0 && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
 
     /// Swaps in a loaded transcriber unless a newer load superseded it. Logs what loaded and any fallback.
     bool Install(int gen, Transcriber t)
@@ -344,7 +348,6 @@ sealed class TrayApp : ApplicationContext
             }
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
-        if (locked) return;
         CancelEdit();
         recordingEdit = editFlow = ask ? new EditFlow() : null;
         inputAtStart = input;
@@ -376,6 +379,7 @@ sealed class TrayApp : ApplicationContext
         if (capture == null || finishing != null) return;
         var session = capture;
         capture = null;
+        hud.Hide();
         maxTimer.Stop();
         var finished = finishing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var tail = endTail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -422,16 +426,30 @@ sealed class TrayApp : ApplicationContext
             }
             finally { delivery.Release(); }
         }
-        catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
-        finally { processing--; }
+        catch (Exception e)
+        {
+            if (CanReport(sessionDesktop)) hud.ShowText($"Recording failed: {e.Message}", 6);
+        }
+        finally
+        {
+            processing--;
+            if (flow != null && !flow.Reviewing && editFlow == flow) editFlow = null;
+        }
     }
+
+    bool CanReport(int sessionDesktop) =>
+        !locked && !quitting && desktop == sessionDesktop && capture == null;
 
     async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit, long input, EditFlow? flow, int sessionDesktop)
     {
         var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
-        if (seconds < MinSeconds) { hud.Hide(); return; }
-        hud.ShowText("Transcribing…");
+        void Show(string message, double seconds = 0)
+        {
+            if (CanReport(sessionDesktop) && flow?.Cancelled != true) hud.ShowText(message, seconds);
+        }
+        if (seconds < MinSeconds) { if (CanReport(sessionDesktop)) hud.Hide(); return; }
+        Show("Transcribing…");
         string heard;
         var t = transcriber!;
         var (speechModel, speechDevice) = (t.Model.Id, t.Device);
@@ -446,14 +464,19 @@ sealed class TrayApp : ApplicationContext
             {
                 Ui(() =>
                 {
-                    if (!token.IsCancellationRequested && capture == null)
-                        hud.ShowText("Accelerator failed. Preparing this model on the local CPU…", 8);
+                    if (!token.IsCancellationRequested)
+                        Show("Accelerator failed. Preparing this model on the local CPU…", 8);
                 });
                 return t.LocalCpu(config.ModelsDir, config.SpeechThreads);
             }, token));
             if (cpu != null)
             {
-                if (token.IsCancellationRequested) { cpu.Dispose(); return; }
+                if (token.IsCancellationRequested)
+                {
+                    cpu.Dispose();
+                    Show("Recognition cancelled", 3);
+                    return;
+                }
                 speechDevice = "cpu";
                 if (transcriber == t) Install(generation, cpu);
                 else cpu.Dispose();
@@ -463,38 +486,39 @@ sealed class TrayApp : ApplicationContext
             if (quitting || locked || desktop != sessionDesktop || flow?.Cancelled == true) return;
             heard = style == "terminal" ? raw : config.ApplyReplacements(raw);
         }
-        catch (OperationCanceledException) { hud.ShowText("Recognition cancelled", 3); return; }
+        catch (OperationCanceledException) { Show("Recognition cancelled", 3); return; }
         catch (Exception e)
         {
             runtimeFailure = speechDevice == "cpu" || e is ModelSwitchedException
                 ? "Recognition failed" : "Local CPU retry unavailable or failed. Choose Speech model → CPU to prepare it, then dictate again.";
-            hud.ShowText(runtimeFailure, 10);
+            Show(runtimeFailure, 10);
             Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, Text = "", Error = runtimeFailure, SpeechModel = speechModel, SpeechDevice = speechDevice });
             return;
         }
         var sttMs = (int)released.ElapsedMilliseconds;
         // Requests get the words as heard; only what's pasted loses its filler words.
         var text = style == "terminal" ? heard : Dictation.Text(heard, null);
-        if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
+        if (text.Length == 0) { Show("Didn't catch that", 2); return; }
 
         if (edit != null)
         {
-            Observe(Edit(text, destination, edit, flow!));
+            flow!.BeginReview();
+            Observe(Edit(text, destination, edit, flow));
             return;
         }
         if (style == null && !config.DisableWake && Wake.Request(text) is { } request)
         {
             if (Editing.Local(request, "") != null)
             {
-                hud.ShowText("For offline edits enable selection commands, select text and hold Shift then Right Ctrl.", 6);
+                Show("For offline edits enable selection commands, select text and hold Shift then Right Ctrl.", 6);
                 return;
             }
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
-            if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
+            if (request.Length == 0) { Show("Say “Hey Claude” and the request in one go", 3); return; }
             Observe(RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice }));
             return;
         }
-        hud.Hide();
+        if (CanReport(sessionDesktop)) hud.Hide();
         var local = Dictation.Format(config.RemoveFillers && style != "terminal"
             ? Dictation.Text(heard, config.FillerWords) : text, style);
         // "Um." on its own: nothing to paste, and nothing went wrong.
@@ -504,16 +528,16 @@ sealed class TrayApp : ApplicationContext
         // The cutoff can finish while Ctrl is still physically down. Give it
         // a brief release window. A new active recording has its own cutoff.
         bool cutoff = keys.Gesture.Held && !keys.Gesture.Active(keys.Gesture.HoldNumber);
-        if (cutoff) hud.ShowText("Release Right Ctrl to insert", 5);
+        if (cutoff) Show("Release Right Ctrl to insert", 5);
         var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(output, destination,
             () => SameDesktop() && input == keys.Gesture.Input, held: Held,
             limit: cutoff ? TimeSpan.FromSeconds(5) : null);
         if (!SameDesktop()) return;
         if (cutoff && capture == null) hud.Hide();
         if (delivery.HasValue) Paster.Result.Remember(output, delivery.Value);
-        if (delivery == Delivery.CopyOnly) hud.ShowText("Line breaks or controls. Use Copy last result in the tray menu.", 6);
-        if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
-        if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
+        if (delivery == Delivery.CopyOnly) Show("Line breaks or controls. Use Copy last result in the tray menu.", 6);
+        if (delivery == Delivery.Withheld) Show("Target uncertain. Use Copy last result in the tray menu.", 5);
+        if (delivery == Delivery.Failed) Show("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
                                 BeforeFillers = local != text ? text : null, Delivery = delivery?.ToString(), Error = local.Length == 0 ? "only filler words" : delivery == Delivery.Failed ? "paste failed" : null });
     }
@@ -531,7 +555,8 @@ sealed class TrayApp : ApplicationContext
         bool Valid() => !flow.Cancelled && !locked && !quitting && capture == null && original.Input == keys.Gesture.Input;
         if (!Valid())
         {
-            if (!flow.Cancelled && !locked && !quitting) hud.ShowText("Selection changed", 4);
+            if (editFlow == flow) editFlow = null;
+            if (!flow.Cancelled && !locked && !quitting && capture == null) hud.ShowText("Selection changed", 4);
             return;
         }
         async Task<string> Rewrite()
@@ -542,46 +567,54 @@ sealed class TrayApp : ApplicationContext
             try { return await ClaudeAgent.Rewrite(request, original.Text, config); }
             finally { rewriting = false; }
         }
-        using var preview = new EditPreview();
-        var message = await flow.Run(request, original, Valid,
-            () => Paster.Selection(destination, original.Input),
-            config.ClaudeRewrites ? Rewrite : null,
-            text => { hud.Hide(); return preview.Review(text); },
-            _ => Paster.Result.Copy(Paster.Copy),
-            text => Paster.Paste(text, destination, Valid, original),
-            text => Paster.Result.Remember(text, Delivery.Withheld));
-        if (editFlow == flow)
+        try
         {
-            editFlow = null;
-            if (message != null) hud.ShowText(message, 6);
-            else hud.Hide();
+            using var preview = new EditPreview();
+            var message = await flow.Run(request, original, Valid,
+                () => Paster.Selection(destination, original.Input),
+                config.ClaudeRewrites ? Rewrite : null,
+                text => { hud.Hide(); return preview.Review(text); },
+                _ => Paster.Result.Copy(Paster.Copy),
+                text => Paster.Paste(text, destination, Valid, original),
+                text => Paster.Result.Remember(text, Delivery.Withheld));
+            if (editFlow == flow)
+            {
+                if (message != null) hud.ShowText(message, 6);
+                else hud.Hide();
+            }
         }
+        finally { if (editFlow == flow) editFlow = null; }
     }
 
     // MARK: Claude
 
     async Task RunAgent(Record rec)
     {
+        int sessionDesktop = desktop;
+        void Show(string message, double seconds = 0)
+        {
+            if (CanReport(sessionDesktop)) hud.ShowText(message, seconds);
+        }
         if (ClaudeAgent.Busy)
         {
-            hud.ShowText("Claude is still working on the last request.\nSay “Hey Claude, stop” to cancel.", 4);
+            Show("Claude is still working on the last request.\nSay “Hey Claude, stop” to cancel.", 4);
             return;
         }
         var header = $"Claude: “{rec.Text}”";
         tray.Icon = workingIcon;
-        hud.ShowText(header + "\nWorking…");
+        Show(header + "\nWorking…");
         var clock = Stopwatch.StartNew();
         try
         {
-            var reply = await ClaudeAgent.Ask(rec.Text, rec.App, config, label => Ui(() => hud.ShowText($"{header}\n{label}…")));
+            var reply = await ClaudeAgent.Ask(rec.Text, rec.App, config, label => Ui(() => Show($"{header}\n{label}…")));
             rec.Reply = reply;
-            hud.ShowText(reply.Length > 0 ? reply : "Done.", 20);
+            Show(reply.Length > 0 ? reply : "Done.", 20);
             hudHeldUntil = DateTime.UtcNow.AddSeconds(20);
         }
         catch (Exception e)
         {
             rec.Error = e.Message;
-            hud.ShowText(e.Message == "Cancelled" ? "Cancelled the Claude request" : $"Claude: {e.Message}", 8);
+            Show(e.Message == "Cancelled" ? "Cancelled the Claude request" : $"Claude: {e.Message}", 8);
         }
         rec.ClaudeMs = (int)clock.ElapsedMilliseconds;
         RestoreIcon();
@@ -592,7 +625,8 @@ sealed class TrayApp : ApplicationContext
     {
         bool pending = editFlow is { Cancelled: false };
         CancelEdit();
-        hud.ShowText(ClaudeAgent.Cancel() || pending ? "Request cancelled" : "No active request", 3);
+        bool cancelled = ClaudeAgent.Cancel() || pending;
+        if (capture == null && !locked) hud.ShowText(cancelled ? "Request cancelled" : "No active request", 3);
     }
 
     // MARK: Helpers

@@ -11,6 +11,11 @@ public sealed class EditFlow
     public bool Cancelled => cancelled.IsCancellationRequested;
     public void Cancel() => cancelled.Cancel();
 
+    // An early recognition exit ends the request unless a preview or rewrite
+    // has taken over its lifetime outside the ordered delivery queue.
+    public bool Reviewing { get; private set; }
+    public void BeginReview() => Reviewing = true;
+
     public static Decision[] Choices(string text) => PasteCheck.CanType(text)
         ? [Decision.Apply, Decision.Copy, Decision.Cancel] : [Decision.Copy, Decision.Cancel];
 
