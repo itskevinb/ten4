@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
-        let recordingProfile = mode == .dictate ? config.profile(target.bundleID) : nil
+        let recordingProfile = mode == .dictate ? target.recordingProfile(config) : nil
         target.profile = recordingProfile
         highlight = target.identified && (mode == .agent || (recordingProfile == nil && !config.disableWake))
             ? snapshot(target.control) : .unsupported
@@ -373,16 +373,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        if mode == .dictate, target.identified, target.profile == nil, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+        let wake = mode == .dictate && target.profile == nil && !cfg.disableWake ? Wake.wakeRequest(text) : nil
+        // Stopping a local job needs no destination or provider access.
+        if let wake, Wake.isCancel(wake) {
+            slot.finish()
+            await MainActor.run { cancelAgent() }
+            return
+        }
+        let verified = await MainActor.run { target.matches(self.currentFocus()) }
+        var destination = target
+        if !verified { destination.controlUnavailable = true }
+        if verified, let request = wake {
             slot.finish()
             if LocalEdit.parse(request) != nil {
                 await MainActor.run { hud.show("For offline edits, select text and hold left ⌃⌥ without the wake phrase.", seconds: 6) }
-                return
-            }
-            if Wake.isCancel(request) {
-                await MainActor.run {
-                    hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
-                }
                 return
             }
             if QuickCommands.match(request, highlight: highlight) != nil {
@@ -406,7 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cleaned = mode == .dictate && cfg.removeFillers && target.profile != .terminal
             ? Dictation.text(heard, fillers: cfg.fillerWords) : text
         let local = target.profile?.format(cleaned) ?? cleaned
-        let localOnly = !target.identified || target.profile != nil || LocalEdit.parse(text) != nil ||
+        let localOnly = !verified || target.profile != nil || LocalEdit.parse(text) != nil ||
             Wake.wakeRequest(text).flatMap(LocalEdit.parse) != nil
         let output: OutputMode = localOnly ? .local : cfg.outputMode
         var rec = Record(mode: mode, outputMode: output.rawValue, app: app, mic: mic,
@@ -425,13 +429,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
                 let job = Claude.begin()
                 defer { Claude.end(job) }
-                if case .selected(let item) = highlight, !item.tooLong {
+                if verified, case .selected(let item) = highlight, !item.tooLong {
                     _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, job: job)
                 } else {
                     await MainActor.run { hud.show("Select up to 20,000 characters in a supported editor.", seconds: 5) }
                 }
                 await MainActor.run { agentBusy = false }
-            } else if !target.identified {
+            } else if !verified {
                 await MainActor.run {
                     agentBusy = false
                     hud.show("Cannot identify the app. Focus it and try again.", seconds: 5)
@@ -449,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch output {
         case .local:
-            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local")
             append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
@@ -458,15 +462,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let polished = try await polish(text, app, cfg)
                 rec.claudeText = polished
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(polished, rec: rec, released: released, slot: slot, target: target, source: "claude")
+                rec = await paste(polished, rec: rec, released: released, slot: slot, target: destination, source: "claude")
             } catch {
                 rec.claudeError = error.localizedDescription
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local (Claude failed)")
+                rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local (Claude failed)")
             }
             append(rec)
         case .compare:
-            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local")
+            guard await MainActor.run(body: { target.matches(self.currentFocus()) }) else { append(rec); return }
             let t0 = Date()
             do {
                 rec.claudeText = try await polish(text, app, cfg)
@@ -593,7 +598,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else { highlight = nil }
         if let highlight {
-            let verified = await MainActor.run { self.verifiedSelection(highlight, target: target) }
+            let verified = await MainActor.run { self.verifiedSelection(highlight, target: target, readOnly: !scope.canReplace) }
             guard verified else {
                 await MainActor.run {
                     agentBusy = false
@@ -663,11 +668,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func verifiedSelection(_ selection: Selection, target: Focus) -> Bool {
+    @MainActor private func verifiedSelection(_ selection: Selection, target: Focus, readOnly: Bool = false) -> Bool {
         let now = currentFocus()
         guard target.confirmedWindow(now), let control = now.control,
               case .selected(let current) = snapshot(control),
               target.inputAtStart.map({ $0 == hotkeys.lastInput }) ?? true else { return false }
+        if readOnly, selection.range == nil, current.range == nil {
+            return !selection.text.isEmpty && selection.text.utf8.elementsEqual(current.text.utf8)
+        }
         return selection.unchanged(current)
     }
 

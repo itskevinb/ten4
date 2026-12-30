@@ -87,7 +87,7 @@ final class DeliveryTests: XCTestCase {
 
     func testFocus() {
         XCTAssertNil(QuickCommands.match("what is this?", highlight: .unsupported))
-        let target = Target(pid: 1, window: 2, control: 3)
+        let target = Target(pid: 1, window: 2, control: 3, bundleID: "org.editor")
         XCTAssertFalse(target.matches(.init(pid: 2)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 4)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 2, control: 5)))
@@ -96,7 +96,9 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(target.confirmedWindow(.init(pid: 1, window: 2, control: 3, controlUnavailable: true)))
         let redraw = Target(pid: 1, window: 2, control: 5)
         XCTAssertFalse(target.matches(redraw))
-        XCTAssertTrue(Target<Int>(pid: 1, window: 2).matches(.init(pid: 1, window: 2)))
+        XCTAssertFalse(Target<Int>(pid: 1, window: 2).matches(.init(pid: 1, window: 2)))
+        let limited = Target<Int>(pid: 1, window: 2, bundleID: "org.editor")
+        XCTAssertTrue(limited.matches(limited))
     }
 
     func testDelivery() {

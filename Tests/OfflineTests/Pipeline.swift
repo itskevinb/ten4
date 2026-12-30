@@ -94,6 +94,72 @@ private final class Pipeline: @unchecked Sendable {
 }
 
 final class PipelineTests: XCTestCase {
+    func testPanelRouting() async {
+        let reader = FocusReader(workspace: { .init(pid: 71, name: "Document", bundleID: "org.document") },
+                                 accessibility: { (.success, .init(pid: 73, name: "Panel", bundleID: "org.panel")) },
+                                 attributes: { _ in [AXUIElementCreateApplication(73), AXUIElementCreateApplication(73)] })
+        let p = Pipeline(reader: reader)
+        let board = Board()
+        board.setString("keep")
+        p.app.paster.board = board
+        p.app.paster.schedule = { _ in }
+        p.app.paster.post = { _ in XCTFail("unrelated panel"); return false }
+        p.app.sendPaste = p.app.paster.paste
+        p.cfg.outputMode = .claude
+        p.app.polish = { _, _, _ in XCTFail("unverified app"); return "wrong" }
+        let (name, target) = p.app.beginCapture {}
+        await p.process("sample", name, target)
+        XCTAssertEqual(p.app.paster.lastResult, "sample")
+        await p.process("Hey Claude, explain this", name, target, .selected(p.item))
+        XCTAssertTrue(p.messages.isEmpty)
+        XCTAssertEqual(board.changeCount, 1)
+        XCTAssertFalse(target.identified)
+        p.cfg.profiles = ["org.document": "email", "org.panel": "terminal"]
+        XCTAssertNil(target.recordingProfile(p.cfg))
+    }
+
+    func testDemonstratives() async {
+        for request in ["Add milk to that shopping list", "Is that store on Bank Street open today",
+                        "What are those northern lights called", "Email Sam about that invoice",
+                        "How much do these tickets cost", "Play that album tomorrow", "Call this number tomorrow"] {
+            for highlight in [Highlight.unsupported, .selected(Selection(text: "original", range: NSRange(location: 1, length: 8)))] {
+                let p = Pipeline()
+                await p.run("Hey Claude, " + request, highlight)
+                XCTAssertEqual(p.messages.count, 1, request)
+                XCTAssertFalse(p.messages.first?.contains("selectedText") == true)
+            }
+        }
+    }
+
+    func testUnknownCancellation() async {
+        let p = Pipeline()
+        var unknown = p.target
+        unknown.bundleID = nil
+        for target in [unknown, Focus()] {
+            await p.process("Hey Claude, stop", nil, target)
+            XCTAssertTrue(p.screen.messages.last?.contains("isn't working") == true)
+        }
+        XCTAssertTrue(p.sent.isEmpty && p.withheld.isEmpty && p.messages.isEmpty)
+    }
+
+    func testReadOnlySelection() async {
+        let p = Pipeline()
+        let readOnly = Highlight.selected(Selection(text: "sample", range: nil))
+        p.app.snapshot = { _ in readOnly }
+        await p.run("Hey Claude, explain this", readOnly)
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertTrue(p.messages.last?.contains("sample") == true)
+        XCTAssertEqual(p.args.first.map { Array($0.prefix(3)) }, ["-p", "--tools", ""])
+        await p.run("Hey Claude, rewrite this", readOnly)
+        p.app.snapshot = { _ in .selected(Selection(text: "changed", range: nil)) }
+        await p.run("Hey Claude, explain this", readOnly)
+        p.app.snapshot = { _ in readOnly }
+        p.app.currentFocus = { Focus(pid: 4) }
+        await p.run("Hey Claude, explain this", readOnly)
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertTrue(p.sent.isEmpty)
+    }
+
     func testReviewPrivacy() async {
         let p = Pipeline()
         for request in ["Explain this", "Summarize this", "What's wrong with this?", "Fix it"] {
@@ -115,22 +181,46 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(p.messages.isEmpty)
     }
 
-    func testReviewHelpers() {
-        let reader = FocusReader(workspace: { .init(pid: 41, name: "Editor", bundleID: "org.editor") },
-                                 accessibility: { (.success, .init(pid: 42, name: "Helper", bundleID: "org.helper")) },
-                                 attributes: { _ in [AXUIElementCreateApplication(43), AXUIElementCreateApplication(44)] })
-        let a = reader.current().1
-        XCTAssertEqual(a.bundleID, "org.editor")
-        XCTAssertTrue(a.matches(reader.current().1))
-        var changed = a
-        changed.workspacePID = nil
-        XCTAssertFalse(a.matches(changed))
-        changed = a
-        changed.control = nil
-        XCTAssertFalse(changed.matches(changed))
-        changed = a
-        changed.pid = 45
-        XCTAssertFalse(a.matches(changed))
+    func testReviewHelpers() async {
+        for change in ["stable", "owner", "foreign", "field", "workspace", "bundle", "missing"] {
+            var end = false
+            let reader = FocusReader(workspace: {
+                .init(pid: end && change == "workspace" ? 45 : 41, name: "Editor", bundleID: "org.editor",
+                      bundleURL: URL(fileURLWithPath: "/Example.app"))
+            }, accessibility: {
+                let nested = URL(fileURLWithPath: "/Example.app/Contents/Support/Helper.app")
+                return (.success, .init(pid: 42, name: "Helper", bundleID: "org.helper",
+                                        bundleURL: end && change == "bundle" ? nil : nested))
+            }, attributes: { app in
+                if change == "missing" { return nil }
+                let foreign = change == "foreign" && CFEqual(app, AXUIElementCreateApplication(41))
+                return [AXUIElementCreateApplication(43),
+                        AXUIElementCreateApplication(foreign || (end && change == "field") ? 46 : 44)]
+            }, owner: { _ in end && change == "owner" ? 41 : 42 })
+            let p = Pipeline(reader: reader)
+            let (name, captured) = p.app.beginCapture {}
+            var target = captured
+            p.cfg.profiles = ["org.editor": "terminal", "org.helper": "email"]
+            target.profile = target.recordingProfile(p.cfg)
+            let board = Board()
+            board.setString("keep")
+            p.app.paster.board = board
+            var posts = [pid_t]()
+            p.app.paster.post = { posts.append($0); return true }
+            p.app.paster.schedule = { _ in }
+            p.app.sendPaste = p.app.paster.paste
+            if change == "stable" {
+                XCTAssertEqual(target.bundleID, "org.editor")
+                XCTAssertEqual(target.profile, .terminal)
+            }
+            end = true
+            await p.process("sample", name, target)
+            XCTAssertEqual(posts, change == "stable" ? [42] : [], change)
+            XCTAssertEqual(p.app.paster.lastResult, "sample")
+            if change != "stable" { XCTAssertEqual(board.changeCount, 1, change) }
+            p.app.paster.restore()
+            XCTAssertEqual(board.text, "keep")
+        }
     }
 
     func testReviewLines() {
@@ -148,6 +238,9 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(paster.lastResult, "sample")
         XCTAssertEqual(board.text, "original")
         XCTAssertEqual(board.changeCount, 1)
+        board.pasteboardItems?.removeLast()
+        board.types = [.string, .rtf]
+        XCTAssertEqual(paster.paste("missing type", pid: 1) { true }, .unreadable)
         board.pasteboardItems = nil
         board.types = [.string]
         XCTAssertEqual(paster.paste("another", pid: 1) { true }, .unreadable)
@@ -282,15 +375,15 @@ final class PipelineTests: XCTestCase {
                         XCTAssertEqual(name, "Editor")
                         start = false
                         await p.process("sample", name, target)
-                        XCTAssertEqual(p.sent, switched ? [] : ["sample"])
-                        XCTAssertEqual(p.withheld, switched ? ["sample"] : [])
+                        XCTAssertTrue(p.sent.isEmpty)
+                        XCTAssertEqual(p.withheld, ["sample"])
                     }
                 }
             }
         }
     }
 
-    func testSpacingAcrossSources() async {
+    func testWithholdWhenNeitherSourceCanCorroborate() async {
         var fallback = false
         let p = Pipeline(reader: FocusReader(workspace: { .init(pid: 11, name: "Editor") },
             accessibility: { fallback ? (.cannotComplete, nil) : (.success, .init(pid: 12, name: "Editor")) },
@@ -300,7 +393,7 @@ final class PipelineTests: XCTestCase {
             await p.process(word, name, target)
             fallback.toggle()
         }
-        XCTAssertEqual(p.sent, ["second"])
+        XCTAssertEqual(p.withheld, ["first", "second"])
     }
 
     func testRequestBoundaries() async throws {
@@ -351,20 +444,20 @@ final class PipelineTests: XCTestCase {
                     await p.process(text, name, target)
                 }
                 XCTAssertEqual(records.compactMap(\.app), ["Editor", "Editor"], label)
-                XCTAssertEqual(p.sent, switched ? [] : ["first", " second"], label)
-                XCTAssertEqual(p.withheld, switched ? ["first", "second"] : [], label)
+                let verified = !switched && !startError && !endError
+                XCTAssertEqual(p.sent, verified ? ["first", " second"] : [], label)
+                XCTAssertEqual(p.withheld, verified ? [] : ["first", "second"], label)
                 end = false
                 let (name, target) = p.app.beginCapture {}
                 end = true
                 await p.process("Hey Claude, tell me a joke", name, target)
-                XCTAssertTrue(p.args.last?.joined().contains("Frontmost app when they spoke: Editor.") == true, label)
+                XCTAssertEqual(p.args.last?.joined().contains("Frontmost app when they spoke: Editor.") == true, verified, label)
             }
         }
     }
 
     func testDifferentProcessIDsAcrossSources() async {
-        // The AX process differs from the frontmost workspace process. The
-        // workspace alone can be compared across the two observations.
+        // A workspace observation cannot independently verify a helper.
         for failFirst in [false, true] {
             for switched in [false, true] {
                 var end = false
@@ -402,8 +495,8 @@ final class PipelineTests: XCTestCase {
     func testIgnoreLoginWindowDuringStart() async {
         var recording = false
         let p = Pipeline(reader: FocusReader(workspace: {
-            recording ? .init(pid: 11, name: "Editor") : .init(pid: 42, name: "loginwindow")
-        }, accessibility: { (.success, .init(pid: 11, name: "Editor")) }, attributes: { _ in nil }))
+            recording ? .init(pid: 11, name: "Editor", bundleID: "org.editor") : .init(pid: 42, name: "loginwindow")
+        }, accessibility: { (.success, .init(pid: 11, name: "Editor", bundleID: "org.editor")) }, attributes: { _ in nil }))
         let (name, target) = p.app.beginCapture { recording = true }
         XCTAssertEqual(name, "Editor")
         await p.process("sample", name, target)

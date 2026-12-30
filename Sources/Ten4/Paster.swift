@@ -133,7 +133,7 @@ final class Paster {
         var result: [NSPasteboardItem] = []
         let items = pb.pasteboardItems ?? []
         // An advertised format with no item is a failed read, not an empty board.
-        guard !items.isEmpty || pb.types?.isEmpty == true else { return nil }
+        guard let formats = pb.types, Set(formats).isSubset(of: Set(items.flatMap(\.types))) else { return nil }
         for item in items {
             let copy = NSPasteboardItem()
             guard !item.types.isEmpty else { return nil }
