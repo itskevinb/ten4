@@ -14,12 +14,16 @@ static class Paster
     public static Delivery Paste(string text, Focus target, Func<bool>? verify = null)
     {
         LastResult = text;
+        if (!PasteCheck.CanType(text)) return Delivery.CopyOnly;
         if (!target.Matches(Current())) return Delivery.Withheld;
-        var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
-        return PasteCheck.Send(target, Current, verify ?? (() => true), () =>
-            (target with { Field = null }).Matches(Native()) &&
-            GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
+        return PasteCheck.Type(text, () =>
+        {
+            var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
+            return PasteCheck.Send(target, Current, verify ?? (() => true), () =>
+                (target with { Field = null }).Matches(Native()) &&
+                GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
+                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length) == Delivery.Attempted;
+        });
     }
 
     public static bool Copy(string text)
@@ -50,6 +54,10 @@ static class Paster
             var ranges = document.GetSelection();
             if (ranges.Length != 1) return null;
             var range = ranges[0];
+            if (!Highlight.Editable(field.Current.IsEnabled, field.Current.IsPassword,
+                range.GetAttributeValue(TextPattern.IsReadOnlyAttribute),
+                field.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && ((ValuePattern)value).Current.IsReadOnly))
+                return null;
             var text = range.GetText(20001);
             if (text.Length is 0 or > 20000) return null;
             var prefix = document.DocumentRange;

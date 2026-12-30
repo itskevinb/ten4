@@ -24,7 +24,10 @@ sealed class EditPreview : Form
         TopMost = true;
         ShowInTaskbar = false;
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48 };
-        foreach (var action in new[] { Decision.Apply, Decision.Copy, Decision.Cancel })
+        var canApply = PasteCheck.CanType(text);
+        if (!canApply) Text = "Line breaks or control characters · Copy only · Cancels after one minute";
+        foreach (var action in canApply ? new[] { Decision.Apply, Decision.Copy, Decision.Cancel }
+                                        : new[] { Decision.Copy, Decision.Cancel })
         {
             var button = new Button { Text = action.ToString(), AutoSize = true };
             button.Click += (_, _) => answer.TrySetResult(action);

@@ -10,6 +10,7 @@ static class Tests
     {
         if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
         Recovery();
+        ReviewTests.Run(Expect);
         var gesture = new Gesture();
         var events = "";
         gesture.Pressed += command => events += command ? "edit " : "talk ";

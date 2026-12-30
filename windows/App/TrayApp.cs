@@ -322,7 +322,7 @@ sealed class TrayApp : ApplicationContext
         target = Paster.Current();
         if (!front.Matches(target with { Field = null })) target = default;
         selection = ask ? Paster.Selection(target, keys.Gesture.Input) : null;
-        if (ask && selection == null) { hud.ShowText("Select text in a supported editor first.", 5); return; }
+        if (ask && selection == null) { hud.ShowText("Select writable text in a supported editor first.", 5); return; }
         CaptureProfile(target.Process);
         var starting = capture = Task.Run(() => new Capture(new Recorder()));
         tray.Icon = listeningIcon;
@@ -439,6 +439,7 @@ sealed class TrayApp : ApplicationContext
         if (quitting) return;
         var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(style == "terminal" ? local : local + " ", destination,
             () => input == keys.Gesture.Input && capture == null && !quitting);
+        if (delivery == Delivery.CopyOnly) hud.ShowText("Line breaks or controls. Use Copy last result in the tray menu.", 6);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,

@@ -4,6 +4,10 @@ namespace Ten4;
 
 public sealed record Highlight(string Text, int Offset, long Input)
 {
+    // A mixed or unsupported TextPattern attribute is not evidence of write access.
+    public static bool Editable(bool enabled, bool password, object? readOnly, bool valueReadOnly) =>
+        enabled && !password && readOnly is false && !valueReadOnly;
+
     public bool Matches(Highlight? current) => this == current && Offset >= 0 && Text.Length is > 0 and <= 20000;
 }
 
