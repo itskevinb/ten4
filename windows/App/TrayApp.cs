@@ -523,8 +523,9 @@ sealed class TrayApp : ApplicationContext
             () => Paster.Selection(destination, original.Input),
             config.ClaudeRewrites ? Rewrite : null,
             text => { hud.Hide(); return preview.Review(text); },
-            text => { Paster.LastResult = text; return Paster.Copy(text); },
-            text => Paster.Paste(text, destination, Valid, original));
+            Paster.Copy,
+            text => Paster.Paste(text, destination, Valid, original),
+            text => Paster.LastResult = text);
         if (editFlow == flow)
         {
             editFlow = null;

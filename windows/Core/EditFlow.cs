@@ -17,7 +17,7 @@ public sealed class EditFlow
     public async Task<string?> Run(string request, Highlight original, Func<bool> fresh,
         Func<Task<Highlight?>> read, Func<Task<string>>? rewrite,
         Func<string, Task<Decision>> preview, Func<string, bool> copy,
-        Func<string, Task<Delivery>> apply, TimeSpan? timeout = null)
+        Func<string, Task<Delivery>> apply, Action<string> retain, TimeSpan? timeout = null)
     {
         var token = cancelled.Token;
         if (Cancelled || !fresh()) return null;
@@ -32,10 +32,20 @@ public sealed class EditFlow
             if (Cancelled || !fresh()) return null;
             if (string.IsNullOrWhiteSpace(result)) return "No edit returned";
             var decision = await preview(result).WaitAsync(timeout ?? TimeSpan.FromMinutes(1), token);
-            if (Cancelled || !fresh() || !Choices(result).Contains(decision)) return null;
-            if (decision == Decision.Copy) return copy(result) ? "Copied" : "Use Copy last result";
-            if (decision == Decision.Apply && await apply(result) != Delivery.Attempted)
+            // A live preview can copy after typing. Only insertion requires the
+            // original keyboard history, focus and selection.
+            if (Cancelled || !Choices(result).Contains(decision) || decision == Decision.Cancel) return null;
+            if (decision == Decision.Copy)
+            {
+                retain(result);
+                return copy(result) ? "Copied" : "Use Copy last result";
+            }
+            if (!fresh() || await apply(result) != Delivery.Attempted)
+            {
+                if (Cancelled) return null;
+                retain(result);
                 return "Could not verify or apply edit. Use Copy last result.";
+            }
             return null;
         }
         catch (TimeoutException) { return "Edit timed out"; }

@@ -13,7 +13,7 @@ static class Paster
 
     public static Task<Delivery> Paste(string text, Focus target, Func<bool> unchanged, Highlight? original = null)
     {
-        LastResult = text;
+        if (original == null) LastResult = text;
         if (!PasteCheck.CanType(text)) return Task.FromResult(Delivery.CopyOnly);
         var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
         return PasteCheck.Send(text, target, Current, unchanged,

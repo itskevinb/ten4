@@ -52,21 +52,23 @@ static class ReviewTests
     static async Task EditBoundaries(Action<string, string, string> expect)
     {
         var item = new Highlight("sample", 1, 2);
-        foreach (string scenario in new[] { "provider", "preview", "timeout", "input", "lock", "copy", "cancel", "apply", "readonly", "offline" })
+        foreach (string scenario in new[] { "provider", "preview", "timeout", "input", "type-copy", "lock", "copy", "cancel", "apply", "readonly", "offline" })
         {
             var flow = new EditFlow();
             var provider = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var answer = new TaskCompletionSource<Decision>(TaskCreationOptions.RunContinuationsAsynchronously);
             bool current = true;
+            string? retained = null;
             int calls = 0, previews = 0, writes = 0, copies = 0;
-            if (scenario != "provider") provider.SetResult("result");
+            string result = scenario == "type-copy" ? "one\ntwo" : "result";
+            if (scenario != "provider") provider.SetResult(result);
             var work = flow.Run(scenario == "offline" ? "make this uppercase" : "rewrite this",
                 item, () => current, () => Task.FromResult(scenario == "readonly" ? null : item),
                 () => { calls++; return provider.Task; },
                 _ => { previews++; return answer.Task; },
                 _ => { copies++; return true; },
                 _ => { writes++; return Task.FromResult(Delivery.Attempted); },
-                TimeSpan.FromMilliseconds(100));
+                text => retained = text, TimeSpan.FromMilliseconds(100));
             if (scenario is "provider" or "preview")
             {
                 expect("pending edit yields", "False", work.IsCompleted.ToString());
@@ -76,16 +78,19 @@ static class ReviewTests
                 expect("later dictation", "Attempted", sent.ToString());
                 flow.Cancel();
             }
-            if (scenario is "lock" or "input") current = false;
+            if (scenario is "input" or "type-copy") current = false;
+            if (scenario == "lock") flow.Cancel();
             if (scenario != "timeout")
-                answer.SetResult(scenario == "copy" ? Decision.Copy : scenario == "cancel" ? Decision.Cancel : Decision.Apply);
-            await work;
+                answer.SetResult(scenario is "copy" or "type-copy" or "lock" ? Decision.Copy : scenario == "cancel" ? Decision.Cancel : Decision.Apply);
+            var message = await work;
+            if (scenario == "input") expect("stale Apply feedback", "True", (message?.Contains("Copy last result") == true).ToString());
+            expect("recover " + scenario, scenario is "input" or "type-copy" or "copy" ? result : "", retained ?? "");
             provider.TrySetResult("late");
             answer.TrySetResult(Decision.Apply);
             expect("provider " + scenario, scenario is "offline" or "readonly" ? "0" : "1", calls.ToString());
             expect("preview " + scenario, scenario is "provider" or "readonly" ? "0" : "1", previews.ToString());
             expect("apply " + scenario, scenario is "apply" or "offline" ? "1" : "0", writes.ToString());
-            expect("copy " + scenario, scenario == "copy" ? "1" : "0", copies.ToString());
+            expect("copy " + scenario, scenario is "copy" or "type-copy" ? "1" : "0", copies.ToString());
         }
         expect("no multiline Apply", "Copy,Cancel", string.Join(",", EditFlow.Choices("a\r\nb")));
     }
