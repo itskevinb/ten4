@@ -6,6 +6,7 @@ import AppKit
 private final class Board: Ten4.Pasteboard {
     private var written = [NSPasteboardItem]()
     var changeCount = 0
+    var types: [NSPasteboard.PasteboardType]? = []
     var pasteboardItems: [NSPasteboardItem]?
     var text: String? { string(forType: .string) }
     func clearContents() -> Int {
@@ -105,7 +106,11 @@ final class PipelineTests: XCTestCase {
         }
         p.cfg.outputMode = .claude
         p.app.polish = { _, _, _ in XCTFail("unknown app must stay local"); return "" }
+        await p.run("make this uppercase", .selected(p.item))
         await p.process("sample", nil, Focus())
+        var unidentified = p.target
+        unidentified.bundleID = nil
+        await p.process("Hey Claude, tell a joke", nil, unidentified)
         await p.process("Hey Claude, tell a joke", nil, Focus())
         XCTAssertTrue(p.messages.isEmpty)
     }
@@ -142,6 +147,10 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(paster.paste("sample", pid: 1) { true }.rawValue.contains("clipboard"))
         XCTAssertEqual(paster.lastResult, "sample")
         XCTAssertEqual(board.text, "original")
+        XCTAssertEqual(board.changeCount, 1)
+        board.pasteboardItems = nil
+        board.types = [.string]
+        XCTAssertEqual(paster.paste("another", pid: 1) { true }, .unreadable)
         XCTAssertEqual(board.changeCount, 1)
     }
 
@@ -525,7 +534,8 @@ final class PipelineTests: XCTestCase {
         p.app.snapshot = { _ in .selected(Selection(text: "modified", range: NSRange(location: 1, length: 8))) }
         await p.run("Hey Claude, reword this", .selected(p.item))
         XCTAssertEqual(p.sent.count, 1)
-        XCTAssertEqual(p.withheld.count, 1)
+        XCTAssertEqual(p.messages.count, 2)
+        XCTAssertTrue(p.screen.messages.last?.contains("Nothing sent") == true)
     }
 
     @MainActor func testClipboardOwnershipAndFocusRaces() async {
@@ -562,6 +572,7 @@ final class PipelineTests: XCTestCase {
         await p.process("Hey Claude, rewrite this", nil, target, .selected(p.item))
         XCTAssertTrue(p.sent.isEmpty)
         XCTAssertEqual(board.text, "old")
+        target.inputAtStart = p.app.hotkeys.lastInput
         p.app.preview = { _, _ in .copy }
         await p.process("Hey Claude, rewrite this", nil, target, .selected(p.item))
         XCTAssertEqual(board.text, "edited")

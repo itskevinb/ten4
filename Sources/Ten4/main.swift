@@ -422,7 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == .agent {
             slot.finish()
-            if let edit = LocalEdit.parse(text) {
+            if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
                 let job = Claude.begin()
                 defer { Claude.end(job) }
                 if case .selected(let item) = highlight, !item.tooLong {
@@ -592,6 +592,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
         } else { highlight = nil }
+        if let highlight {
+            let verified = await MainActor.run { self.verifiedSelection(highlight, target: target) }
+            guard verified else {
+                await MainActor.run {
+                    agentBusy = false
+                    hud.show("Could not verify the original selection. Nothing sent.", seconds: 6)
+                }
+                return
+            }
+        }
         var agentConfig = cfg
         if await MainActor.run(body: { webServer?.ready != true }) { agentConfig.homeAssistantURL = "" }
         let job = Claude.begin()
@@ -653,6 +663,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor private func verifiedSelection(_ selection: Selection, target: Focus) -> Bool {
+        let now = currentFocus()
+        guard target.confirmedWindow(now), let control = now.control,
+              case .selected(let current) = snapshot(control),
+              target.inputAtStart.map({ $0 == hotkeys.lastInput }) ?? true else { return false }
+        return selection.unchanged(current)
+    }
+
     @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection, job: Claude.Job) async -> String {
         hud.hide()
         let choice = await preview(job, text)
@@ -664,11 +682,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return message
         }
         let result = sendPaste(text, target.destinationPID) {
-            let now = self.currentFocus()
-            guard !job.cancelled, target.confirmedWindow(now), let control = now.control,
-                  case .selected(let current) = self.snapshot(control),
-                  target.inputAtStart.map({ $0 == self.hotkeys.lastInput }) ?? true else { return false }
-            return selection.unchanged(current)
+            !job.cancelled && self.verifiedSelection(selection, target: target)
         }
         hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
         return result.rawValue

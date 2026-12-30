@@ -30,6 +30,7 @@ enum Delivery: String {
 protocol Pasteboard {
     var changeCount: Int { get }
     var pasteboardItems: [NSPasteboardItem]? { get }
+    var types: [NSPasteboard.PasteboardType]? { get }
     @discardableResult func clearContents() -> Int
     @discardableResult func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool
     func string(forType type: NSPasteboard.PasteboardType) -> String?
@@ -130,7 +131,10 @@ final class Paster {
 
     func snapshot(_ pb: Pasteboard) -> [NSPasteboardItem]? {
         var result: [NSPasteboardItem] = []
-        for item in pb.pasteboardItems ?? [] {
+        let items = pb.pasteboardItems ?? []
+        // An advertised format with no item is a failed read, not an empty board.
+        guard !items.isEmpty || pb.types?.isEmpty == true else { return nil }
+        for item in items {
             let copy = NSPasteboardItem()
             guard !item.types.isEmpty else { return nil }
             for type in item.types {
