@@ -11,19 +11,16 @@ static class Paster
     public static void ClearResult() => LastResult = null;
     public static string? LastResult { get; set; }
 
-    public static Delivery Paste(string text, Focus target, Func<bool>? verify = null)
+    public static Task<Delivery> Paste(string text, Focus target, Func<bool> unchanged, Highlight? original = null)
     {
         LastResult = text;
-        if (!PasteCheck.CanType(text)) return Delivery.CopyOnly;
-        if (!target.Matches(Current())) return Delivery.Withheld;
-        return PasteCheck.Type(text, () =>
-        {
-            var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
-            return PasteCheck.Send(target, Current, verify ?? (() => true), () =>
-                (target with { Field = null }).Matches(Native()) &&
+        if (!PasteCheck.CanType(text)) return Task.FromResult(Delivery.CopyOnly);
+        var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
+        return PasteCheck.Send(text, target, Current, unchanged,
+            async () => original == null || original.Matches(await Selection(target, original.Input)),
+            () => (target with { Field = null }).Matches(Native()) &&
                 GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
-                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length) == Delivery.Attempted;
-        });
+                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
     }
 
     public static bool Copy(string text)
@@ -32,15 +29,18 @@ static class Paster
         catch (Exception) { return false; }
     }
 
-    // UI Automation providers may stall. Only read on the worker, never inject
-    // from there, so a timed-out read cannot later deliver text.
-    static T Read<T>(Func<T> query)
-    {
-        try { return Task.Run(query).WaitAsync(TimeSpan.FromMilliseconds(400)).GetAwaiter().GetResult(); }
-        catch (Exception) { return default!; }
-    }
+    static readonly AutomationReader Reader = new(2, TimeSpan.FromMilliseconds(400));
 
-    public static Highlight? Selection(Focus target, long input) => Read(() => ReadSelection(target, input));
+    public static Task<Highlight?> Selection(Focus target, long input) =>
+        Reader.Read(() => ReadSelection(target, input));
+
+    public static Task<(Focus Target, Highlight? Selection)> Snapshot(Focus front, bool ask, long input) =>
+        Reader.Read(() =>
+        {
+            var current = ReadFocus();
+            if (!front.Matches(current with { Field = null })) return default;
+            return (current, ask ? ReadSelection(current, input) : null);
+        });
 
     static Highlight? ReadSelection(Focus target, long input)
     {
@@ -69,7 +69,7 @@ static class Paster
         catch (Exception) { return null; }
     }
 
-    public static Focus Current() => Read(ReadFocus);
+    static Task<Focus> Current() => Reader.Read(ReadFocus);
 
     public static Focus Native()
     {

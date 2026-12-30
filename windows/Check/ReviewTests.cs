@@ -2,6 +2,44 @@ using Ten4;
 
 static class ReviewTests
 {
+    public static async Task Automation(Action<string, string, string> expect, Focus target)
+    {
+        Task<bool> Valid() => Task.FromResult(true);
+        Task<Focus> Current() => Task.FromResult(target);
+        bool Never() => throw new Exception("unexpected injection");
+        foreach (var changed in new Focus[] { default, new(0, 2, 3), new(4, 2, 3), new(1, 4, 3),
+                    new(1, 2, 4), new(1, 2, 3, "other"), new(1, 2, 3, null, true) })
+        {
+            int reads = 0;
+            var moved = await PasteCheck.Send("text", target,
+                () => Task.FromResult(++reads == 1 ? target : changed), () => true, Valid, Never);
+            expect("moved during verification", "Withheld", moved.ToString());
+        }
+        expect("verified", "Attempted", (await PasteCheck.Send("text", target, Current, () => true, Valid, () => true)).ToString());
+        expect("typing", "Withheld", (await PasteCheck.Send("text", target, Current, () => false, Valid, Never)).ToString());
+        expect("injection failed", "Failed", (await PasteCheck.Send("text", target, Current, () => true, Valid, () => false)).ToString());
+        expect("selection failed", "Withheld", (await PasteCheck.Send("text", target, Current, () => true, () => Task.FromResult(false), Never)).ToString());
+        var reader = new AutomationReader(1, TimeSpan.FromMilliseconds(80));
+        using var release = new ManualResetEventSlim();
+        var slow = PasteCheck.Send("text", target, () => reader.Read(() =>
+        {
+            release.Wait(TimeSpan.FromSeconds(2));
+            return target;
+        }), () => true, Valid, Never);
+        expect("UI thread returns before read", "False", slow.IsCompleted.ToString());
+        expect("timeout", "Withheld", (await slow).ToString());
+        expect("bounded stuck providers", "False", (await reader.Read(() => true)).ToString());
+        release.Set();
+        var failing = new AutomationReader(1, TimeSpan.FromSeconds(1));
+        expect("provider exception", "False", (await failing.Read<bool>(() => throw new IOException())).ToString());
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool fresh = true;
+        var send = PasteCheck.Send("edit", target, Current, () => fresh, () => pending.Task, Never);
+        fresh = false;
+        pending.SetResult(true);
+        expect("new input during read", "Withheld", (await send).ToString());
+    }
+
     public static void Run(Action<string, string, string> expect)
     {
         expect("mixed breaks", "1. a\r2. b\r\n3. c\n4. d\r", Editing.Local("number these lines", "a\rb\r\nc\nd\r")!);

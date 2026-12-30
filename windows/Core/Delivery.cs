@@ -21,10 +21,34 @@ public static class PasteCheck
     public static Delivery Type(string text, Func<bool> inject) =>
         !CanType(text) ? Delivery.CopyOnly : inject() ? Delivery.Attempted : Delivery.Failed;
 
-    public static Delivery Send(Focus target, Func<Focus> current, Func<bool> owned, Func<bool> inject)
+    // Re-check input on the caller's UI context after every asynchronous boundary.
+    public static async Task<Delivery> Send(string text, Focus target, Func<Task<Focus>> current,
+        Func<bool> unchanged, Func<Task<bool>> verify, Func<bool> inject)
     {
-        if (!target.Matches(current()) || !owned() || !target.Matches(current()))
+        if (!CanType(text)) return Delivery.CopyOnly;
+        if (!unchanged() || !target.Matches(await current()) || !unchanged() ||
+            !await verify() || !unchanged() || !target.Matches(await current()) || !unchanged())
             return Delivery.Withheld;
-        return inject() ? Delivery.Attempted : Delivery.Failed;
+        return Type(text, inject);
+    }
+}
+
+// Unresponsive UIA providers cannot be aborted. Keep their slots occupied until
+// they actually return. Excess requests fail closed instead of queuing stale work.
+public sealed class AutomationReader(int concurrency, TimeSpan timeout)
+{
+    readonly SemaphoreSlim slots = new(concurrency, concurrency);
+
+    public async Task<T> Read<T>(Func<T> query)
+    {
+        if (!slots.Wait(0)) return default!;
+        var work = Task.Run(() =>
+        {
+            try { return query(); }
+            catch (Exception) { return default!; }
+            finally { slots.Release(); }
+        });
+        try { return await work.WaitAsync(timeout); }
+        catch (TimeoutException) { return default!; }
     }
 }

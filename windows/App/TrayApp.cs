@@ -55,10 +55,10 @@ sealed class TrayApp : ApplicationContext
             $"\nCache / download / load · {loadState}\nCompile cache hit · Unknown" +
             $"\nFallback · {runtimeFailure ?? fallback}", $"Ten4 {version} · Speech diagnostics");
     }
-    Focus target;
+    Task<(Focus Target, Highlight? Selection)>? snapshot;
     bool command;
     long inputAtStart;
-    Highlight? selection;
+    bool knownApp;
     string? profile;
     readonly ToolStripMenuItem profiles = new("Dictation profile (record in an app first)") { Enabled = false };
 
@@ -71,6 +71,7 @@ sealed class TrayApp : ApplicationContext
             id = process.MainModule?.FileName;
         }
         catch (Exception) { }
+        knownApp = !string.IsNullOrWhiteSpace(id) && config.Error == null;
         profile = config.DictationProfile(id);
         profiles.Enabled = id != null;
         profiles.DropDownItems.Clear();
@@ -144,7 +145,8 @@ sealed class TrayApp : ApplicationContext
         keys.Gesture.Pressed += ask =>
         {
             var front = Paster.Native();
-            Ui(() => Start(ask, front));
+            var input = keys.Gesture.Input;
+            Ui(() => Start(ask, front, input));
         };
         keys.Gesture.Released += () => Ui(() => _ = StopAndProcess());
         keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
@@ -306,7 +308,7 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Recording
 
-    async void Start(bool ask, Focus front)
+    async void Start(bool ask, Focus front, long input)
     {
         if (quitting) return;
         if (capture != null || stopping)
@@ -316,12 +318,9 @@ sealed class TrayApp : ApplicationContext
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         command = ask;
-        inputAtStart = keys.Gesture.Input;
-        target = Paster.Current();
-        if (!front.Matches(target with { Field = null })) target = default;
-        selection = ask ? Paster.Selection(target, keys.Gesture.Input) : null;
-        if (ask && selection == null) { hud.ShowText("Select writable text in a supported editor first.", 5); return; }
-        CaptureProfile(target.Process);
+        inputAtStart = input;
+        snapshot = Paster.Snapshot(front, ask, input);
+        CaptureProfile(front.Process);
         var starting = capture = Task.Run(() => new Capture(new Recorder()));
         tray.Icon = listeningIcon;
         hud.ShowText(ask ? "● Selection command" : "● Listening");
@@ -334,6 +333,7 @@ sealed class TrayApp : ApplicationContext
         {
             if (capture != starting) return;
             capture = null;
+            snapshot = null;
             maxTimer.Stop();
             RestoreIcon();
             hud.ShowText($"Mic error: {e.Message}", 4);
@@ -347,11 +347,12 @@ sealed class TrayApp : ApplicationContext
         capture = null;
         maxTimer.Stop();
         stopping = true;
-        var destination = target;
+        var pending = snapshot!;
+        snapshot = null;
         var input = inputAtStart;
-        var edit = command ? selection : null;
-        selection = null;
-        var style = command ? null : profile;
+        var ask = command;
+        var identified = knownApp;
+        var style = ask ? null : profile;
         var released = Stopwatch.StartNew();
         processing++;
         try
@@ -366,7 +367,17 @@ sealed class TrayApp : ApplicationContext
             finally { stopping = false; RestoreIcon(); }
             if (discard || quitting) { hud.Hide(); return; }
             await delivery.WaitAsync();
-            try { await TranscribeAndDeliver(samples, destination, released, style, edit, input); }
+            try
+            {
+                var (destination, edit) = await pending;
+                if (ask && (!identified || edit == null || input != keys.Gesture.Input))
+                {
+                    hud.ShowText("Cannot verify a writable selection. Select text in a supported editor.", 5);
+                    return;
+                }
+                if (!ask && destination.Window == 0) style = "terminal";
+                await TranscribeAndDeliver(samples, destination, released, style, edit, input);
+            }
             finally { delivery.Release(); }
         }
         catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
@@ -447,7 +458,7 @@ sealed class TrayApp : ApplicationContext
         // until it releases instead of injecting modified input or dropping it.
         while (!quitting && capture != null && input == keys.Gesture.Input) await Task.Delay(25);
         if (quitting) return;
-        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(style == "terminal" ? local : local + " ", destination,
+        var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(style == "terminal" ? local : local + " ", destination,
             () => input == keys.Gesture.Input && capture == null && !quitting);
         if (delivery == Delivery.CopyOnly) hud.ShowText("Line breaks or controls. Use Copy last result in the tray menu.", 6);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
@@ -458,8 +469,7 @@ sealed class TrayApp : ApplicationContext
 
     async Task Edit(string request, Focus destination, Highlight original)
     {
-        bool Valid() => !quitting && capture == null && original.Input == keys.Gesture.Input &&
-            original.Matches(Paster.Selection(destination, keys.Gesture.Input)) && original.Input == keys.Gesture.Input;
+        bool Valid() => !quitting && capture == null && original.Input == keys.Gesture.Input;
         var result = Editing.Local(request, original.Text);
         if (result == null)
         {
@@ -468,7 +478,11 @@ sealed class TrayApp : ApplicationContext
                 hud.ShowText("Unknown local edit or Claude rewrites disabled", 5);
                 return;
             }
-            if (!Valid()) { hud.ShowText("Selection changed", 4); return; }
+            if (!Valid() || !original.Matches(await Paster.Selection(destination, original.Input)) || !Valid())
+            {
+                hud.ShowText("Selection changed", 4);
+                return;
+            }
             hud.ShowText("Rewriting selection with Claude…");
             try { result = await ClaudeAgent.Rewrite(request, original.Text, config); }
             catch (Exception) { hud.ShowText("Rewrite failed or cancelled", 5); return; }
@@ -483,7 +497,7 @@ sealed class TrayApp : ApplicationContext
                 hud.ShowText(Paster.Copy(result) ? "Copied" : "Use Copy last result", 4);
                 break;
             case Decision.Apply:
-                if (Paster.Paste(result, destination, Valid) != Delivery.Attempted)
+                if (await Paster.Paste(result, destination, Valid, original) != Delivery.Attempted)
                     hud.ShowText("Could not verify or apply edit. Use Copy last result.", 6);
                 break;
         }

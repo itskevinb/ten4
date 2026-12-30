@@ -90,16 +90,7 @@ static class Tests
             var target = new Focus(1, 2, 3);
             Expect("lost control", "False", target.Matches(new(1, 2, 0)).ToString());
             Expect("stable native window", "True", new Focus(1, 2, 0).Matches(new(1, 2, 0)).ToString());
-            foreach (var changed in new Focus[] { default, new(0, 2, 3), new(4, 2, 3), new(1, 4, 3),
-                        new(1, 2, 4), new(1, 2, 3, "other"), new(1, 2, 3, null, true) })
-            {
-                int reads = 0;
-                Expect("moved during verification", "Withheld", PasteCheck.Send(target,
-                    () => ++reads == 1 ? target : changed, () => true, () => throw new Exception()).ToString());
-            }
-            Expect("verified", "Attempted", PasteCheck.Send(target, () => target, () => true, () => true).ToString());
-            Expect("typing", "Withheld", PasteCheck.Send(target, () => target, () => false, () => throw new Exception()).ToString());
-            Expect("injection failed", "Failed", PasteCheck.Send(target, () => target, () => true, () => false).ToString());
+            ReviewTests.Automation(Expect, target).GetAwaiter().GetResult();
             var fake = new FakeRecorder();
             var recording = new Capture(fake);
             var pending = recording.Finish();
