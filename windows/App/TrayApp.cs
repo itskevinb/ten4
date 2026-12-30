@@ -34,6 +34,27 @@ sealed class TrayApp : ApplicationContext
     int processing;              // between key release and the paste / Claude hand-off
     DateTime hudHeldUntil;        // a Claude reply stays readable
     string? runtimeFailure;
+    string loadState = "Starting";
+    string fallback = "None";
+
+    void Diagnostics()
+    {
+        var chosen = SpeechModels.Find(config.SpeechModel);
+        var device = config.SpeechDevice.ToLowerInvariant();
+        var requested = SpeechModels.Devices.Contains(device) ? device : "unknown";
+        var version = typeof(TrayApp).Assembly.GetName().Version?.ToString(3);
+        var actual = transcriber?.Device switch
+        {
+            "cpu" => "CPU · sherpa-onnx",
+            "npu" => "NPU encoder + CPU · OpenVINO",
+            "gpu" => "GPU encoder + CPU · OpenVINO",
+            _ => "Unknown"
+        };
+        MessageBox.Show($"Chosen model · {chosen?.Title ?? "Unknown"}\nActive model · {transcriber?.Model.Title ?? "None"}" +
+            $"\nRequested device · {requested}\nActive backend · {actual}" +
+            $"\nCache / download / load · {loadState}\nCompile cache hit · Unknown" +
+            $"\nFallback · {runtimeFailure ?? fallback}", $"Ten4 {version} · Speech diagnostics");
+    }
     Focus target;
     bool command;
     Highlight? selection;
@@ -90,6 +111,7 @@ sealed class TrayApp : ApplicationContext
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
+            new ToolStripMenuItem("Speech diagnostics…", null, (_, _) => Diagnostics()),
             profiles, commands, rewrite, fillers, wake,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
@@ -142,28 +164,31 @@ sealed class TrayApp : ApplicationContext
     /// Loads config's speechModel/speechDevice (downloading on first use) and swaps it in. The current
     /// transcriber keeps working until the new one is ready. Loads run one at a time: a newer choice cancels
     /// the older load's download and waits for it to stop (an NPU compile in progress can't be interrupted).
-    /// <paramref name="deviceOverride"/>: this load only (the runtime fallback to the CPU), config unchanged.
-    async Task LoadModel(bool retryAfterCrash = false, string? deviceOverride = null, string? note = null)
+    async Task LoadModel(bool retryAfterCrash = false)
     {
         var gen = ++loadGeneration;
+        loadState = "Checking device and model cache";
         loadCancel?.Cancel();
         var cancel = (loadCancel = new CancellationTokenSource()).Token;
         await loadLock.WaitAsync();
         try
         {
             if (gen != loadGeneration) return;  // superseded while waiting
-            await LoadModelNow(gen, retryAfterCrash, deviceOverride, note, cancel);
+            await LoadModelNow(gen, retryAfterCrash, cancel);
         }
         finally { loadLock.Release(); }
     }
 
-    async Task LoadModelNow(int gen, bool retryAfterCrash, string? deviceOverride, string? note, CancellationToken cancel)
+    async Task LoadModelNow(int gen, bool retryAfterCrash, CancellationToken cancel)
     {
-        var (modelId, device, modelsDir) = (config.SpeechModel, deviceOverride ?? config.SpeechDevice, config.ModelsDir);
+        var (modelId, device, modelsDir) = (config.SpeechModel, config.SpeechDevice, config.ModelsDir);
         // Background progress goes to the tray; the HUD only while there's nothing else to say (no model yet).
         void Status(string s) => Ui(() =>
         {
             if (gen != loadGeneration) return;
+            if (loadState != "Failed" && !loadState.StartsWith("Ready"))
+                loadState = s.StartsWith("Downloading") ? "Downloading" : s.StartsWith("Unpacking") ? "Unpacking" :
+                    s.StartsWith("Loading") ? "Loading (accelerator may compile)" : "Preparing model";
             SetStatus(s);
             if (transcriber == null && HudFree) hud.ShowText(s);
         });
@@ -178,7 +203,10 @@ sealed class TrayApp : ApplicationContext
                 try
                 {
                     if (await Task.Run(() => Transcriber.PlannedDevice(model, device, modelsDir)) != "cpu")
-                        Install(gen, await Task.Run(() => Transcriber.Load(model.Id, "cpu", modelsDir, config.SpeechThreads, (_, _) => { })));
+                    {
+                        if (Install(gen, await Task.Run(() => Transcriber.Load(model.Id, "cpu", modelsDir, config.SpeechThreads, (_, _) => { }))))
+                            loadState = "CPU active while preparing accelerator";
+                    }
                 }
                 catch (Exception e)
                 {
@@ -187,7 +215,7 @@ sealed class TrayApp : ApplicationContext
             }
 
             var t = await Task.Run(() => Transcriber.Load(modelId, device, modelsDir, config.SpeechThreads, Ensure, Status,
-                retryAfterCrash, note: note, cancel: cancel));
+                retryAfterCrash, cancel: cancel));
             if (!Install(gen, t)) return;
             var message = t.Fallback == null
                 ? $"Ten4 is ready ({t.Model.Title} on the {t.Device.ToUpperInvariant()}). Hold Right Ctrl and talk."
@@ -199,6 +227,8 @@ sealed class TrayApp : ApplicationContext
         {
             Log.Append(new Record { Mode = "model", SpeechModel = modelId, SpeechDevice = device, Text = "", Error = e.Message });
             if (gen != loadGeneration) return;
+            loadState = "Failed";
+            fallback = "Model load failed";
             SetStatus(transcriber == null ? "Speech model failed to load" : StatusReady());
             if (transcriber == null || HudFree) hud.ShowText($"Ten4 couldn't load the speech model: {e.Message}", 12);
         }
@@ -217,6 +247,13 @@ sealed class TrayApp : ApplicationContext
         }
         var old = transcriber;
         transcriber = t;
+        runtimeFailure = null;
+        loadState = "Ready · model files available at load time";
+        fallback = t.Fallback == null ? "None" :
+            t.Fallback.Contains("failed during recognition") ? "Accelerator recognition failed" :
+            t.Fallback.Contains("crashed") ? "Previous device or model load crashed" :
+            t.Fallback.Contains("found no") ? "Requested device unavailable" :
+            "Requested configuration unavailable or load failed";
         if (old != null) Observe(Task.Run(old.Dispose));  // waits for a dictation in flight
         Log.Append(new Record
         {

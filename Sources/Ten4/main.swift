@@ -57,6 +57,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The delayed stop of the previous recording, if it hasn't run yet.
     private var pendingStop: DispatchWorkItem?
     private var modelReady = false
+    private var activeModel: SpeechModel?
+    private var loadState = "Starting"
+    private var fallback = "None"
+    private var loadTicket = 0
+
+    @objc private func diagnostics() {
+        let alert = NSAlert()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        alert.messageText = "Ten4 \(version) · Speech diagnostics"
+        alert.informativeText = """
+        Chosen model · \(config.speechModel.title)
+        Active model · \(activeModel?.title ?? "None")
+        Backend · FluidAudio / Core ML
+        Requested device · Automatic
+        Actual CPU, GPU or Neural Engine · Unknown
+        Cache / download / load · \(loadState)
+        Compilation and cache reuse · Unknown
+        Fallback · \(fallback)
+        """
+        alert.runModal()
+    }
+
     private var webServer: WebServer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -112,14 +134,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// model that's already loaded. If the new one fails, the setting goes back to the loaded one.
     private func loadSpeechModel() {
         let model = config.speechModel
+        loadTicket += 1
+        let ticket = loadTicket
+        fallback = "None"
+        loadState = "Starting"
         statusLine.title = modelReady ? "Switching to \(model.title)… (first use downloads it)" : "Loading \(model.title)…"
         let transcriber = transcriber
         Task {
             do {
                 let t0 = Date()
-                guard try await transcriber.load(model) else { return } // a newer switch took over
+                guard try await transcriber.load(model, progress: { state in
+                    DispatchQueue.main.async(execute: DispatchWorkItem {
+                        if self.loadTicket == ticket { self.loadState = state }
+                    })
+                }) else { return } // a newer switch took over
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
                 await MainActor.run {
+                    guard self.loadTicket == ticket else { return }
+                    self.activeModel = model
+                    self.loadState = "Loaded · cache available at load time"
                     self.modelReady = true
                     self.statusLine.title = "Ready · \(model.title) loaded in \(ms) ms"
                     self.rebuildMenu()
@@ -127,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 let loaded = await transcriber.loaded
                 await MainActor.run {
+                    guard self.loadTicket == ticket else { return }
+                    self.activeModel = loaded
+                    self.loadState = "Failed"
+                    self.fallback = loaded == nil ? "No model loaded" : "\(model.title) failed · kept previous model"
                     guard self.config.speechModel == model else { return } // a newer switch is in charge
                     NSLog("Ten4 speech model \(model.rawValue) failed: \(error)")
                     if let loaded {
@@ -790,6 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         statusLine.menu?.removeItem(statusLine) // an item can only live in one menu
         menu.addItem(statusLine)
+        add(menu, "Speech diagnostics…", #selector(diagnostics))
         menu.addItem(.separator())
         let hint = NSMenuItem(title: "Hold fn: dictate · fn+⇧: lock · Hold ⌃⌥: ask Claude", action: nil, keyEquivalent: "")
         menu.addItem(hint)

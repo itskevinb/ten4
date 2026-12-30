@@ -5,10 +5,10 @@ import FluidAudio
 final class ModelTests: XCTestCase {
     func testPinSetup() async {
         do {
-            try await Transcriber().load { _ in
+            try await Transcriber().load(fetch: { _ in
                 XCTAssertEqual(ModelRegistry.revisionOverrides, Transcriber.revisions)
                 throw Ten4Error.notReady
-            }
+            })
             XCTFail()
         } catch {}
     }

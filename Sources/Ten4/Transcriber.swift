@@ -64,17 +64,26 @@ actor Transcriber {
     /// transcribing until the new one is loaded and warmed up. Returns false if a newer request
     /// superseded this one while it loaded.
     @discardableResult
-    func load(_ model: SpeechModel = .parakeetV2, fetch: (SpeechModel) async throws -> AsrModels = { model in
-        try await cached(at: AsrModels.defaultCacheDirectory(for: model.version)) {
-            try AsrModels.loadLocal(from: $0, version: model.version)
-        } download: {
-            _ = try await AsrModels.download(to: $0, version: model.version)
-        }
-    }) async throws -> Bool {
+    func load(_ model: SpeechModel = .parakeetV2, progress: (String) -> Void = { _ in }) async throws -> Bool {
+        try await load(model, fetch: { model in
+            progress("Checking cache")
+            return try await Self.cached(at: AsrModels.defaultCacheDirectory(for: model.version)) {
+                try AsrModels.loadLocal(from: $0, version: model.version)
+            } download: {
+                progress("Downloading to staging")
+                _ = try await AsrModels.download(to: $0, version: model.version)
+            }
+        }, prepared: { progress("Cache loaded · preparing recognizer") })
+    }
+
+    @discardableResult
+    func load(_ model: SpeechModel = .parakeetV2, fetch: (SpeechModel) async throws -> AsrModels,
+              prepared: () -> Void = {}) async throws -> Bool {
         _ = Self.configureRegistry
         wanted = model
         if model == loaded, manager != nil { return true }
         let models = try await fetch(model)
+        prepared()
         let m = AsrManager(config: .default)
         try await m.loadModels(models)
         // Warm-up so the first real dictation doesn't pay CoreML's first-run cost.

@@ -5,6 +5,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
+REVISION=${TEN4_SOURCE_REVISION:-$(git rev-parse HEAD)}
+case "$REVISION" in *[!a-f0-9]*|'') echo "Invalid source revision" >&2; exit 1;; esac
+test "${#REVISION}" = 40
 DIST=windows/dist
 OUT=$DIST/Ten4
 NUGET=${NUGET_PACKAGES:-$HOME/.nuget/packages}
@@ -12,7 +15,7 @@ NUGET=${NUGET_PACKAGES:-$HOME/.nuget/packages}
 rm -rf "$OUT" "$DIST/Ten4-windows-x64.zip"
 dotnet publish windows/App/Ten4.csproj -c Release -o "$OUT" \
     -p:DebugType=none -p:DebugSymbols=false -p:Deterministic=true \
-    -p:ContinuousIntegrationBuild=true -p:IncludeSourceRevisionInInformationalVersion=false \
+    -p:ContinuousIntegrationBuild=true -p:SourceRevisionId="$REVISION" \
     -p:PathMap="$ROOT=/src"
 find "$OUT" -name '*.pdb' -delete
 
@@ -20,6 +23,8 @@ mkdir -p "$OUT/licenses/openvino" "$OUT/licenses/dotnet"
 cp LICENSE "$OUT/LICENSE.txt"
 cp THIRD-PARTY-NOTICES.md "$OUT/THIRD-PARTY-NOTICES.md"
 cp windows/README.md "$OUT/README.md"
+printf 'Ten4 Windows test build\nSource revision %s\n' "$REVISION" > "$OUT/SOURCE.txt"
+cp windows/CHANGES.md "$OUT/CHANGES.md"
 cp licenses/* "$OUT/licenses/"
 
 # Intel's own license files for the OpenVINO runtime binaries, from the restored NuGet package.
