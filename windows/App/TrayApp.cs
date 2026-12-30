@@ -103,9 +103,9 @@ sealed class TrayApp : ApplicationContext
         wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; SaveSettings(); };
         keys = new KeyHook();
         keys.Gesture.CommandKey = config.CommandKey;
-        var commands = new ToolStripMenuItem("Hold F8 for selection commands") { Checked = config.CommandKey, CheckOnClick = true };
+        var commands = new ToolStripMenuItem("Hold Shift + Right Ctrl for selection commands") { Checked = config.CommandKey, CheckOnClick = true };
         commands.CheckedChanged += (_, _) => { keys.Gesture.CommandKey = config.CommandKey = commands.Checked; SaveSettings(); };
-        var rewrite = new ToolStripMenuItem("Allow F8 rewrites with Claude") { Checked = config.ClaudeRewrites, CheckOnClick = true };
+        var rewrite = new ToolStripMenuItem("Allow Shift + Right Ctrl rewrites with Claude") { Checked = config.ClaudeRewrites, CheckOnClick = true };
         rewrite.CheckedChanged += (_, _) => { config.ClaudeRewrites = rewrite.Checked; SaveSettings(); };
         BuildSpeechMenu();
         menu.Items.AddRange(new ToolStripItem[]

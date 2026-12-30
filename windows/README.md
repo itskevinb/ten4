@@ -111,16 +111,16 @@ path (16 kHz mono 16-bit; default is sherpa-onnx's 7 s test clip, fetched once i
   if Ten4 gets blocked, that's why.
 ## Selection commands
 
-Enable **Hold F8 for selection commands** in the tray. F8 is reserved while enabled.
-Highlight up to 20,000 characters in a UI Automation text editor, hold F8, speak and release.
+Enable **Hold Shift + Right Ctrl for selection commands** in the tray. Press Shift first, then hold Right Ctrl. Release both when done.
+Highlight up to 20,000 characters in a UI Automation text editor, use the gesture and speak.
 Passwords, multiple selections, unsupported controls and offsets beyond 100,000 characters
 are skipped. Ten4 never simulates Ctrl+C.
 
 “Turn this into bullet points”, “make this uppercase”, “remove the extra spaces” and
 “number these lines” run offline. Lists use one item per nonblank line. Right Ctrl still
-dictates those words. For AI editing, separately enable **Allow F8 rewrites with Claude**.
+dictates those words. For AI editing, separately enable **Allow Shift + Right Ctrl rewrites with Claude**.
 Say “rewrite this” or “shorten this”. Recognized rewrite requests send the selected text
-to the signed-in Claude Code CLI with tools disabled. Other F8 requests stop locally.
+to the signed-in Claude Code CLI with tools disabled. Other Shift + Right Ctrl requests stop locally.
 
 Review the result and choose **Apply**, **Copy** or **Cancel**. Apply rechecks the original
 field, selection offset, exact text and newer keyboard input. Copy explicitly replaces

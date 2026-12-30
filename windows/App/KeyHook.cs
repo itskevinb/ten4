@@ -39,8 +39,8 @@ sealed class KeyHook : IDisposable
             var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
             var msg = (int)wParam;
             bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN, isUp = msg is WM_KEYUP or WM_SYSKEYUP;
-            if ((info.flags & LLKHF_INJECTED) == 0 && (isDown || isUp) && Gesture.Key(info.vkCode, isDown))
-                return 1;
+            if ((info.flags & LLKHF_INJECTED) == 0 && (isDown || isUp))
+                Gesture.Key(info.vkCode, isDown, GetAsyncKeyState(0x10) < 0);
         }
         return CallNextHookEx(hook, code, wParam, lParam);
     }

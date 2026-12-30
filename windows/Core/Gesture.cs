@@ -3,7 +3,7 @@ namespace Ten4;
 /// One physical hold owns a recording, including cancellation and missed releases.
 public sealed class Gesture
 {
-    const int RightControl = 0xA3, F8 = 0x77;
+    const int RightControl = 0xA3;
     public event Action<bool>? Pressed;
     public event Action? Released, Cancelled;
     public bool CommandKey;
@@ -18,15 +18,14 @@ public sealed class Gesture
         if (!spoiled) Cancelled?.Invoke();
     }
 
-    public bool Key(int key, bool down)
+    public void Key(int key, bool down, bool shift = false)
     {
-        bool command = key == F8 && (CommandKey || held == F8);
-        if (down && key != RightControl && !command) Input++;
-        if (held == 0 && down && (key == RightControl || command))
+        if (down && key != RightControl) Input++;
+        if (held == 0 && down && key == RightControl)
         {
             held = key;
             spoiled = false;
-            Pressed?.Invoke(command);
+            Pressed?.Invoke(CommandKey && shift);
         }
         else if (held != 0 && key == held && !down)
         {
@@ -38,6 +37,5 @@ public sealed class Gesture
             spoiled = true;
             Cancelled?.Invoke();
         }
-        return command;
     }
 }
