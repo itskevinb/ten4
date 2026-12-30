@@ -132,8 +132,9 @@ final class Paster {
     func snapshot(_ pb: Pasteboard) -> [NSPasteboardItem]? {
         var result: [NSPasteboardItem] = []
         let items = pb.pasteboardItems ?? []
-        // An advertised format with no item is a failed read, not an empty board.
-        guard let formats = pb.types, Set(formats).isSubset(of: Set(items.flatMap(\.types))) else { return nil }
+        // Board-wide types include legacy aliases and conversions (e.g. TIFF
+        // for PNG). AppKit regenerates them from the actual item payloads.
+        guard !items.isEmpty || pb.types?.isEmpty == true else { return nil }
         for item in items {
             let copy = NSPasteboardItem()
             guard !item.types.isEmpty else { return nil }

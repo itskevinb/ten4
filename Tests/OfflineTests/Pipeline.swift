@@ -94,6 +94,41 @@ private final class Pipeline: @unchecked Sendable {
 }
 
 final class PipelineTests: XCTestCase {
+    @MainActor func testPrivatePasteboardTextAndApply() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let p = Pipeline()
+        let paster = p.app.paster
+        paster.board = board
+        p.app.sendPaste = paster.paste
+        var posts = [String]()
+        var restore: DispatchWorkItem?
+        paster.schedule = { restore = $0 }
+        paster.post = { pid in
+            XCTAssertEqual(pid, 1)
+            posts.append(board.string(forType: .string) ?? "")
+            return true
+        }
+        board.clearContents()
+        XCTAssertTrue(board.setString("original", forType: .string))
+        await p.run("first")
+        XCTAssertEqual(posts, ["first"])
+        restore?.perform()
+        XCTAssertEqual(board.string(forType: .string), "original")
+        paster.lastResult = "recovered"
+        XCTAssertTrue(paster.copyLast())
+        await p.run("second")
+        XCTAssertEqual(posts.last?.trimmingCharacters(in: .whitespaces), "second")
+        restore?.perform()
+        XCTAssertEqual(board.string(forType: .string), "recovered")
+        p.replies = [Claude.replaceMarker + "\nrevised"]
+        await p.run("Hey Claude, rewrite this", .selected(p.item))
+        XCTAssertEqual(posts.last, "revised")
+        XCTAssertEqual(posts.count, 3)
+        restore?.perform()
+        XCTAssertEqual(board.string(forType: .string), "recovered")
+    }
+
     func testPanelRouting() async {
         let reader = FocusReader(workspace: { .init(pid: 71, name: "Document", bundleID: "org.document") },
                                  accessibility: { (.success, .init(pid: 73, name: "Panel", bundleID: "org.panel")) },
@@ -242,6 +277,8 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(board.text, "original")
         XCTAssertEqual(board.changeCount, 1)
         board.pasteboardItems?.removeLast()
+        let provider = UnreadableFormat()
+        board.pasteboardItems?.first?.setDataProvider(provider, forTypes: [.rtf])
         board.types = [.string, .rtf]
         XCTAssertEqual(paster.paste("missing type", pid: 1) { true }, .unreadable)
         board.pasteboardItems = nil
