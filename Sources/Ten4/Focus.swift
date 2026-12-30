@@ -22,7 +22,19 @@ struct Target<Element: Equatable> {
         matches(other) && window != nil
     }
 
+    private var helper: Bool { workspacePID != nil && workspacePID != pid }
+    var destinationPID: pid_t? { workspacePID ?? pid }
+    var identified: Bool {
+        guard let pid, pid > 0, let bundleID, !bundleID.isEmpty else { return false }
+        return !controlUnavailable && !overlaysOnly
+    }
+
     func matches(_ other: Self) -> Bool {
+        if helper || other.helper {
+            guard helper && other.helper, workspacePID == other.workspacePID,
+                  window != nil, control != nil, !fromWorkspace, !other.fromWorkspace,
+                  bundleID != nil, bundleID == other.bundleID else { return false }
+        }
         guard !overlaysOnly, !other.overlaysOnly, !controlUnavailable, !other.controlUnavailable,
               let pid, pid > 0, pid == other.pid, sameApp(other) != false,
               workspacePID == nil || other.workspacePID == nil || workspacePID == other.workspacePID,
@@ -124,16 +136,18 @@ struct FocusReader {
         }
 
         // The workspace must corroborate a switch while the recorder started.
-        if let before, before.pid != app.pid, front?.pid == app.pid {
+        if let before, let front, before.pid != front.pid {
             var original = inspect(before.pid, workspacePID: before.pid, fromWorkspace: true)
             original.bundleID = before.bundleID
             original.controlUnavailable = true
             return (before.name, original)
         }
         var result = inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil)
-        result.bundleID = app.bundleID
-        if let front, front.pid != app.pid { result.controlUnavailable = true }
-        return (app.name ?? front?.name, result)
+        result.bundleID = (front ?? app).bundleID
+        if let front, front.pid != app.pid, result.window == nil || result.control == nil {
+            result.controlUnavailable = true
+        }
+        return (front?.name ?? app.name, result)
     }
 
     private func inspect(_ pid: pid_t, workspacePID: pid_t?, fromWorkspace: Bool) -> Focus {

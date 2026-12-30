@@ -7,8 +7,8 @@ final class DeliveryTests: XCTestCase {
         let s = Selection(text: " x ", range: r)
         guard case .selected(let captured) = Selection.classify(status: .success, text: s.text, range: r),
               case .empty = Selection.classify(status: .success, text: "", range: nil),
-              case .empty = Selection.classify(status: .noValue, text: nil, range: nil),
-              case .empty = Selection.classify(status: .cannotComplete, text: nil, range: nil),
+              case .unsupported = Selection.classify(status: .noValue, text: nil, range: nil),
+              case .unsupported = Selection.classify(status: .cannotComplete, text: nil, range: nil),
               case .unsupported = Selection.classify(status: .attributeUnsupported, text: nil, range: nil)
         else { return XCTFail() }
         XCTAssertEqual(captured.text, " x ")

@@ -233,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let recordingProfile = mode == .dictate ? config.profile(target.bundleID) : nil
         target.profile = recordingProfile
-        highlight = (mode == .agent || (recordingProfile == nil && !config.disableWake)) && !target.controlUnavailable ? snapshot(target.control) : .empty
+        highlight = target.identified && (mode == .agent || (recordingProfile == nil && !config.disableWake))
+            ? snapshot(target.control) : .unsupported
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)
@@ -372,8 +373,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        if mode == .dictate, target.profile == nil, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+        if mode == .dictate, target.identified, target.profile == nil, !cfg.disableWake, let request = Wake.wakeRequest(text) {
             slot.finish()
+            if LocalEdit.parse(request) != nil {
+                await MainActor.run { hud.show("For offline edits, select text and hold left ⌃⌥ without the wake phrase.", seconds: 6) }
+                return
+            }
             if Wake.isCancel(request) {
                 await MainActor.run {
                     hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
@@ -384,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
-            if await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
+            if Selection.scope(request) == .none, await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
             let busy = await MainActor.run { () -> Bool in
                 if agentBusy { return true }
                 agentBusy = request.isEmpty ? false : true
@@ -401,7 +406,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cleaned = mode == .dictate && cfg.removeFillers && target.profile != .terminal
             ? Dictation.text(heard, fillers: cfg.fillerWords) : text
         let local = target.profile?.format(cleaned) ?? cleaned
-        let output: OutputMode = target.profile == nil ? cfg.outputMode : .local
+        let localOnly = !target.identified || target.profile != nil || LocalEdit.parse(text) != nil ||
+            Wake.wakeRequest(text).flatMap(LocalEdit.parse) != nil
+        let output: OutputMode = localOnly ? .local : cfg.outputMode
         var rec = Record(mode: mode, outputMode: output.rawValue, app: app, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
         if local != text { rec.beforeFillers = text }
@@ -424,10 +431,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     await MainActor.run { hud.show("Select up to 20,000 characters in a supported editor.", seconds: 5) }
                 }
                 await MainActor.run { agentBusy = false }
+            } else if !target.identified {
+                await MainActor.run {
+                    agentBusy = false
+                    hud.show("Cannot identify the app. Focus it and try again.", seconds: 5)
+                }
             } else if QuickCommands.match(text, highlight: highlight) != nil {
                 await MainActor.run { agentBusy = false }
                 await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
-            } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
+            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
                 await MainActor.run { agentBusy = false }
             } else {
                 await runAgent(text, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
@@ -493,7 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, target: target)
-            let delivery = sendPaste(out, target.pid) {
+            let delivery = sendPaste(out, target.destinationPID) {
                 target.matches(self.currentFocus()) &&
                     (target.inputAtStart.map { $0 == self.hotkeys.lastInput } ?? true)
             }
@@ -558,7 +570,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
-            case .unsupported: highlight = nil
+            case .unsupported:
+                await MainActor.run {
+                    agentBusy = false
+                    hud.show("Could not read selected text. Try a supported editor.", seconds: 6)
+                }
+                return
             }
             if highlight == nil && scope.needsText {
                 await MainActor.run {
@@ -614,8 +631,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, job: job)
                 } else {
                     rec.pasted = await MainActor.run {
-                        let result = sendPaste(final, target.pid) { false }
-                        let message = result.rawValue
+                        paster.lastResult = final
+                        let message = "No verified edit request. Use Copy last result for the suggestion."
                         hud.show(message, seconds: 6)
                         return message
                     }
@@ -646,7 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show(message, seconds: 4)
             return message
         }
-        let result = sendPaste(text, target.pid) {
+        let result = sendPaste(text, target.destinationPID) {
             let now = self.currentFocus()
             guard !job.cancelled, target.confirmedWindow(now), let control = now.control,
                   case .selected(let current) = self.snapshot(control),

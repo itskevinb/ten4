@@ -23,6 +23,7 @@ enum Delivery: String {
 
     case attempted
     case withheld = "Target changed. Use Copy last result in the menu."
+    case unreadable = "Cannot preserve all clipboard formats. Use Copy last result when ready."
     case failed = "Paste failed. Use Copy last result in the menu."
 }
 
@@ -70,8 +71,8 @@ final class Paster {
         guard let pid, pid > 0, validate() else { return .withheld }
         let pb = board
         let before = pb.changeCount
-        guard let original = lease.original(before, snapshot: { snapshot(pb) }),
-              validate(), before == pb.changeCount else { return .failed }
+        guard let original = lease.original(before, snapshot: { snapshot(pb) }) else { return .unreadable }
+        guard validate(), before == pb.changeCount else { return .failed }
         restoreWork?.cancel()
         let item = NSPasteboardItem()
         let token = UUID().uuidString
@@ -93,7 +94,7 @@ final class Paster {
             post(pid)
         }
         switch result {
-        case .failed: restore(); return .failed
+        case .failed, .unreadable: restore(); return result
         case .withheld: restore(); return .withheld
         case .attempted: break
         }

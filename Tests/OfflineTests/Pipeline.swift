@@ -48,7 +48,7 @@ private final class Pipeline: @unchecked Sendable {
     var cfg = Config()
     let item = Selection(text: "original", range: NSRange(location: 1, length: 8))
     let target = Focus(pid: 1, window: ElementID(element: AXUIElementCreateApplication(1)),
-                       control: ElementID(element: AXUIElementCreateApplication(2)))
+                       control: ElementID(element: AXUIElementCreateApplication(2)), bundleID: "org.editor")
     var messages = [String]()
     var args = [[String]]()
     var replies = [String]()
@@ -93,6 +93,58 @@ private final class Pipeline: @unchecked Sendable {
 }
 
 final class PipelineTests: XCTestCase {
+    func testReviewPrivacy() async {
+        let p = Pipeline()
+        for request in ["Explain this", "Summarize this", "What's wrong with this?", "Fix it"] {
+            await p.run("Hey Claude, " + request, .unsupported)
+            XCTAssertTrue(p.screen.messages.last?.contains("Could not read") == true)
+        }
+        for edit in LocalEdit.allCases {
+            await p.run("Hey Claude, " + edit.rawValue, .selected(p.item))
+            XCTAssertTrue(p.screen.messages.last?.contains("⌃⌥") == true)
+        }
+        p.cfg.outputMode = .claude
+        p.app.polish = { _, _, _ in XCTFail("unknown app must stay local"); return "" }
+        await p.process("sample", nil, Focus())
+        await p.process("Hey Claude, tell a joke", nil, Focus())
+        XCTAssertTrue(p.messages.isEmpty)
+    }
+
+    func testReviewHelpers() {
+        let reader = FocusReader(workspace: { .init(pid: 41, name: "Editor", bundleID: "org.editor") },
+                                 accessibility: { (.success, .init(pid: 42, name: "Helper", bundleID: "org.helper")) },
+                                 attributes: { _ in [AXUIElementCreateApplication(43), AXUIElementCreateApplication(44)] })
+        let a = reader.current().1
+        XCTAssertEqual(a.bundleID, "org.editor")
+        XCTAssertTrue(a.matches(reader.current().1))
+        var changed = a
+        changed.workspacePID = nil
+        XCTAssertFalse(a.matches(changed))
+        changed = a
+        changed.control = nil
+        XCTAssertFalse(changed.matches(changed))
+        changed = a
+        changed.pid = 45
+        XCTAssertFalse(a.matches(changed))
+    }
+
+    func testReviewLines() {
+        XCTAssertEqual(LocalEdit.numbers.apply("a\rb\r\nc\nd\r"), "1. a\r2. b\r\n3. c\n4. d\r")
+        XCTAssertEqual(LocalEdit.bullets.apply("a\r\rb"), "• a\r\r• b")
+    }
+
+    @MainActor func testReviewClipboard() {
+        let board = Board(), paster = Paster()
+        board.setString("original")
+        board.pasteboardItems?.append(NSPasteboardItem())
+        paster.board = board
+        paster.post = { _ in XCTFail(); return false }
+        XCTAssertTrue(paster.paste("sample", pid: 1) { true }.rawValue.contains("clipboard"))
+        XCTAssertEqual(paster.lastResult, "sample")
+        XCTAssertEqual(board.text, "original")
+        XCTAssertEqual(board.changeCount, 1)
+    }
+
     func testDelivery() async {
         let p = Pipeline()
         p.app.currentFocus = { Focus(pid: 3) }
@@ -252,6 +304,11 @@ final class PipelineTests: XCTestCase {
                 p.replies = [Claude.replaceMarker + "\nnew"]
                 await p.run("Hey Claude, " + request, highlighted ? .selected(p.item) : .empty)
                 let label = "\(request), highlighted \(highlighted)"
+                if LocalEdit.parse(request) != nil {
+                    XCTAssertTrue(p.messages.isEmpty)
+                    XCTAssertTrue(p.screen.messages.last?.contains("⌃⌥") == true)
+                    continue
+                }
                 let stop = !highlighted && ["edit", "required"].contains(expected)
                 let send = highlighted && expected != "none"
                 let replace = highlighted && ["edit", "optionalEdit"].contains(expected)
@@ -270,10 +327,10 @@ final class PipelineTests: XCTestCase {
                 let label = "start failure \(startError), end failure \(endError), switched \(switched)"
                 var end = false
                 let reader = FocusReader(workspace: {
-                    .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor")
+                    .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor", bundleID: "org.editor")
                 }, accessibility: {
                     if end ? endError : startError { return (.cannotComplete, nil) }
-                    return (.success, .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor"))
+                    return (.success, .init(pid: end && switched ? 22 : 11, name: end && switched ? "Other" : "Editor", bundleID: "org.editor"))
                 }, attributes: { _ in nil })
                 let p = Pipeline(reader: reader)
                 var records = [Record]()
@@ -356,7 +413,7 @@ final class PipelineTests: XCTestCase {
             await p.process("sample", name, target)
             XCTAssertTrue(p.sent.isEmpty)
             await p.process("Hey Claude, tell me a joke", name, target)
-            XCTAssertTrue(p.args.last?.joined().contains("Frontmost app when they spoke: unknown.") == true)
+            XCTAssertTrue(p.args.isEmpty)
         }
     }
 
@@ -461,14 +518,14 @@ final class PipelineTests: XCTestCase {
         p.replies = Array(repeating: Claude.replaceMarker + "\nreplacement", count: 3)
         await p.run("Hey Claude, explain this", .selected(p.item))
         XCTAssertEqual(p.sent, [])
-        XCTAssertEqual(p.withheld, ["replacement"])
+        XCTAssertEqual(p.app.paster.lastResult, "replacement")
         XCTAssertFalse(p.screen.messages.joined().contains(Claude.replaceMarker))
         await p.run("Hey Claude, reword this", .selected(p.item))
         XCTAssertEqual(p.sent, ["replacement"])
         p.app.snapshot = { _ in .selected(Selection(text: "modified", range: NSRange(location: 1, length: 8))) }
         await p.run("Hey Claude, reword this", .selected(p.item))
         XCTAssertEqual(p.sent.count, 1)
-        XCTAssertEqual(p.withheld.count, 2)
+        XCTAssertEqual(p.withheld.count, 1)
     }
 
     @MainActor func testClipboardOwnershipAndFocusRaces() async {

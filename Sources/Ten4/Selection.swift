@@ -50,9 +50,10 @@ struct Selection {
     var tooLong: Bool { text.count > Self.maxLength }
 
     static func classify(status: AXError, text: String?, range: NSRange?) -> Highlight {
-        if range?.length == 0 || text == "" { return .empty }
-        if status == .attributeUnsupported { return .unsupported }
-        guard status == .success, let text else { return .empty }
+        if range?.length == 0 { return .empty }
+        guard status == .success, let text else { return .unsupported }
+        if text.isEmpty { return range == nil ? .empty : .unsupported }
+        if let range, range.length != text.utf16.count { return .unsupported }
         return .selected(Self(text: text, range: range))
     }
 
@@ -61,7 +62,8 @@ struct Selection {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(control.element, kAXSelectedTextAttribute as CFString, &value)
         var range: NSRange?
-        if let value = control.attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+        let parameter = control.attribute(kAXSelectedTextRangeAttribute)
+        if let value = parameter, CFGetTypeID(value) == AXValueGetTypeID() {
             var r = CFRange()
             if AXValueGetValue(value as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0 {
                 range = NSRange(location: r.location, length: r.length)
@@ -70,7 +72,7 @@ struct Selection {
         // Some editors expose AXStringForRange but no AXSelectedText.
         // Never synthesize Copy: its asynchronous result has no ownership token.
         if status != .success, let range, range.length > 0, range.length <= maxLength,
-           let parameter = control.attribute(kAXSelectedTextRangeAttribute) {
+           let parameter {
             var result: CFTypeRef?
             if AXUIElementCopyParameterizedAttributeValue(control.element, kAXStringForRangeParameterizedAttribute as CFString,
                                                           parameter, &result) == .success, let text = result as? String,
