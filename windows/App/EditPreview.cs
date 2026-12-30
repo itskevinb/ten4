@@ -1,7 +1,5 @@
 namespace Ten4;
 
-enum Decision { Cancel, Apply, Copy }
-
 sealed class EditPreview : Form
 {
     protected override bool ShowWithoutActivation => true;
@@ -15,7 +13,7 @@ sealed class EditPreview : Form
         }
     }
 
-    public async Task<Decision> Review(string text)
+    public Task<Decision> Review(string text)
     {
         var answer = new TaskCompletionSource<Decision>(TaskCreationOptions.RunContinuationsAsynchronously);
         Text = "Review rewrite · Cancels after one minute";
@@ -26,8 +24,7 @@ sealed class EditPreview : Form
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48 };
         var canApply = PasteCheck.CanType(text);
         if (!canApply) Text = "Line breaks or control characters · Copy only · Cancels after one minute";
-        foreach (var action in canApply ? new[] { Decision.Apply, Decision.Copy, Decision.Cancel }
-                                        : new[] { Decision.Copy, Decision.Cancel })
+        foreach (var action in EditFlow.Choices(text))
         {
             var button = new Button { Text = action.ToString(), AutoSize = true };
             button.Click += (_, _) => answer.TrySetResult(action);
@@ -39,8 +36,6 @@ sealed class EditPreview : Form
         Controls.Add(actions);
         FormClosed += (_, _) => answer.TrySetResult(Decision.Cancel);
         Show();
-        try { return await answer.Task.WaitAsync(TimeSpan.FromMinutes(1)); }
-        catch (TimeoutException) { return Decision.Cancel; }
-        finally { Hide(); }
+        return answer.Task;
     }
 }

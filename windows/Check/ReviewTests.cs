@@ -4,6 +4,7 @@ static class ReviewTests
 {
     public static async Task Automation(Action<string, string, string> expect, Focus target)
     {
+        await EditBoundaries(expect);
         Task<bool> Valid() => Task.FromResult(true);
         Task<Focus> Current() => Task.FromResult(target);
         bool Never() => throw new Exception("unexpected injection");
@@ -38,6 +39,47 @@ static class ReviewTests
         fresh = false;
         pending.SetResult(true);
         expect("new input during read", "Withheld", (await send).ToString());
+    }
+
+    static async Task EditBoundaries(Action<string, string, string> expect)
+    {
+        var item = new Highlight("sample", 1, 2);
+        foreach (string scenario in new[] { "provider", "preview", "timeout", "input", "lock", "copy", "cancel", "apply", "readonly", "offline" })
+        {
+            var flow = new EditFlow();
+            var provider = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answer = new TaskCompletionSource<Decision>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool current = true;
+            int calls = 0, previews = 0, writes = 0, copies = 0;
+            if (scenario != "provider") provider.SetResult("result");
+            var work = flow.Run(scenario == "offline" ? "make this uppercase" : "rewrite this",
+                item, () => current, () => Task.FromResult(scenario == "readonly" ? null : item),
+                () => { calls++; return provider.Task; },
+                _ => { previews++; return answer.Task; },
+                _ => { copies++; return true; },
+                _ => { writes++; return Task.FromResult(Delivery.Attempted); },
+                TimeSpan.FromMilliseconds(100));
+            if (scenario is "provider" or "preview")
+            {
+                expect("pending edit yields", "False", work.IsCompleted.ToString());
+                var target = new Focus(1, 2, 3);
+                var sent = await PasteCheck.Send("later", target, () => Task.FromResult(target),
+                    () => true, () => Task.FromResult(true), () => true);
+                expect("later dictation", "Attempted", sent.ToString());
+                flow.Cancel();
+            }
+            if (scenario is "lock" or "input") current = false;
+            if (scenario != "timeout")
+                answer.SetResult(scenario == "copy" ? Decision.Copy : scenario == "cancel" ? Decision.Cancel : Decision.Apply);
+            await work;
+            provider.TrySetResult("late");
+            answer.TrySetResult(Decision.Apply);
+            expect("provider " + scenario, scenario is "offline" or "readonly" ? "0" : "1", calls.ToString());
+            expect("preview " + scenario, scenario is "provider" or "readonly" ? "0" : "1", previews.ToString());
+            expect("apply " + scenario, scenario is "apply" or "offline" ? "1" : "0", writes.ToString());
+            expect("copy " + scenario, scenario == "copy" ? "1" : "0", copies.ToString());
+        }
+        expect("no multiline Apply", "Copy,Cancel", string.Join(",", EditFlow.Choices("a\r\nb")));
     }
 
     public static void Run(Action<string, string, string> expect)

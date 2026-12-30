@@ -56,7 +56,12 @@ sealed class TrayApp : ApplicationContext
             $"\nFallback · {runtimeFailure ?? fallback}", $"Ten4 {version} · Speech diagnostics");
     }
     Task<(Focus Target, Highlight? Selection)>? snapshot;
-    bool command;
+    // Keep the gesture pinned until Finish even if the tray cancels its flow.
+    EditFlow? recordingEdit;
+    EditFlow? editFlow;
+    bool rewriting;
+    int desktop;
+    bool locked;
     long inputAtStart;
     bool knownApp;
     string? profile;
@@ -114,7 +119,7 @@ sealed class TrayApp : ApplicationContext
             speechMenu,
             new ToolStripMenuItem("Speech diagnostics…", null, (_, _) => Diagnostics()),
             profiles, commands, rewrite, fillers, wake,
-            new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
+            new ToolStripMenuItem("Cancel request or preview", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
                 hud.ShowText(Paster.LastResult is { } text && Paster.Copy(text) ? "Copied" : "Nothing copied", 3)),
@@ -152,6 +157,17 @@ sealed class TrayApp : ApplicationContext
         keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
         maxTimer.Tick += (_, _) => { maxTimer.Stop(); keys.Gesture.Cutoff(); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
+        SystemEvents.SessionSwitch += (_, e) =>
+        {
+            if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
+                Ui(() =>
+                {
+                    locked = e.Reason == SessionSwitchReason.SessionLock;
+                    desktop++;
+                    CancelEdit();
+                    if (locked) _ = StopAndProcess(discard: true);
+                });
+        };
         SystemEvents.SessionEnding += (_, _) =>
         {
             CrashMarkers.ReleaseAll();
@@ -317,7 +333,9 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
-        command = ask;
+        if (locked) return;
+        CancelEdit();
+        recordingEdit = editFlow = ask ? new EditFlow() : null;
         inputAtStart = input;
         snapshot = Paster.Snapshot(front, ask, input);
         CaptureProfile(front.Process);
@@ -334,6 +352,8 @@ sealed class TrayApp : ApplicationContext
             if (capture != starting) return;
             capture = null;
             snapshot = null;
+            recordingEdit = null;
+            CancelEdit();
             maxTimer.Stop();
             RestoreIcon();
             hud.ShowText($"Mic error: {e.Message}", 4);
@@ -350,7 +370,11 @@ sealed class TrayApp : ApplicationContext
         var pending = snapshot!;
         snapshot = null;
         var input = inputAtStart;
-        var ask = command;
+        var flow = recordingEdit;
+        recordingEdit = null;
+        var ask = flow != null;
+        var sessionDesktop = desktop;
+        if (discard) flow?.Cancel();
         var identified = knownApp;
         var style = ask ? null : profile;
         var released = Stopwatch.StartNew();
@@ -370,13 +394,14 @@ sealed class TrayApp : ApplicationContext
             try
             {
                 var (destination, edit) = await pending;
+                if (locked || desktop != sessionDesktop || flow?.Cancelled == true) return;
                 if (ask && (!identified || edit == null || input != keys.Gesture.Input))
                 {
                     hud.ShowText("Cannot verify a writable selection. Select text in a supported editor.", 5);
                     return;
                 }
                 if (!ask && destination.Window == 0) style = "terminal";
-                await TranscribeAndDeliver(samples, destination, released, style, edit, input);
+                await TranscribeAndDeliver(samples, destination, released, style, edit, input, flow, sessionDesktop);
             }
             finally { delivery.Release(); }
         }
@@ -384,7 +409,7 @@ sealed class TrayApp : ApplicationContext
         finally { processing--; }
     }
 
-    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit, long input)
+    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit, long input, EditFlow? flow, int sessionDesktop)
     {
         var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
@@ -396,7 +421,9 @@ sealed class TrayApp : ApplicationContext
         try
         {
             using var lease = t.Lease();
-            var token = loadCancel!.Token;
+            using var recognition = CancellationTokenSource.CreateLinkedTokenSource(
+                loadCancel!.Token, flow?.Cancellation ?? CancellationToken.None);
+            var token = recognition.Token;
             var generation = loadGeneration;
             var (raw, cpu) = await Task.Run(() => t.Recognize(samples, () =>
             {
@@ -416,7 +443,7 @@ sealed class TrayApp : ApplicationContext
                 runtimeFailure = null;
                 tray.ShowBalloonTip(5000, "Speech recovery", "Accelerator failed. Retried this recording on local CPU.", ToolTipIcon.Info);
             }
-            if (quitting) return;
+            if (quitting || locked || desktop != sessionDesktop || flow?.Cancelled == true) return;
             heard = style == "terminal" ? raw : config.ApplyReplacements(raw);
         }
         catch (OperationCanceledException) { hud.ShowText("Recognition cancelled", 3); return; }
@@ -435,7 +462,7 @@ sealed class TrayApp : ApplicationContext
 
         if (edit != null)
         {
-            await Edit(text, destination, edit);
+            Observe(Edit(text, destination, edit, flow!));
             return;
         }
         if (style == null && !config.DisableWake && Wake.Request(text) is { } request)
@@ -459,7 +486,7 @@ sealed class TrayApp : ApplicationContext
         while (!quitting && capture != null && input == keys.Gesture.Input) await Task.Delay(25);
         if (quitting) return;
         var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(style == "terminal" ? local : local + " ", destination,
-            () => input == keys.Gesture.Input && capture == null && !quitting);
+            () => input == keys.Gesture.Input && capture == null && !quitting && !locked && sessionDesktop == desktop);
         if (delivery == Delivery.CopyOnly) hud.ShowText("Line breaks or controls. Use Copy last result in the tray menu.", 6);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
@@ -467,39 +494,38 @@ sealed class TrayApp : ApplicationContext
                                 BeforeFillers = local != text ? text : null, Delivery = delivery?.ToString(), Error = local.Length == 0 ? "only filler words" : delivery == Delivery.Failed ? "paste failed" : null });
     }
 
-    async Task Edit(string request, Focus destination, Highlight original)
+    void CancelEdit()
     {
-        bool Valid() => !quitting && capture == null && original.Input == keys.Gesture.Input;
-        var result = Editing.Local(request, original.Text);
-        if (result == null)
+        editFlow?.Cancel();
+        if (rewriting) ClaudeAgent.Cancel();
+        editFlow = null;
+    }
+
+    async Task Edit(string request, Focus destination, Highlight original, EditFlow flow)
+    {
+        await Task.Yield(); // let the transcription slot go before any provider or UI wait
+        bool Valid() => !flow.Cancelled && !locked && !quitting && capture == null && original.Input == keys.Gesture.Input;
+        if (!Valid()) { if (!flow.Cancelled && !locked && !quitting) hud.ShowText("Selection changed", 4); return; }
+        async Task<string> Rewrite()
         {
-            if (!config.ClaudeRewrites || !Editing.Rewrite(request))
-            {
-                hud.ShowText("Unknown local edit or Claude rewrites disabled", 5);
-                return;
-            }
-            if (!Valid() || !original.Matches(await Paster.Selection(destination, original.Input)) || !Valid())
-            {
-                hud.ShowText("Selection changed", 4);
-                return;
-            }
+            if (ClaudeAgent.Busy) throw new InvalidOperationException();
             hud.ShowText("Rewriting selection with Claude…");
-            try { result = await ClaudeAgent.Rewrite(request, original.Text, config); }
-            catch (Exception) { hud.ShowText("Rewrite failed or cancelled", 5); return; }
+            rewriting = true;
+            try { return await ClaudeAgent.Rewrite(request, original.Text, config); }
+            finally { rewriting = false; }
         }
-        if (string.IsNullOrWhiteSpace(result)) { hud.ShowText("No edit returned", 4); return; }
-        hud.Hide();
         using var preview = new EditPreview();
-        switch (await preview.Review(result))
+        var message = await flow.Run(request, original, Valid,
+            () => Paster.Selection(destination, original.Input),
+            config.ClaudeRewrites ? Rewrite : null,
+            text => { hud.Hide(); return preview.Review(text); },
+            text => { Paster.LastResult = text; return Paster.Copy(text); },
+            text => Paster.Paste(text, destination, Valid, original));
+        if (editFlow == flow)
         {
-            case Decision.Copy:
-                Paster.LastResult = result;
-                hud.ShowText(Paster.Copy(result) ? "Copied" : "Use Copy last result", 4);
-                break;
-            case Decision.Apply:
-                if (await Paster.Paste(result, destination, Valid, original) != Delivery.Attempted)
-                    hud.ShowText("Could not verify or apply edit. Use Copy last result.", 6);
-                break;
+            editFlow = null;
+            if (message != null) hud.ShowText(message, 6);
+            else hud.Hide();
         }
     }
 
@@ -533,8 +559,12 @@ sealed class TrayApp : ApplicationContext
         Log.Append(rec);
     }
 
-    void CancelAgent() =>
-        hud.ShowText(ClaudeAgent.Cancel() ? "Cancelling the Claude request…" : "Claude isn't working on anything", 3);
+    void CancelAgent()
+    {
+        bool pending = editFlow is { Cancelled: false };
+        CancelEdit();
+        hud.ShowText(ClaudeAgent.Cancel() || pending ? "Request cancelled" : "No active request", 3);
+    }
 
     // MARK: Helpers
 
@@ -602,6 +632,7 @@ sealed class TrayApp : ApplicationContext
     {
         if (quitting) return;
         quitting = true;
+        CancelEdit();
         keys.Dispose();
         await StopAndProcess(discard: true);
         loadCancel?.Cancel();
