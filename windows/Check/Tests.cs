@@ -10,6 +10,14 @@ static class Tests
     {
         if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
         Recovery();
+        var prefs = new Config();
+        prefs.Profiles["editor.exe"] = "terminal";
+        Expect("stable profile", "terminal", Config.Parse(prefs.ToJson()).Profile("EDITOR.exe")!);
+        Expect("unknown app", "global", prefs.Profile(null) ?? "global");
+        Expect("email", "Try getID.", Dictation.Format("Try getID", "email"));
+        Expect("terminal", "foo_Bar", Dictation.Format("foo_Bar.", "terminal"));
+        Expect("casual", "OK", Dictation.Format("OK.", "casual"));
+        Expect("technical", "getID()", Dictation.Format("getID()", "technical"));
         // The load checks below are written for a machine with no NPU/GPU; a real one (Intel AI Boost) would change
         // every answer, so OpenVINO's device list is faked. NpuPresent swaps in one with an NPU.
         var real = Transcriber.FakeDevices;

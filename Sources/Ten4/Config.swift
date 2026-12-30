@@ -57,7 +57,31 @@ enum SpeechModel: String, Codable, CaseIterable {
     }
 }
 
+enum Profile: String, CaseIterable {
+    case terminal, technical, email, casual
+
+    func format(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { return result }
+        switch self {
+        case .terminal, .casual:
+            if result.hasSuffix("."), !result.hasSuffix(".."), result.count > 1 { result.removeLast() }
+        case .email:
+            if result.last?.isLetter == true || result.last?.isNumber == true { result += "." }
+        case .technical: break
+        }
+        return result
+    }
+}
+
 struct Config: Codable {
+    var profiles: [String: String] = [:]
+
+    func profile(_ id: String?) -> Profile? {
+        guard let id, !id.isEmpty, let value = profiles[id] else { return nil }
+        return Profile(rawValue: value)
+    }
+
     var outputMode: OutputMode = .local
     var speechModel: SpeechModel = .parakeetV2
     var claudePath: String = NSHomeDirectory() + "/.local/bin/claude"
@@ -100,6 +124,7 @@ struct Config: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
+        profiles = try c.decodeIfPresent([String: String].self, forKey: .profiles) ?? [:]
         outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? .compare // legacy files omitted this key
         // An unknown name (hand-edited, or from a newer build) falls back to the default instead of failing the whole file.
         speechModel = SpeechModel(rawValue: try c.decodeIfPresent(String.self, forKey: .speechModel) ?? "") ?? d.speechModel
@@ -196,6 +221,7 @@ final class ConfigFile {
 extension Config {
     var forWeb: Config {
         var copy = self
+        copy.profiles = [:]
         copy.homeAssistantURL = ""
         copy.homeAssistantTokenFile = ""
         copy.claudePath = ""

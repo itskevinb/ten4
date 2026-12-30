@@ -195,8 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
+        let recordingProfile = mode == .dictate ? config.profile(target.bundleID) : nil
+        target.profile = recordingProfile
         target.inputAtStart = hotkeys.lastInput
-        highlight = (mode == .agent || !config.disableWake) && !target.controlUnavailable ? snapshot(target.control) : .empty
+        highlight = (mode == .agent || (recordingProfile == nil && !config.disableWake)) && !target.controlUnavailable ? snapshot(target.control) : .empty
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)
@@ -302,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let result = try await recognize(samples, rate)
             model = result.model
-            heard = cfg.applyReplacements(result.text)
+            heard = target.profile == .terminal ? result.text : cfg.applyReplacements(result.text)
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
@@ -316,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         // Requests and the Claude polish get the words as heard; only what's pasted loses its filler words.
-        let text = Dictation.text(heard, fillers: nil)
+        let text = target.profile == .terminal ? heard : Dictation.text(heard, fillers: nil)
         let sttMs = ms(since: released)
         // Where release → text went; read with `log show --last 1h --predicate 'process == "Ten4"'`.
         let asrMs = ms(since: asrStart)
@@ -335,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        if mode == .dictate, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+        if mode == .dictate, target.profile == nil, !cfg.disableWake, let request = Wake.wakeRequest(text) {
             slot.finish()
             if Wake.isCancel(request) {
                 await MainActor.run {
@@ -361,8 +363,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let local = mode == .dictate && cfg.removeFillers ? Dictation.text(heard, fillers: cfg.fillerWords) : text
-        var rec = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+        let cleaned = mode == .dictate && cfg.removeFillers && target.profile != .terminal
+            ? Dictation.text(heard, fillers: cfg.fillerWords) : text
+        let local = target.profile?.format(cleaned) ?? cleaned
+        let output: OutputMode = target.profile == nil ? cfg.outputMode : .local
+        var rec = Record(mode: mode, outputMode: output.rawValue, app: app, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
         if local != text { rec.beforeFillers = text }
         // "Um." on its own: nothing to paste or polish, and nothing went wrong.
@@ -386,7 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        switch cfg.outputMode {
+        switch output {
         case .local:
             rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
             append(rec)
@@ -808,6 +813,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.submenu = sub
         menu.addItem(speech)
         menu.addItem(.separator())
+        if let id = target.bundleID, !id.isEmpty {
+            let item = NSMenuItem(title: "Dictation profile · " + id, action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            for name in ["Global"] + Profile.allCases.map({ $0.rawValue }) {
+                let option = add(choices, name == "Global" ? "Use global settings" : name.capitalized + " (local)",
+                                 #selector(setProfile(_:)))
+                option.representedObject = [id, name]
+                option.state = (config.profile(id)?.rawValue ?? "Global") == name ? .on : .off
+            }
+            item.submenu = choices
+            menu.addItem(item)
+        }
         add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
         add(menu, "Delete history…", #selector(deleteHistory))
@@ -827,6 +844,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.target = self
         menu.addItem(item)
         return item
+    }
+
+    @objc private func setProfile(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String] else { return }
+        var next = config
+        next.profiles[pair[0]] = Profile(rawValue: pair[1])?.rawValue
+        if save(next) { rebuildMenu() }
     }
 
     @objc private func setOutputMode(_ sender: NSMenuItem) {

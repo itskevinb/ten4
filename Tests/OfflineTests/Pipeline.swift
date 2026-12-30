@@ -342,6 +342,23 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    func testProfiles() async throws {
+        let p = Pipeline()
+        p.cfg.profiles = ["org.example": "terminal"]
+        let settings = try JSONDecoder().decode(Config.self, from: p.cfg.encoded())
+        var target = p.target
+        target.profile = settings.profile("org.example")
+        XCTAssertNil(settings.profile(nil))
+        p.cfg.outputMode = .claude
+        p.app.polish = { _, _, _ in XCTFail(); return "" }
+        await p.process("Hey Claude, um, foo_Bar slash.", nil, target)
+        XCTAssertEqual(p.sent, ["Hey Claude, um, foo_Bar slash"])
+        XCTAssertTrue(p.messages.isEmpty)
+        XCTAssertEqual(Profile.email.format("Try getID"), "Try getID.")
+        XCTAssertEqual(Profile.casual.format("Call me."), "Call me")
+        XCTAssertEqual(Profile.technical.format("foo_Bar()"), "foo_Bar()")
+    }
+
     func testPolishWait() async {
         let p = Pipeline()
         p.cfg.outputMode = .claude

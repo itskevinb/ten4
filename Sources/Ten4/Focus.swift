@@ -34,6 +34,7 @@ struct Target<Element: Equatable> {
     var windowNumber: Int?
     var bundleID: String?
     var inputAtStart: Date?
+    var profile: Profile?
 
 }
 

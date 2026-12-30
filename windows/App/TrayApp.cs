@@ -35,6 +35,36 @@ sealed class TrayApp : ApplicationContext
     DateTime hudHeldUntil;        // a Claude reply stays readable
     string? runtimeFailure;
     Focus target;
+    string? profile;
+    readonly ToolStripMenuItem profiles = new("Dictation profile (record in an app first)") { Enabled = false };
+
+    void CaptureProfile(uint pid)
+    {
+        string? id = null;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            id = process.MainModule?.FileName;
+        }
+        catch (Exception) { }
+        profile = config.Profile(id);
+        profiles.Enabled = id != null;
+        profiles.DropDownItems.Clear();
+        if (id == null) return;
+        profiles.Text = "Dictation profile · " + Path.GetFileName(id);
+        foreach (var name in new[] { "global", "terminal", "technical", "email", "casual" })
+        {
+            profiles.DropDownItems.Add(new ToolStripMenuItem(name == "global" ? "Use global settings" : name + " (local)",
+                null, (sender, _) =>
+                {
+                    foreach (var key in config.Profiles.Keys.Where(k => string.Equals(id, k, StringComparison.OrdinalIgnoreCase)).ToArray())
+                        config.Profiles.Remove(key);
+                    if (name != "global") config.Profiles[id] = name;
+                    SaveSettings();
+                    foreach (ToolStripMenuItem item in profiles.DropDownItems) item.Checked = item == sender;
+                }) { Checked = name == (profile ?? "global") });
+        }
+    }
     bool stopping;
 
     public TrayApp()
@@ -53,7 +83,7 @@ sealed class TrayApp : ApplicationContext
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
-            fillers, wake,
+            profiles, fillers, wake,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
@@ -238,6 +268,7 @@ sealed class TrayApp : ApplicationContext
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         target = Paster.Current();
+        CaptureProfile(target.Process);
         var starting = capture = Task.Run(() => new Capture(new Recorder()));
         tray.Icon = listeningIcon;
         hud.ShowText("● Listening");
@@ -264,6 +295,7 @@ sealed class TrayApp : ApplicationContext
         maxTimer.Stop();
         stopping = true;
         var destination = target;
+        var style = profile;
         var released = Stopwatch.StartNew();
         processing++;
         try
@@ -278,14 +310,14 @@ sealed class TrayApp : ApplicationContext
             finally { stopping = false; RestoreIcon(); }
             if (discard) { hud.Hide(); return; }
             await delivery.WaitAsync();
-            try { await TranscribeAndDeliver(samples, destination, released); }
+            try { await TranscribeAndDeliver(samples, destination, released, style); }
             finally { delivery.Release(); }
         }
         catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
         finally { processing--; }
     }
 
-    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released)
+    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style)
     {
         var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
@@ -310,7 +342,7 @@ sealed class TrayApp : ApplicationContext
                 runtimeFailure = null;
                 tray.ShowBalloonTip(5000, "Speech recovery", "Accelerator failed. Retried this recording on local CPU.", ToolTipIcon.Info);
             }
-            heard = config.ApplyReplacements(raw);
+            heard = style == "terminal" ? raw : config.ApplyReplacements(raw);
         }
         catch (OperationCanceledException) { hud.ShowText("Recognition cancelled", 3); return; }
         catch (Exception e)
@@ -323,10 +355,10 @@ sealed class TrayApp : ApplicationContext
         }
         var sttMs = (int)released.ElapsedMilliseconds;
         // Requests get the words as heard; only what's pasted loses its filler words.
-        var text = Dictation.Text(heard, null);
+        var text = style == "terminal" ? heard : Dictation.Text(heard, null);
         if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
 
-        if (!config.DisableWake && Wake.Request(text) is { } request)
+        if (style == null && !config.DisableWake && Wake.Request(text) is { } request)
         {
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
             if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
@@ -334,9 +366,10 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         hud.Hide();
-        var local = config.RemoveFillers ? Dictation.Text(heard, config.FillerWords) : text;
+        var local = Dictation.Format(config.RemoveFillers && style != "terminal"
+            ? Dictation.Text(heard, config.FillerWords) : text, style);
         // "Um." on its own: nothing to paste, and nothing went wrong.
-        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(local + " ", destination);
+        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(style == "terminal" ? local : local + " ", destination);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,

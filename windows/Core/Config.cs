@@ -18,6 +18,15 @@ public sealed class Config
     /// parakeet-v2 / parakeet-v3 / parakeet-ultra (same ids as the Mac's speechModel).
     public string SpeechModel { get; set; } = SpeechModels.V2.Id;
     /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
+    public Dictionary<string, string> Profiles { get; set; } = new();
+
+    public string? Profile(string? executable)
+    {
+        if (string.IsNullOrWhiteSpace(executable)) return null;
+        var name = Profiles.FirstOrDefault(p => string.Equals(p.Key, executable, StringComparison.OrdinalIgnoreCase)).Value;
+        return name is "terminal" or "technical" or "email" or "casual" ? name : null;
+    }
+
     public string SpeechDevice { get; set; } = "auto";
     /// Empty = find claude.exe (native installer) or claude.cmd (npm) on its own.
     public string ClaudePath { get; set; } = "";

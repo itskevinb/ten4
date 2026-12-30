@@ -357,6 +357,19 @@ public static class Fillers
 
 public static class Dictation
 {
+    public static string Format(string text, string? profile)
+    {
+        if (profile is null) return text;
+        text = text.Trim();
+        if (text.Length == 0) return text;
+        return profile switch
+        {
+            "terminal" or "casual" when text.Length > 1 && text.EndsWith('.') && !text.EndsWith("..") => text[..^1],
+            "email" when char.IsLetterOrDigit(text[^1]) => text + ".",
+            _ => text
+        };
+    }
+
     /// A word-fixed transcript → the text a dictation pastes. <paramref name="fillers"/> null keeps them.
     public static string Text(string heard, IReadOnlyList<string?>? fillers) =>
         SpokenPunctuation.Apply(SpokenNumbers.Apply(fillers == null ? heard : Fillers.Apply(heard, fillers)));
