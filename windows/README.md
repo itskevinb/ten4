@@ -7,7 +7,10 @@ No Home Assistant or Spotify control on Windows yet.
 ## Use
 
 - **Hold Right Ctrl, talk, let go.** The text is pasted where your cursor is.
-  The five-minute limit finishes and transcribes once. An unexpected lost release discards the hold.
+  The five-minute limit finishes and transcribes once. If still holding the key,
+  release it within five seconds of the insertion prompt. Otherwise use **Copy last result**.
+  An unexpected lost release discards the hold. During back-to-back holds, wait
+  for Listening before speaking. Ten4 rechecks the destination after key-up.
   Right Ctrl still works as Ctrl: press another key while holding it (Ctrl+C…) and the recording is dropped.
 - **"Hey Claude, …"** at the start of a dictation sends the rest to Claude instead of pasting it. The reply
   shows in the panel above the taskbar; click the panel to copy the reply. "Hey Claude, stop" cancels,
@@ -17,7 +20,9 @@ No Home Assistant or Spotify control on Windows yet.
 - Ten4 checks the process, window and available control and UI Automation field before
   delivering Unicode input. It does not use the clipboard for automatic delivery.
   Changed focus, newer typing, elevated windows or unsupported input can prevent insertion.
-  **Copy last result** recovers text from memory. Line breaks, tabs and other control
+  **Copy last result** recovers text from memory. A successful insertion leaves
+  a pending result available until copied. A newer withheld result or explicit
+  preview Copy replaces it. Line breaks, tabs and other control
   characters always require explicit Copy. Review the destination before pasting, especially
   in a terminal. Windows cannot confirm insertion.
 - **Speech diagnostics…** lists app version, requested model and device, active model and
@@ -26,7 +31,9 @@ No Home Assistant or Spotify control on Windows yet.
   locally in `profiles`. WindowsApps package versions and desktop app-N.N.N version
   directories are normalized while retaining the publisher (where present), installation
   root and executable. Unidentified targets stay local with spoken triggers off.
-  **Use global settings** removes the override. Unmapped apps use
+  **Use global settings** removes the override. A settings save conflict leaves
+  the current settings working until restart. A load failure keeps dictation
+  local with triggers off until you repair the file and restart. Unmapped apps use
   global settings. Profiles disable spoken triggers. Terminal skips replacement, filler,
   spoken number and punctuation processing and drops a final period. The model can still
   supply punctuation. Technical keeps local replacements and spoken punctuation for apps
@@ -135,7 +142,9 @@ to the signed-in Claude Code CLI with tools disabled. Other Shift + Right Ctrl r
 Review the result and choose **Apply**, **Copy** or **Cancel**. Multiline results
 and control characters offer Copy or Cancel only. Apply rechecks the original
 field, selection offset, exact text and newer keyboard input. Copy explicitly replaces
-the clipboard. Cancel and the one-minute timeout leave the selection untouched.
+the clipboard. Typing during a live preview still allows Copy. It blocks Apply
+and leaves the proposed text in **Copy last result** if you attempt to apply it.
+Cancel and the one-minute timeout leave the selection untouched.
 A new hold or desktop lock cancels a pending edit. **Cancel request or preview** is also
 available in the tray. Slow UI Automation reads time out and cannot apply a late result.
 

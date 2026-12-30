@@ -48,8 +48,11 @@ and again before sending paste to that process. If Accessibility lacks window da
 visible app window can establish the destination. New typing, ambiguous focus or an intervening
 copy can stop delivery. Use **Copy last result** in the menu to recover the text. Ten4 restores
 its temporary clipboard only while it still owns that change. If any format cannot be read,
-Ten4 explains why it left the clipboard alone. Apps with separate Accessibility helpers
-must keep the same helper and workspace processes, window and field. The OS cannot confirm insertion.
+Ten4 explains why it left the clipboard alone. Accessibility and the workspace must
+identify the same app. A helper must be embedded in the foreground app, own the
+verified window and field, and report the same elements as the app. Ten4 sends
+the key to the verified owner. Unsupported panels and missing app identity leave
+the result in memory. The OS cannot confirm insertion.
 
 **Speech diagnostics…** shows the app version, configured and active speech models, load and
 fallback state. Core ML chooses execution hardware. Ten4 cannot measure individual compute units
@@ -57,7 +60,9 @@ or compilation cache hits.
 
 After recording, choose **Dictation profile** in the menu for that app. Settings are saved in
 `profiles` by bundle identifier. Choose **Use global settings** to reset. Identified apps without a profile use
-global settings. When the identity is missing, dictation stays local with spoken triggers off. Each optional profile keeps dictation local and disables spoken triggers.
+global settings. When identity is missing, dictation stays local. “Hey Claude, stop”
+can still cancel a local request when the spoken trigger is enabled. Each optional
+profile keeps dictation local and disables spoken triggers.
 Terminal bypasses replacements, filler removal and spoken number and punctuation conversion,
 and drops a final sentence period. Recognition itself may supply punctuation. Technical
 (for example in Orca) uses local vocabulary replacements and spoken punctuation without a
@@ -81,7 +86,10 @@ Requests referring to a highlight can send up to 20,000 characters to Claude wit
 “What is this?” requires readable text. For Spotify, ask “what song is this?”.
 Ten4 uses Accessibility selected text or a readable range and never simulates Copy.
 If Accessibility cannot read a selection, even a question such as “explain this” stops
-with a warning. Before sending a highlight, Ten4 checks the original field, range and text.
+with a warning. Everyday references such as “add milk to that shopping list”
+omit the selection. Before sending a highlight, Ten4 checks the original field,
+text and range. For a read-only question, an editor without range support can
+supply the same exact text twice. Replacement always requires a verified range.
 
 Review the proposed text. **Apply** checks the original window, control, text, range and input
 again. **Copy** writes only the proposed result to the clipboard. **Cancel** or waiting one
