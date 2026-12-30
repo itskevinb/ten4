@@ -33,7 +33,7 @@ sealed class TrayApp : ApplicationContext
     readonly SemaphoreSlim loadLock = new(1, 1);
     int processing;              // between key release and the paste / Claude hand-off
     DateTime hudHeldUntil;        // a Claude reply stays readable
-    bool runtimeFallbackDone;     // the NPU/GPU failed mid-dictation once; now on the CPU until the next pick
+    string? runtimeFailure;
     Focus target;
     bool stopping;
 
@@ -223,7 +223,7 @@ sealed class TrayApp : ApplicationContext
         config.SpeechModel = modelId;
         config.SpeechDevice = device;
         SaveSettings();
-        runtimeFallbackDone = false;
+        runtimeFailure = null;
         UpdateSpeechMenu();
         Observe(LoadModel(retryAfterCrash: true));
     }
@@ -302,24 +302,29 @@ sealed class TrayApp : ApplicationContext
         var (speechModel, speechDevice) = (t.Model.Id, t.Device);
         try
         {
-            var lease = t.Lease();
-            heard = await Task.Run(() =>
+            using var lease = t.Lease();
+            var token = loadCancel!.Token;
+            var generation = loadGeneration;
+            var (raw, cpu) = await Task.Run(() => t.Recognize(samples,
+                () => t.LocalCpu(config.ModelsDir, config.SpeechThreads), token));
+            if (cpu != null)
             {
-                using (lease) return config.ApplyReplacements(t.Transcribe(samples));
-            });
+                if (token.IsCancellationRequested) { cpu.Dispose(); return; }
+                speechDevice = "cpu";
+                if (transcriber == t) Install(generation, cpu);
+                else cpu.Dispose();
+                runtimeFailure = null;
+                tray.ShowBalloonTip(5000, "Speech recovery", "Accelerator failed. Retried this recording on local CPU.", ToolTipIcon.Info);
+            }
+            heard = config.ApplyReplacements(raw);
         }
+        catch (OperationCanceledException) { hud.ShowText("Recognition cancelled", 3); return; }
         catch (Exception e)
         {
-            Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, Text = "", Error = e.Message, SpeechModel = speechModel, SpeechDevice = speechDevice });
-            if (speechDevice != "cpu" && e is not ModelSwitchedException && !runtimeFallbackDone)
-            {
-                // Once: the NPU/GPU loaded fine but failed on real speech (fp16 overflow, a lost device after sleep).
-                runtimeFallbackDone = true;
-                var where = $"{t.Model.Title} on the {speechDevice.ToUpperInvariant()}";
-                hud.ShowText($"{where} failed: {e.Message}\nSwitching to the CPU; say it again in a moment.", 8);
-                Observe(LoadModel(deviceOverride: "cpu", note: $"{where} failed during a dictation: {e.Message}"));
-            }
-            else hud.ShowText($"Transcription failed: {e.Message}", 4);
+            runtimeFailure = speechDevice == "cpu" || e is ModelSwitchedException
+                ? "Recognition failed" : "Accelerator failed. Local CPU retry unavailable or failed.";
+            hud.ShowText(runtimeFailure, 6);
+            Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, Text = "", Error = runtimeFailure, SpeechModel = speechModel, SpeechDevice = speechDevice });
             return;
         }
         var sttMs = (int)released.ElapsedMilliseconds;
@@ -441,6 +446,7 @@ sealed class TrayApp : ApplicationContext
     {
         _ = StopAndProcess(discard: true);
         loadCancel?.Cancel();
+        transcriber?.Dispose();
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();
         Paster.Restore();

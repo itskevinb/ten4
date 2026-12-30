@@ -8,7 +8,8 @@ static class Tests
 
     public static int Run()
     {
-        RealOpenVino();
+        if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
+        Recovery();
         // The load checks below are written for a machine with no NPU/GPU; a real one (Intel AI Boost) would change
         // every answer, so OpenVINO's device list is faked. NpuPresent swaps in one with an NPU.
         var real = Transcriber.FakeDevices;
@@ -257,6 +258,51 @@ static class Tests
             catch (TimeoutException) { Expect("stalled body", "timeout", "timeout"); }
         }
         finally { root.Delete(true); }
+    }
+
+    sealed class Stub(Func<float[], string> run) : ISpeechEngine
+    {
+        public bool Closed;
+        public string Transcribe(float[] samples) => run(samples);
+        public void Dispose() => Closed = true;
+    }
+
+    static void Recovery()
+    {
+        foreach (var failure in new[] { "resume", "missing", "cancel", "load", "retry", "superseded" })
+        {
+            using var stop = new CancellationTokenSource();
+            float[] audio = new float[16000];
+            int loads = 0, retries = 0;
+            var cpu = new Stub(input =>
+            {
+                retries++;
+                if (!ReferenceEquals(input, audio) || failure == "retry") throw new IOException();
+                return "sample";
+            });
+            using var initial = new Transcriber(new Stub(_ => failure == "cancel"
+                ? throw new OperationCanceledException() : throw new IOException()), SpeechModels.V2, "gpu", "", null, 0);
+            try
+            {
+                var result = initial.Recognize(audio, () =>
+                {
+                    loads++;
+                    if (failure == "missing") throw new FileNotFoundException();
+                    if (failure == "load") throw new IOException();
+                    if (failure == "superseded") stop.Cancel();
+                    return new Transcriber(cpu, SpeechModels.V2, "cpu", "", null, 0);
+                }, stop.Token);
+                result.Replacement?.Dispose();
+                Expect("resume", "resume sample", failure + " " + result.Text);
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException)
+            {
+                Expect("expected failure", "False", (failure == "resume").ToString());
+            }
+            Expect("one CPU load", failure == "cancel" ? "0" : "1", loads.ToString());
+            Expect("same audio once", failure is "resume" or "retry" ? "1" : "0", retries.ToString());
+            Expect("CPU released", (failure is "resume" or "retry" or "superseded").ToString(), cpu.Closed.ToString());
+        }
     }
 
     sealed class FakeEngine : ISpeechEngine

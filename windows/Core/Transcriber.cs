@@ -269,6 +269,43 @@ public sealed class Transcriber : IDisposable
         catch (Exception e) { return $"OpenVINO {version}: {e.Message}"; }
     }
 
+    // Runtime recovery is strictly local. The normal loader can download files
+    // or substitute another model, so it is deliberately not used here.
+    public Transcriber LocalCpu(string directory, int threads)
+    {
+        var files = Model.Sherpa;
+        if (!files.Present(directory)) throw new Ten4Exception("CPU model isn't cached");
+        return Start(() => new SherpaParakeet(files.PathIn(directory), threads),
+            Model, "cpu", "CPU, sherpa-onnx", $"{Device.ToUpperInvariant()} failed during recognition");
+    }
+
+    public (string Text, Transcriber? Replacement) Recognize(float[] samples,
+        Func<Transcriber> cpu, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        try { return (Transcribe(samples), null); }
+        catch (Exception e) when (Device is "npu" or "gpu" &&
+            e is not (OperationCanceledException or ModelSwitchedException or ObjectDisposedException or OutOfMemoryException))
+        {
+            cancel.ThrowIfCancellationRequested();
+            Transcriber? retry = null;
+            try
+            {
+                retry = cpu();
+                cancel.ThrowIfCancellationRequested();
+                if (retry.Model != Model || retry.Device != "cpu") throw new InvalidOperationException();
+                var text = retry.Transcribe(samples);
+                cancel.ThrowIfCancellationRequested();
+                return (text, retry);
+            }
+            catch
+            {
+                retry?.Dispose();
+                throw;
+            }
+        }
+    }
+
     bool disposed;
     readonly object lifetime = new();
     int leases;
