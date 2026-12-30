@@ -51,7 +51,8 @@ final class Paster {
 
     private var revision = 0
 
-    private static func postKey(_ code: CGKeyCode) -> Bool {
+    private static func postKey(_ pid: pid_t) -> Bool {
+        let code: CGKeyCode = 9
         guard let src = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false),
@@ -59,14 +60,14 @@ final class Paster {
         for key in [down, up] {
             key.flags = .maskCommand
             key.setIntegerValueField(.eventSourceUserData, value: eventTag)
-            key.post(tap: .cghidEventTap)
+            key.postToPid(pid)
         }
         return true
     }
 
-    func paste(_ text: String, validate: () -> Bool) -> Delivery {
+    func paste(_ text: String, pid: pid_t?, validate: () -> Bool) -> Delivery {
         lastResult = text
-        guard validate() else { return .withheld }
+        guard let pid, pid > 0, validate() else { return .withheld }
         let pb = board
         let before = pb.changeCount
         guard let original = lease.original(before, snapshot: { snapshot(pb) }),
@@ -89,7 +90,7 @@ final class Paster {
         guard pb.string(forType: marker) == token, pb.changeCount == ours else { return .failed }
         lease.own(ours, original: original)
         let result = Delivery.send(validate: validate, owned: { pb.changeCount == ours }) {
-            post(9)
+            post(pid)
         }
         switch result {
         case .failed: restore(); return .failed
@@ -122,8 +123,8 @@ final class Paster {
         restoreWork?.cancel()
         lease = ClipboardLease()
         let pb = board
-        pb.clearContents()
-        return pb.setString(text, forType: .string)
+        let cleared = pb.clearContents()
+        return pb.changeCount == cleared && pb.setString(text, forType: .string)
     }
 
     func snapshot(_ pb: Pasteboard) -> [NSPasteboardItem]? {

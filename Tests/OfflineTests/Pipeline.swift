@@ -67,7 +67,7 @@ private final class Pipeline: @unchecked Sendable {
         }
         else { app.currentFocus = { [unowned self] in target } }
         app.snapshot = { [unowned self] _ in .selected(item) }
-        app.sendPaste = { [unowned self] text, valid in
+        app.sendPaste = { [unowned self] text, _, valid in
             if valid() { sent.append(text); return .attempted }
             withheld.append(text)
             return .withheld
@@ -458,10 +458,10 @@ final class PipelineTests: XCTestCase {
             board.setString("original")
             paster.board = board
             var posts = 0, reads = 0
-            paster.post = { _ in posts += 1; return true }
+            paster.post = { pid in XCTAssertEqual(pid, 42); posts += 1; return true }
             var work: DispatchWorkItem?
             paster.schedule = { work = $0 }
-            let result = paster.paste("result") {
+            let result = paster.paste("result", pid: 42) {
                 reads += 1
                 if event == "during" && reads == 2 || event == "copy" && reads == 3 { board.setString("user") }
                 return event != "before" && !(event == "after" && reads == 3)

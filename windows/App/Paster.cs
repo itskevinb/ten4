@@ -18,6 +18,7 @@ static class Paster
         var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
         return PasteCheck.Send(target, Current, verify ?? (() => true), () =>
             (target with { Field = null }).Matches(Native()) &&
+            GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
     }
 
@@ -92,6 +93,7 @@ static class Paster
         public nint Active, Focus, Capture, Menu, Move, Caret;
         public int Left, Top, Right, Bottom;
     }
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);

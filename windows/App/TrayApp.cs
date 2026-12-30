@@ -57,6 +57,7 @@ sealed class TrayApp : ApplicationContext
     }
     Focus target;
     bool command;
+    long inputAtStart;
     Highlight? selection;
     string? profile;
     readonly ToolStripMenuItem profiles = new("Dictation profile (record in an app first)") { Enabled = false };
@@ -317,6 +318,7 @@ sealed class TrayApp : ApplicationContext
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         command = ask;
+        inputAtStart = keys.Gesture.Input;
         target = Paster.Current();
         if (!front.Matches(target with { Field = null })) target = default;
         selection = ask ? Paster.Selection(target, keys.Gesture.Input) : null;
@@ -348,6 +350,7 @@ sealed class TrayApp : ApplicationContext
         maxTimer.Stop();
         stopping = true;
         var destination = target;
+        var input = inputAtStart;
         var edit = command ? selection : null;
         selection = null;
         var style = command ? null : profile;
@@ -365,14 +368,14 @@ sealed class TrayApp : ApplicationContext
             finally { stopping = false; RestoreIcon(); }
             if (discard || quitting) { hud.Hide(); return; }
             await delivery.WaitAsync();
-            try { await TranscribeAndDeliver(samples, destination, released, style, edit); }
+            try { await TranscribeAndDeliver(samples, destination, released, style, edit, input); }
             finally { delivery.Release(); }
         }
         catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
         finally { processing--; }
     }
 
-    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit)
+    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit, long input)
     {
         var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
@@ -430,7 +433,12 @@ sealed class TrayApp : ApplicationContext
         var local = Dictation.Format(config.RemoveFillers && style != "terminal"
             ? Dictation.Text(heard, config.FillerWords) : text, style);
         // "Um." on its own: nothing to paste, and nothing went wrong.
-        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(style == "terminal" ? local : local + " ", destination);
+        // A following dictation may already hold Right Ctrl. Keep this slot
+        // until it releases instead of injecting modified input or dropping it.
+        while (!quitting && capture != null && input == keys.Gesture.Input) await Task.Delay(25);
+        if (quitting) return;
+        var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(style == "terminal" ? local : local + " ", destination,
+            () => input == keys.Gesture.Input && capture == null && !quitting);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
@@ -439,7 +447,7 @@ sealed class TrayApp : ApplicationContext
 
     async Task Edit(string request, Focus destination, Highlight original)
     {
-        bool Valid() => original.Input == keys.Gesture.Input &&
+        bool Valid() => !quitting && capture == null && original.Input == keys.Gesture.Input &&
             original.Matches(Paster.Selection(destination, keys.Gesture.Input)) && original.Input == keys.Gesture.Input;
         var result = Editing.Local(request, original.Text);
         if (result == null)

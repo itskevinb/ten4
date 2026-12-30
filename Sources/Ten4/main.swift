@@ -493,8 +493,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, target: target)
-            let delivery = sendPaste(out) {
-                target.matches(self.currentFocus())
+            let delivery = sendPaste(out, target.pid) {
+                target.matches(self.currentFocus()) &&
+                    (target.inputAtStart.map { $0 == self.hotkeys.lastInput } ?? true)
             }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
@@ -613,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, job: job)
                 } else {
                     rec.pasted = await MainActor.run {
-                        let result = sendPaste(final) { false }
+                        let result = sendPaste(final, target.pid) { false }
                         let message = result.rawValue
                         hud.show(message, seconds: 6)
                         return message
@@ -645,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show(message, seconds: 4)
             return message
         }
-        let result = sendPaste(text) {
+        let result = sendPaste(text, target.pid) {
             let now = self.currentFocus()
             guard !job.cancelled, target.confirmedWindow(now), let control = now.control,
                   case .selected(let current) = self.snapshot(control),
