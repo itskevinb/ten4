@@ -6,6 +6,7 @@ static class ReviewTests
     {
         await EditBoundaries(expect);
         await Holds(expect, target);
+        await LockDuringDelivery(expect, target);
         Task<bool> Valid() => Task.FromResult(true);
         Task<Focus> Current() => Task.FromResult(target);
         bool Never() => throw new Exception("unexpected injection");
@@ -48,6 +49,30 @@ static class ReviewTests
         fresh = false;
         pending.SetResult(true);
         expect("new input during read", "Withheld", (await send).ToString());
+    }
+
+    static async Task LockDuringDelivery(Action<string, string, string> expect, Focus target)
+    {
+        foreach (string change in new[] { "lock", "unlock", "clear" })
+        {
+            var result = new LastResult();
+            int desktop = 0, injections = 0;
+            bool locked = false;
+            bool Valid() => desktop == 0 && !locked;
+            var read = new TaskCompletionSource<Focus>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var task = result.Deliver("finished", Valid, () =>
+                PasteCheck.Send("finished", target, () => read.Task, Valid,
+                    () => Task.FromResult(true), () => { injections++; return true; }));
+            locked = true;
+            desktop++;
+            if (change == "clear") result.Clear();
+            if (change == "unlock") { desktop++; locked = false; }
+            read.SetResult(target);
+            expect("lock withholds", "Withheld", (await task).ToString());
+            locked = false;
+            expect("no replay", "0", injections.ToString());
+            expect("finished result " + change, change == "clear" ? "" : "finished", result.Text ?? "");
+        }
     }
 
     static async Task Holds(Action<string, string, string> expect, Focus target)

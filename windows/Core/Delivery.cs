@@ -18,7 +18,19 @@ public sealed class LastResult
     public string? Text { get; private set; }
     bool pending;
 
-    public void Clear() { Text = null; pending = false; }
+    long cleared;
+    public void Clear() { cleared++; Text = null; pending = false; }
+
+    // Ordinary dictation only. Once recognition is complete a desktop change
+    // invalidates injection, but the finished text remains for manual Copy.
+    public async Task<Delivery> Deliver(string text, Func<bool> sameDesktop, Func<Task<Delivery>> send)
+    {
+        long before = cleared;
+        var outcome = await send();
+        if (!sameDesktop()) outcome = Delivery.Withheld;
+        if (before == cleared) Remember(text, outcome);
+        return outcome;
+    }
 
     public void Remember(string text, Delivery delivery)
     {

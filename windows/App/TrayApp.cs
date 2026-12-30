@@ -529,12 +529,12 @@ sealed class TrayApp : ApplicationContext
         // a brief release window. A new active recording has its own cutoff.
         bool cutoff = keys.Gesture.Held && !keys.Gesture.Active(keys.Gesture.HoldNumber);
         if (cutoff) Show("Release Right Ctrl to insert", 5);
-        var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(output, destination,
-            () => SameDesktop() && input == keys.Gesture.Input, held: Held,
-            limit: cutoff ? TimeSpan.FromSeconds(5) : null);
+        var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Result.Deliver(output, SameDesktop,
+            () => Paster.Paste(output, destination,
+                () => SameDesktop() && input == keys.Gesture.Input, held: Held,
+                limit: cutoff ? TimeSpan.FromSeconds(5) : null));
         if (!SameDesktop()) return;
         if (cutoff && capture == null) hud.Hide();
-        if (delivery.HasValue) Paster.Result.Remember(output, delivery.Value);
         if (delivery == Delivery.CopyOnly) Show("Line breaks or controls. Use Copy last result in the tray menu.", 6);
         if (delivery == Delivery.Withheld) Show("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) Show("Paste failed. Use Copy last result in the tray menu.", 6);
