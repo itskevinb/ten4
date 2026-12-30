@@ -35,6 +35,8 @@ sealed class TrayApp : ApplicationContext
     DateTime hudHeldUntil;        // a Claude reply stays readable
     string? runtimeFailure;
     Focus target;
+    bool command;
+    Highlight? selection;
     string? profile;
     readonly ToolStripMenuItem profiles = new("Dictation profile (record in an app first)") { Enabled = false };
 
@@ -77,13 +79,18 @@ sealed class TrayApp : ApplicationContext
         fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; SaveSettings(); };
         var wake = new ToolStripMenuItem("Disable spoken trigger") { Checked = config.DisableWake, CheckOnClick = true };
         wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; SaveSettings(); };
+        keys = new KeyHook { CommandKey = config.CommandKey };
+        var commands = new ToolStripMenuItem("Hold F8 for selection commands") { Checked = config.CommandKey, CheckOnClick = true };
+        commands.CheckedChanged += (_, _) => { keys.CommandKey = config.CommandKey = commands.Checked; SaveSettings(); };
+        var rewrite = new ToolStripMenuItem("Allow F8 rewrites with Claude") { Checked = config.ClaudeRewrites, CheckOnClick = true };
+        rewrite.CheckedChanged += (_, _) => { config.ClaudeRewrites = rewrite.Checked; SaveSettings(); };
         BuildSpeechMenu();
         menu.Items.AddRange(new ToolStripItem[]
         {
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
-            profiles, fillers, wake,
+            profiles, commands, rewrite, fillers, wake,
             new ToolStripMenuItem("Cancel Claude request", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
@@ -112,11 +119,10 @@ sealed class TrayApp : ApplicationContext
         _ = Task.Run(() => Log.Maintain(config.HistoryDays));
         expiry.Tick += (_, _) => { _ = Task.Run(() => Log.Maintain(config.HistoryDays)); };
         expiry.Start();
-        keys = new KeyHook();
-        keys.Pressed += () => Ui(Start);
+        keys.Pressed += ask => Ui(() => Start(ask));
         keys.Released += () => Ui(() => _ = StopAndProcess());
         keys.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
-        maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(); };
+        maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(discard: true); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
         SystemEvents.SessionEnding += (_, _) =>
         {
@@ -259,7 +265,7 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Recording
 
-    async void Start()
+    async void Start(bool ask)
     {
         if (capture != null || stopping)
         {
@@ -267,11 +273,14 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
+        command = ask;
         target = Paster.Current();
+        selection = ask ? Paster.Selection(target, keys.Input) : null;
+        if (ask && selection == null) { hud.ShowText("Select text in a supported editor first.", 5); return; }
         CaptureProfile(target.Process);
         var starting = capture = Task.Run(() => new Capture(new Recorder()));
         tray.Icon = listeningIcon;
-        hud.ShowText("● Listening");
+        hud.ShowText(ask ? "● Selection command" : "● Listening");
         maxTimer.Start();
         try
         {
@@ -295,7 +304,9 @@ sealed class TrayApp : ApplicationContext
         maxTimer.Stop();
         stopping = true;
         var destination = target;
-        var style = profile;
+        var edit = command ? selection : null;
+        selection = null;
+        var style = command ? null : profile;
         var released = Stopwatch.StartNew();
         processing++;
         try
@@ -310,14 +321,14 @@ sealed class TrayApp : ApplicationContext
             finally { stopping = false; RestoreIcon(); }
             if (discard) { hud.Hide(); return; }
             await delivery.WaitAsync();
-            try { await TranscribeAndDeliver(samples, destination, released, style); }
+            try { await TranscribeAndDeliver(samples, destination, released, style, edit); }
             finally { delivery.Release(); }
         }
         catch (Exception e) { hud.ShowText($"Recording failed: {e.Message}", 6); }
         finally { processing--; }
     }
 
-    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style)
+    async Task TranscribeAndDeliver(float[] samples, Focus destination, Stopwatch released, string? style, Highlight? edit)
     {
         var frontApp = ForegroundApp(destination.Process);
         var seconds = samples.Length / (double)Transcriber.SampleRate;
@@ -358,6 +369,11 @@ sealed class TrayApp : ApplicationContext
         var text = style == "terminal" ? heard : Dictation.Text(heard, null);
         if (text.Length == 0) { hud.ShowText("Didn't catch that", 2); return; }
 
+        if (edit != null)
+        {
+            await Edit(text, destination, edit);
+            return;
+        }
         if (style == null && !config.DisableWake && Wake.Request(text) is { } request)
         {
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
@@ -374,6 +390,39 @@ sealed class TrayApp : ApplicationContext
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
                                 BeforeFillers = local != text ? text : null, Delivery = delivery?.ToString(), Error = local.Length == 0 ? "only filler words" : delivery == Delivery.Failed ? "paste failed" : null });
+    }
+
+    async Task Edit(string request, Focus destination, Highlight original)
+    {
+        bool Valid() => original.Input == keys.Input &&
+            original.Matches(Paster.Selection(destination, keys.Input)) && original.Input == keys.Input;
+        var result = Editing.Local(request, original.Text);
+        if (result == null)
+        {
+            if (!config.ClaudeRewrites || !Editing.Rewrite(request))
+            {
+                hud.ShowText("Unknown local edit or Claude rewrites disabled", 5);
+                return;
+            }
+            if (!Valid()) { hud.ShowText("Selection changed", 4); return; }
+            hud.ShowText("Rewriting selection with Claude…");
+            try { result = await ClaudeAgent.Rewrite(request, original.Text, config); }
+            catch (Exception) { hud.ShowText("Rewrite failed or cancelled", 5); return; }
+        }
+        if (string.IsNullOrWhiteSpace(result)) { hud.ShowText("No edit returned", 4); return; }
+        hud.Hide();
+        using var preview = new EditPreview();
+        switch (await preview.Review(result))
+        {
+            case Decision.Copy:
+                Paster.LastResult = result;
+                hud.ShowText(Paster.Copy(result) ? "Copied" : "Use Copy last result", 4);
+                break;
+            case Decision.Apply:
+                if (Paster.Paste(result, destination, Valid) != Delivery.Attempted)
+                    hud.ShowText("Could not verify or apply edit. Use Copy last result.", 6);
+                break;
+        }
     }
 
     // MARK: Claude

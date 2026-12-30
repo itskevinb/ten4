@@ -14,14 +14,29 @@ sealed class KeyHook : IDisposable
     const int VK_RCONTROL = 0xA3;
     const int LLKHF_INJECTED = 0x10;
 
-    public event Action? Pressed, Released, Cancelled;
+    public event Action<bool>? Pressed;
+    public event Action? Released, Cancelled;
+    public bool CommandKey;
+    public long Input { get; private set; }
+    readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
+    int held;
+    const int F8 = 0x77;
+
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
     readonly LowLevelKeyboardProc proc;
     readonly IntPtr hook;
-    bool down, spoiled;
+    bool spoiled;
 
     public KeyHook()
     {
+        watchdog.Tick += (_, _) =>
+        {
+            if (held == 0 || GetAsyncKeyState(held) < 0) return;
+            held = 0;
+            if (!spoiled) Cancelled?.Invoke();
+        };
+        watchdog.Start();
         proc = Callback;  // kept in a field so the GC can't collect the delegate under the hook
         using var module = Process.GetCurrentProcess().MainModule!;
         hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(module.ModuleName), 0);
@@ -36,25 +51,33 @@ sealed class KeyHook : IDisposable
             var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
             var msg = (int)wParam;
             bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN, isUp = msg is WM_KEYUP or WM_SYSKEYUP;
-            // Ignore our own Ctrl+V when pasting.
             if ((info.flags & LLKHF_INJECTED) == 0)
             {
-                if (info.vkCode == VK_RCONTROL)
+                bool command = info.vkCode == F8 && (CommandKey || held == F8);
+                if (isDown && info.vkCode != VK_RCONTROL && !command) Input++;
+                if (held == 0 && isDown && (info.vkCode == VK_RCONTROL || command))
                 {
-                    if (isDown && !down) { down = true; spoiled = false; Pressed?.Invoke(); }
-                    else if (isUp && down) { down = false; if (!spoiled) Released?.Invoke(); }
+                    held = info.vkCode;
+                    spoiled = false;
+                    Pressed?.Invoke(command);
                 }
-                else if (isDown && down && !spoiled)
+                else if (held != 0 && info.vkCode == held && isUp)
+                {
+                    held = 0;
+                    if (!spoiled) Released?.Invoke();
+                }
+                else if (held != 0 && held != info.vkCode && isDown && !spoiled)
                 {
                     spoiled = true;
                     Cancelled?.Invoke();
                 }
+                if (command) return 1;
             }
         }
         return CallNextHookEx(hook, code, wParam, lParam);
     }
 
-    public void Dispose() => UnhookWindowsHookEx(hook);
+    public void Dispose() { watchdog.Dispose(); UnhookWindowsHookEx(hook); }
 
     delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 

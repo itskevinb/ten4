@@ -40,6 +40,8 @@ public sealed class Config
     /// Whole words, any case; stretched spellings ("ummm") match too.
     public List<string> FillerWords { get; set; } = Fillers.Defaults.ToList();
     public int HistoryDays { get; set; }
+    public bool CommandKey { get; set; }
+    public bool ClaudeRewrites { get; set; }
     public bool DisableWake { get; set; }
     public int SpeechThreads { get; set; }
     /// 0.2's single-model setting (the sherpa-onnx v2 folder itself); read once and turned into ModelsDir.

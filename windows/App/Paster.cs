@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
 
 namespace Ten4;
 
@@ -22,6 +24,29 @@ static class Paster
     {
         try { Clipboard.SetText(text); return true; }
         catch (Exception) { return false; }
+    }
+
+    public static Highlight? Selection(Focus target, long input)
+    {
+        try
+        {
+            if (target.Field == null || !target.Matches(Current())) return null;
+            var field = AutomationElement.FocusedElement;
+            if (field == null || field.Current.IsPassword || string.Join(".", field.GetRuntimeId()) != target.Field ||
+                !field.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) return null;
+            var document = (TextPattern)pattern;
+            var ranges = document.GetSelection();
+            if (ranges.Length != 1) return null;
+            var range = ranges[0];
+            var text = range.GetText(20001);
+            if (text.Length is 0 or > 20000) return null;
+            var prefix = document.DocumentRange;
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
+            var offset = prefix.GetText(100001).Length;
+            if (offset > 100000 || !target.Matches(Current())) return null;
+            return new(text, offset, input);
+        }
+        catch (Exception) { return null; }
     }
 
     public static Focus Current()

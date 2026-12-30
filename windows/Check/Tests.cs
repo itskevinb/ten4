@@ -10,6 +10,18 @@ static class Tests
     {
         if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
         Recovery();
+        const string sample = "a  b\nc";
+        Expect("bullets", "• a  b\n• c", Editing.Local("Turn this into bullet points.", sample)!);
+        Expect("number", "1. a  b\n2. c", Editing.Local("Number these lines", sample)!);
+        Expect("spaces", "a b\nc", Editing.Local("Remove the extra spaces", sample)!);
+        Expect("case", "A  B\nC", Editing.Local("Make this uppercase", sample)!);
+        Expect("ordinary dictation", "make this uppercase", Dictation.Text("make this uppercase", null));
+        Expect("unrelated", "False", Editing.Rewrite("rewrite my notes").ToString());
+        Expect("restricted tools", "", ClaudeAgent.EditArguments[2]);
+        var selection = new Highlight(sample, 3, 0);
+        foreach (var changed in new Highlight?[] { null, new("other", 3, 0), new(sample, 4, 0), new(sample, 3, 1) })
+            Expect("stale selection", "False", selection.Matches(changed).ToString());
+        Expect("identical selection", "True", selection.Matches(new(sample, 3, 0)).ToString());
         var prefs = new Config();
         prefs.Profiles["editor.exe"] = "terminal";
         Expect("stable profile", "terminal", Config.Parse(prefs.ToJson()).Profile("EDITOR.exe")!);
