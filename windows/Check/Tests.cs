@@ -47,24 +47,18 @@ static class Tests
             }
             finally { File.Delete(wav); }
             var target = new Focus(1, 2, 3);
-            Expect("focus fallback", "True", target.Matches(new(1, 2, 0)).ToString());
-            foreach (var changed in new Focus[] { new(4, 2, 3), new(1, 4, 3), new(1, 2, 4) })
-                Expect("focus moved", "Copied", PasteCheck.Send(target, () => changed, () => true, () => throw new Exception()).ToString());
-            var recovered = default(Focus).WhileRecording(() => default).WhileRecording(() => target);
-            Expect("capture recovered", "Attempted", PasteCheck.Send(recovered, () => target, () => true, () => true).ToString());
-            Expect("capture stays pinned", "Copied", PasteCheck.Send(recovered.WhileRecording(() => new(1, 5, 0)),
-                () => new(1, 5, 0), () => true, () => true).ToString());
-            int reads = 0;
-            Expect("transient foreground", "Attempted", PasteCheck.Send(target, () => ++reads == 1 ? default : target, () => true, () => true).ToString());
-            Expect("foreground retry", "2", reads.ToString());
-            Expect("missing foreground", "Copied", PasteCheck.Send(target, () => default, () => true, () => true).ToString());
-            Expect("missing capture", "Copied", PasteCheck.Send(default, () => target, () => true, () => true).ToString());
+            Expect("lost control", "False", target.Matches(new(1, 2, 0)).ToString());
+            Expect("stable native window", "True", new Focus(1, 2, 0).Matches(new(1, 2, 0)).ToString());
+            foreach (var changed in new Focus[] { default, new(0, 2, 3), new(4, 2, 3), new(1, 4, 3),
+                        new(1, 2, 4), new(1, 2, 3, "other"), new(1, 2, 3, null, true) })
+            {
+                int reads = 0;
+                Expect("moved during verification", "Withheld", PasteCheck.Send(target,
+                    () => ++reads == 1 ? target : changed, () => true, () => throw new Exception()).ToString());
+            }
+            Expect("verified", "Attempted", PasteCheck.Send(target, () => target, () => true, () => true).ToString());
+            Expect("typing", "Withheld", PasteCheck.Send(target, () => target, () => false, () => throw new Exception()).ToString());
             Expect("injection failed", "Failed", PasteCheck.Send(target, () => target, () => true, () => false).ToString());
-            var lease = new ClipboardLease<string>();
-            lease.Own(1, "");
-            Expect("rapid paste", "", lease.Original(1, () => "temporary"));
-            Expect("intervening copy", "new", lease.Original(2, () => "new"));
-            lease.Restore(2, _ => throw new Exception());
             var fake = new FakeRecorder();
             var recording = new Capture(fake);
             var pending = recording.Finish();

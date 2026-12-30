@@ -2,50 +2,27 @@ using System.Runtime.InteropServices;
 
 namespace Ten4;
 
-/// <summary>Types text into the focused app: clipboard + Ctrl+V, then puts the old clipboard back.</summary>
+/// Automatic delivery never takes ownership of the clipboard. Send all UTF-16
+/// packets in one input batch, with no synthetic Ctrl+C/V or Enter shortcut.
 static class Paster
 {
-    static readonly ClipboardLease<IDataObject?> Lease = new();
-    static int generation;
     public static void ClearResult() => LastResult = null;
-    public static string? LastResult { get; private set; }
+    public static string? LastResult { get; set; }
 
-    public static Delivery Paste(string text, Focus target)
+    public static Delivery Paste(string text, Focus target, Func<bool>? verify = null)
     {
         LastResult = text;
-        var before = GetClipboardSequenceNumber();
-        IDataObject? saved;
-        try { saved = Lease.Original(before, Clipboard.GetDataObject); }
-        catch (Exception) { return Delivery.Failed; }
-        if (before == 0 || !TrySet(() => Clipboard.SetText(text), before)) return Delivery.Failed;
-        var ours = GetClipboardSequenceNumber();
-        int ticket = ++generation;
-        Lease.Own(ours, saved);
-        var result = PasteCheck.Send(target, Current, () => ours != 0 && ours == GetClipboardSequenceNumber(), SendCtrlV);
-        if (result == Delivery.Attempted) _ = Later(ticket);
-        else if (result == Delivery.Copied) Lease.Restore(ours, _ => { });
-        else Restore();
-        return result;
+        if (!target.Matches(Current())) return Delivery.Withheld;
+        var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
+        return PasteCheck.Send(target, Current, verify ?? (() => true), () =>
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
     }
 
-    static async Task Later(int ticket)
+    public static bool Copy(string text)
     {
-        await Task.Delay(400);
-        if (ticket == generation) Restore();
+        try { Clipboard.SetText(text); return true; }
+        catch (Exception) { return false; }
     }
-
-    public static void Restore()
-    {
-        ++generation;
-        var now = GetClipboardSequenceNumber();
-        Lease.Restore(now, saved => TrySet(() =>
-        {
-            if (saved == null) Clipboard.Clear();
-            else Clipboard.SetDataObject(saved, true);
-        }, now));
-    }
-
-    public static bool Copy(string text) => TrySet(() => Clipboard.SetText(text), GetClipboardSequenceNumber());
 
     public static Focus Current()
     {
@@ -53,7 +30,15 @@ static class Paster
         if (window == 0) return default;
         var thread = GetWindowThreadProcessId(window, out var pid);
         var info = new GuiInfo { Size = Marshal.SizeOf<GuiInfo>() };
-        return new(pid, window, GetGUIThreadInfo(thread, ref info) ? info.Focus : 0);
+        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.Active != window) return default;
+        try
+        {
+            var field = System.Windows.Automation.AutomationElement.FocusedElement;
+            if (field == null) return info.Focus == 0 ? default : new(pid, window, info.Focus);
+            if (field.Current.ProcessId != pid || field.Current.IsPassword || window != GetForegroundWindow()) return default;
+            return new(pid, window, info.Focus, string.Join(".", field.GetRuntimeId()));
+        }
+        catch (Exception) { return default; }
     }
 
     [StructLayout(LayoutKind.Sequential)] struct GuiInfo
@@ -63,33 +48,10 @@ static class Paster
         public int Left, Top, Right, Bottom;
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
-    [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 
-    // Another app can hold the clipboard open for a moment; retry briefly.
-    static bool TrySet(Action set, uint expected)
-    {
-        for (int i = 0; i < 5; i++)
-        {
-            try { if (expected != GetClipboardSequenceNumber()) return false; set(); return true; }
-            catch (Exception) { Thread.Sleep(30); }
-        }
-        return false;
-    }
-
-    static bool SendCtrlV()
-    {
-        const ushort VK_CONTROL = 0x11, VK_V = 0x56;
-        const uint KEYUP = 0x2;
-        var inputs = new[]
-        {
-            Key(VK_CONTROL, 0), Key(VK_V, 0), Key(VK_V, KEYUP), Key(VK_CONTROL, KEYUP),
-        };
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
-    }
-
-    static INPUT Key(ushort vk, uint flags) => new() { type = 1, u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = flags } } };
+    static INPUT Key(ushort vk, uint flags) => new() { type = 1, u = new InputUnion { ki = new KEYBDINPUT { wScan = vk, dwFlags = flags } } };
 
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
     [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }

@@ -91,7 +91,6 @@ sealed class TrayApp : ApplicationContext
         SystemEvents.SessionEnding += (_, _) =>
         {
             CrashMarkers.ReleaseAll();
-            Ui(Paster.Restore);
         };
 
         Observe(LoadModel());
@@ -245,11 +244,6 @@ sealed class TrayApp : ApplicationContext
         maxTimer.Start();
         try
         {
-            while (capture == starting && target.Window == 0 && !starting.IsFaulted)
-            {
-                await Task.Delay(20);
-                if (capture == starting) target = target.WhileRecording(Paster.Current);
-            }
             await starting;
         }
         catch (Exception e)
@@ -269,7 +263,7 @@ sealed class TrayApp : ApplicationContext
         capture = null;
         maxTimer.Stop();
         stopping = true;
-        var destination = target.WhileRecording(Paster.Current);
+        var destination = target;
         var released = Stopwatch.StartNew();
         processing++;
         try
@@ -343,7 +337,7 @@ sealed class TrayApp : ApplicationContext
         var local = config.RemoveFillers ? Dictation.Text(heard, config.FillerWords) : text;
         // "Um." on its own: nothing to paste, and nothing went wrong.
         var delivery = local.Length == 0 ? (Delivery?)null : Paster.Paste(local + " ", destination);
-        if (delivery == Delivery.Copied) hud.ShowText("Target changed. Text is on the clipboard.", 5);
+        if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
         Log.Append(new Record { Mode = "dictate", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = local, SpeechModel = speechModel, SpeechDevice = speechDevice,
                                 BeforeFillers = local != text ? text : null, Delivery = delivery?.ToString(), Error = local.Length == 0 ? "only filler words" : delivery == Delivery.Failed ? "paste failed" : null });
@@ -449,7 +443,6 @@ sealed class TrayApp : ApplicationContext
         transcriber?.Dispose();
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();
-        Paster.Restore();
         expiry.Dispose();
         keys.Dispose();
         tray.Visible = false;
