@@ -33,9 +33,9 @@ public static class Editing
 
     static string Lines(string text, bool bullets)
     {
-        var separator = text.Contains("\r\n") ? "\r\n" : "\n";
         int number = 0;
-        return string.Join(separator, text.Split(separator).Select(line =>
-            string.IsNullOrWhiteSpace(line) ? line : (bullets ? "• " : $"{++number}. ") + line));
+        return Regex.Replace(text, @"[^\r\n]+", match =>
+            string.IsNullOrWhiteSpace(match.Value) ? match.Value :
+                (bullets ? "• " : $"{++number}. ") + match.Value);
     }
 }

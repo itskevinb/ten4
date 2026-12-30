@@ -4,6 +4,8 @@ static class ReviewTests
 {
     public static void Run(Action<string, string, string> expect)
     {
+        expect("mixed breaks", "1. a\r2. b\r\n3. c\n4. d\r", Editing.Local("number these lines", "a\rb\r\nc\nd\r")!);
+        expect("CR bullets", "• a\r\r• b", Editing.Local("turn this into bullet points", "a\r\rb")!);
         var keys = new Gesture();
         int starts = 0, deliveries = 0, discarded = 0;
         keys.Pressed += _ => starts++;

@@ -17,12 +17,24 @@ enum LocalEdit: String, CaseIterable {
         case .spaces: return text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
         case .bullets, .numbers:
             var index = 0
-            let separator = text.contains("\r\n") ? "\r\n" : "\n"
-            return text.components(separatedBy: separator).map { line in
-                guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return line }
-                index += 1
-                return (self == .bullets ? "• " : "\(index). ") + line
-            }.joined(separator: separator)
+            var output = "", line = ""
+            func flush() {
+                if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    index += 1
+                    output += self == .bullets ? "• " : "\(index). "
+                }
+                output += line
+                line = ""
+            }
+            // Swift treats CRLF as one Character. Keep each original separator.
+            for c in text {
+                if c == "\r" || c == "\n" || c == "\r\n" {
+                    flush()
+                    output.append(c)
+                } else { line.append(c) }
+            }
+            flush()
+            return output
         }
     }
 }
