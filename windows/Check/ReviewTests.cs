@@ -4,6 +4,7 @@ static class ReviewTests
 {
     public static async Task Automation(Action<string, string, string> expect, Focus target)
     {
+        Replies(expect);
         await EditBoundaries(expect);
         await Holds(expect, target);
         await LockDuringDelivery(expect, target);
@@ -49,6 +50,29 @@ static class ReviewTests
         fresh = false;
         pending.SetResult(true);
         expect("new input during read", "Withheld", (await send).ToString());
+    }
+
+    static void Replies(Action<string, string, string> expect)
+    {
+        foreach (var scenario in new[] { "recording", "lock", "lock before", "cancel", "late", "supersede" })
+        {
+            var reply = new PendingReply(1);
+            if (scenario == "late") reply.Cancel();
+            int desktop = scenario == "lock before" ? 2 : 1;
+            reply.Complete("example");
+            expect("no stale progress", "False", reply.Running.ToString());
+            expect("never cover Listening", "", reply.Take(desktop, false, true) ?? "");
+            if (scenario is "lock" or "lock before")
+            {
+                expect("lock blocks reveal", "", reply.Take(++desktop, true, false, true) ?? "");
+                expect("no replay on unlock", "", reply.Take(++desktop, false, false) ?? "");
+                expect("explicit reveal", "example", reply.Take(desktop, false, false, true) ?? "");
+            }
+            if (scenario is "cancel" or "supersede") reply.Cancel();
+            if (scenario == "recording") expect("reply after capture", "example", reply.Take(1, false, false) ?? "");
+            reply.Complete("late");
+            expect("no replay " + scenario, "", reply.Take(desktop, false, false, true) ?? "");
+        }
     }
 
     static async Task LockDuringDelivery(Action<string, string, string> expect, Focus target)

@@ -32,6 +32,9 @@ sealed class TrayApp : ApplicationContext
     CancellationTokenSource? loadCancel;
     readonly SemaphoreSlim loadLock = new(1, 1);
     int processing;              // between key release and the paste / Claude hand-off
+    PendingReply? pendingReply;
+    readonly ToolStripMenuItem revealReply = new("Show pending Claude reply") { Enabled = false };
+    readonly System.Windows.Forms.Timer replyTimer = new() { Interval = 250 };
     DateTime hudHeldUntil;        // a Claude reply stays readable
     string? runtimeFailure;
     string loadState = "Starting";
@@ -113,13 +116,15 @@ sealed class TrayApp : ApplicationContext
         var rewrite = new ToolStripMenuItem("Allow Shift + Right Ctrl rewrites with Claude") { Checked = config.ClaudeRewrites, CheckOnClick = true };
         rewrite.CheckedChanged += (_, _) => { config.ClaudeRewrites = rewrite.Checked; SaveSettings(); };
         BuildSpeechMenu();
+        revealReply.Click += (_, _) => ShowPendingReply(explicitRequest: true);
+        replyTimer.Tick += (_, _) => ShowPendingReply();
         menu.Items.AddRange(new ToolStripItem[]
         {
             statusItem,
             new ToolStripSeparator(),
             speechMenu,
             new ToolStripMenuItem("Speech diagnostics…", null, (_, _) => Diagnostics()),
-            profiles, commands, rewrite, fillers, wake,
+            profiles, commands, rewrite, fillers, wake, revealReply,
             new ToolStripMenuItem("Cancel request or preview", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
@@ -130,6 +135,7 @@ sealed class TrayApp : ApplicationContext
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
                 {
                     Paster.Result.Clear();
+                    ForgetReply();
                     Log.Maintain(0, delete: true);
                 }
             }),
@@ -168,6 +174,7 @@ sealed class TrayApp : ApplicationContext
                     CancelEdit();
                     if (locked)
                     {
+                        replyTimer.Stop();
                         hud.Hide();
                         _ = StopAndProcess(discard: true);
                     }
@@ -588,6 +595,24 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Claude
 
+    void ForgetReply()
+    {
+        pendingReply?.Cancel();
+        pendingReply = null;
+        revealReply.Enabled = false;
+        replyTimer.Stop();
+    }
+
+    void ShowPendingReply(bool explicitRequest = false)
+    {
+        bool busy = quitting || capture != null || finishing != null || processing != 0 ||
+            editFlow != null || keys.Gesture.Held || (!explicitRequest && hud.Visible);
+        if (pendingReply?.Take(desktop, locked, busy, explicitRequest) is not { } text) return;
+        ForgetReply();
+        hud.ShowText(text, 20);
+        hudHeldUntil = DateTime.UtcNow.AddSeconds(20);
+    }
+
     async Task RunAgent(Record rec)
     {
         int sessionDesktop = desktop;
@@ -600,21 +625,40 @@ sealed class TrayApp : ApplicationContext
             Show("Claude is still working on the last request.\nSay “Hey Claude, stop” to cancel.", 4);
             return;
         }
+        ForgetReply();
+        var ticket = pendingReply = new PendingReply(desktop);
+        var hold = keys.Gesture.HoldNumber;
         var header = $"Claude: “{rec.Text}”";
         tray.Icon = workingIcon;
         Show(header + "\nWorking…");
         var clock = Stopwatch.StartNew();
         try
         {
-            var reply = await ClaudeAgent.Ask(rec.Text, rec.App, config, label => Ui(() => Show($"{header}\n{label}…")));
-            rec.Reply = reply;
-            Show(reply.Length > 0 ? reply : "Done.", 20);
-            hudHeldUntil = DateTime.UtcNow.AddSeconds(20);
+            var reply = await ClaudeAgent.Ask(rec.Text, rec.App, config, label => Ui(() =>
+            {
+                if (ticket.Running && hold == keys.Gesture.HoldNumber) Show($"{header}\n{label}…");
+            }));
+            if (ticket.Running)
+            {
+                rec.Reply = reply;
+                ticket.Complete(reply);
+                revealReply.Enabled = true;
+                if (!locked && sessionDesktop == desktop)
+                {
+                    if (CanReport(sessionDesktop) && hold == keys.Gesture.HoldNumber) hud.Hide();
+                    replyTimer.Start();
+                    ShowPendingReply();
+                }
+            }
         }
         catch (Exception e)
         {
             rec.Error = e.Message;
-            Show(e.Message == "Cancelled" ? "Cancelled the Claude request" : $"Claude: {e.Message}", 8);
+            if (ticket.Running)
+            {
+                ForgetReply();
+                Show(e.Message == "Cancelled" ? "Cancelled the Claude request" : $"Claude: {e.Message}", 8);
+            }
         }
         rec.ClaudeMs = (int)clock.ElapsedMilliseconds;
         RestoreIcon();
@@ -623,7 +667,8 @@ sealed class TrayApp : ApplicationContext
 
     void CancelAgent()
     {
-        bool pending = editFlow is { Cancelled: false };
+        bool pending = editFlow is { Cancelled: false } || pendingReply != null;
+        ForgetReply();
         CancelEdit();
         bool cancelled = ClaudeAgent.Cancel() || pending;
         if (capture == null && !locked) hud.ShowText(cancelled ? "Request cancelled" : "No active request", 3);
@@ -695,6 +740,8 @@ sealed class TrayApp : ApplicationContext
     {
         if (quitting) return;
         quitting = true;
+        ForgetReply();
+        replyTimer.Dispose();
         CancelEdit();
         keys.Dispose();
         await StopAndProcess(discard: true);
