@@ -19,12 +19,36 @@ public sealed class Config
     public string SpeechModel { get; set; } = SpeechModels.V2.Id;
     public Dictionary<string, string> Profiles { get; set; } = new();
 
+    // Preserve the install root, package name, architecture, publisher and
+    // relative executable. Only normalize recognized version directories.
+    internal static string ProfileKey(string path)
+    {
+        var key = Regex.Replace(path.Replace('/', '\\'),
+            @"(?i)(\\WindowsApps\\[^\\_]+)_\d+\.\d+\.\d+\.\d+(_[^\\_]+_[^\\_]*_[a-z0-9]+\\)", "$1_*$2");
+        return Regex.Replace(key, @"(?i)(\\[^\\]+\\)app-\d+\.\d+\.\d+(?:\.\d+)?\\(?=[^\\]+\.exe$)", @"$1app-*\");
+    }
+
     public string? Profile(string? executable)
     {
         if (string.IsNullOrWhiteSpace(executable)) return null;
-        var name = Profiles.FirstOrDefault(p => string.Equals(p.Key, executable, StringComparison.OrdinalIgnoreCase)).Value;
-        return name is "terminal" or "technical" or "email" or "casual" ? name : null;
+        var id = ProfileKey(executable);
+        var matches = Profiles.Where(p => string.Equals(ProfileKey(p.Key), id, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Value).Distinct().ToArray();
+        if (matches.Length == 0) return null;
+        return matches.Length == 1 && matches[0] is "terminal" or "technical" or "email" or "casual"
+            ? matches[0] : "terminal"; // conflicting legacy entries stay local until reset
     }
+
+    public void SetProfile(string executable, string? name)
+    {
+        var id = ProfileKey(executable);
+        foreach (var key in Profiles.Keys.Where(k => string.Equals(ProfileKey(k), id, StringComparison.OrdinalIgnoreCase)).ToArray())
+            Profiles.Remove(key);
+        if (name != null) Profiles[id] = name;
+    }
+
+    public string? DictationProfile(string? executable) =>
+        string.IsNullOrWhiteSpace(executable) || Error != null ? "terminal" : Profile(executable);
 
     /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
     public string SpeechDevice { get; set; } = "auto";

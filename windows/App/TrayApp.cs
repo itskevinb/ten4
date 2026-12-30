@@ -71,7 +71,7 @@ sealed class TrayApp : ApplicationContext
             id = process.MainModule?.FileName;
         }
         catch (Exception) { }
-        profile = config.Profile(id);
+        profile = config.DictationProfile(id);
         profiles.Enabled = id != null;
         profiles.DropDownItems.Clear();
         if (id == null) return;
@@ -81,9 +81,7 @@ sealed class TrayApp : ApplicationContext
             profiles.DropDownItems.Add(new ToolStripMenuItem(name == "global" ? "Use global settings" : name + " (local)",
                 null, (sender, _) =>
                 {
-                    foreach (var key in config.Profiles.Keys.Where(k => string.Equals(id, k, StringComparison.OrdinalIgnoreCase)).ToArray())
-                        config.Profiles.Remove(key);
-                    if (name != "global") config.Profiles[id] = name;
+                    config.SetProfile(id, name == "global" ? null : name);
                     SaveSettings();
                     foreach (ToolStripMenuItem item in profiles.DropDownItems) item.Checked = item == sender;
                 }) { Checked = name == (profile ?? "global") });
@@ -424,6 +422,11 @@ sealed class TrayApp : ApplicationContext
         }
         if (style == null && !config.DisableWake && Wake.Request(text) is { } request)
         {
+            if (Editing.Local(request, "") != null)
+            {
+                hud.ShowText("For offline edits enable selection commands, select text and hold Shift then Right Ctrl.", 6);
+                return;
+            }
             if (Wake.IsCancel(request)) { CancelAgent(); return; }
             if (request.Length == 0) { hud.ShowText("Say “Hey Claude” and the request in one go", 3); return; }
             Observe(RunAgent(new Record { Mode = "agent", App = frontApp, AudioSeconds = seconds, SttMs = sttMs, Text = request, SpeechModel = speechModel, SpeechDevice = speechDevice }));

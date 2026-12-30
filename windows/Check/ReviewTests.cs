@@ -6,6 +6,23 @@ static class ReviewTests
     {
         expect("mixed breaks", "1. a\r2. b\r\n3. c\n4. d\r", Editing.Local("number these lines", "a\rb\r\nc\nd\r")!);
         expect("CR bullets", "• a\r\r• b", Editing.Local("turn this into bullet points", "a\r\rb")!);
+        var updated = new Config();
+        const string oldPath = @"C:\Program Files\WindowsApps\Demo.Terminal_1.0.0.0_x64__abc123\terminal.exe";
+        updated.Profiles[oldPath] = "terminal";
+        expect("packaged update", "terminal", updated.Profile(oldPath.Replace("1.0.0.0", "2.1.0.0")) ?? "global");
+        expect("unrelated publisher", "global", updated.Profile(oldPath.Replace("abc123", "other")) ?? "global");
+        expect("different executable", "global", updated.Profile(oldPath.Replace("terminal.exe", "helper.exe")) ?? "global");
+        expect("different installation", "global", updated.Profile(oldPath.Replace("C:", "D:")) ?? "global");
+        expect("unknown stays local", "terminal", updated.DictationProfile(null)!);
+        updated.SetProfile(oldPath.Replace("1.0.0.0", "3.0.0.0"), "technical");
+        updated = Config.Parse(updated.ToJson());
+        expect("updated override", "technical", updated.Profile(oldPath)!);
+        updated.SetProfile(oldPath, null);
+        expect("reset", "global", updated.DictationProfile(oldPath) ?? "global");
+        updated.SetProfile(@"C:\Local\Editor\app-1.2.3\editor.exe", "email");
+        expect("desktop update", "email", updated.Profile(@"C:\Local\Editor\app-1.3.0\editor.exe")!);
+        expect("different named parent", "global", updated.Profile(@"C:\Local\Other\app-1.3.0\editor.exe") ?? "global");
+
         var keys = new Gesture();
         int starts = 0, deliveries = 0, discarded = 0;
         keys.Pressed += _ => starts++;
