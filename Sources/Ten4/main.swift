@@ -208,8 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func beginCapture(record: () throws -> Void) rethrows -> (String?, Focus) {
         let before = focusReader.frontmost()
+        let input = hotkeys.lastInput
         try record()
-        return focusReader.current(before: before)
+        var captured = focusReader.current(before: before)
+        captured.1.inputAtStart = input
+        return captured
     }
 
     private func start(_ mode: Mode) {
@@ -230,7 +233,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let recordingProfile = mode == .dictate ? config.profile(target.bundleID) : nil
         target.profile = recordingProfile
-        target.inputAtStart = hotkeys.lastInput
         highlight = (mode == .agent || (recordingProfile == nil && !config.disableWake)) && !target.controlUnavailable ? snapshot(target.control) : .empty
         activeMode = mode
         setIcon(recording: true)

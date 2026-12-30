@@ -475,6 +475,23 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    @MainActor func testPreviewTypingAndExplicitCopy() async {
+        let p = Pipeline(), board = Board()
+        p.app.paster.board = board
+        board.setString("old")
+        var target = p.target
+        target.inputAtStart = p.app.hotkeys.lastInput
+        p.replies = [Claude.replaceMarker + "edited", Claude.replaceMarker + "edited"]
+        p.app.preview = { _, _ in p.app.hotkeys.keyDown(tag: nil); return .apply }
+        await p.process("Hey Claude, rewrite this", nil, target, .selected(p.item))
+        XCTAssertTrue(p.sent.isEmpty)
+        XCTAssertEqual(board.text, "old")
+        p.app.preview = { _, _ in .copy }
+        await p.process("Hey Claude, rewrite this", nil, target, .selected(p.item))
+        XCTAssertEqual(board.text, "edited")
+        XCTAssertTrue(p.sent.isEmpty)
+    }
+
     func testNoBlindCopyOrMusic() async {
         let p = Pipeline()
         for question in ["what is this?", "what’s this?", "rewrite this"] {

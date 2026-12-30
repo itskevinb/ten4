@@ -42,11 +42,6 @@ struct ElementID: Equatable {
     let element: AXUIElement
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
 
-    static func liveTextField(_ role: String?) -> Bool {
-        guard let role else { return false }
-        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
-    }
-
     func attribute(_ name: String) -> CFTypeRef? {
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success else { return nil }
@@ -130,7 +125,10 @@ struct FocusReader {
 
         // The workspace must corroborate a switch while the recorder started.
         if let before, before.pid != app.pid, front?.pid == app.pid {
-            return (before.name, inspect(before.pid, workspacePID: before.pid, fromWorkspace: true))
+            var original = inspect(before.pid, workspacePID: before.pid, fromWorkspace: true)
+            original.bundleID = before.bundleID
+            original.controlUnavailable = true
+            return (before.name, original)
         }
         var result = inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil)
         result.bundleID = app.bundleID

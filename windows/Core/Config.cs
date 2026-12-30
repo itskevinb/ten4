@@ -17,7 +17,6 @@ public sealed class Config
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ten4", "models");
     /// parakeet-v2 / parakeet-v3 / parakeet-ultra (same ids as the Mac's speechModel).
     public string SpeechModel { get; set; } = SpeechModels.V2.Id;
-    /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
     public Dictionary<string, string> Profiles { get; set; } = new();
 
     public string? Profile(string? executable)
@@ -27,6 +26,7 @@ public sealed class Config
         return name is "terminal" or "technical" or "email" or "casual" ? name : null;
     }
 
+    /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
     public string SpeechDevice { get; set; } = "auto";
     /// Empty = find claude.exe (native installer) or claude.cmd (npm) on its own.
     public string ClaudePath { get; set; } = "";

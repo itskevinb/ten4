@@ -10,6 +10,23 @@ static class Tests
     {
         if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
         Recovery();
+        var gesture = new Gesture();
+        var events = "";
+        gesture.Pressed += command => events += command ? "edit " : "talk ";
+        gesture.Released += () => events += "release ";
+        gesture.Cancelled += () => events += "discard ";
+        Expect("F8 default", "False", gesture.Key(0x77, true).ToString());
+        gesture.Key(0xa3, true);
+        gesture.Key(67, true);
+        gesture.Key(0xa3, false);
+        gesture.CommandKey = true;
+        gesture.Key(0x77, true);
+        gesture.Key(0x77, true);
+        gesture.Resync(_ => false);
+        gesture.Key(0x77, false);
+        gesture.Key(0xa3, true);
+        gesture.Key(0xa3, false);
+        Expect("shortcut, missed release, resume", "talk discard edit discard talk release ", events);
         const string sample = "a  b\nc";
         Expect("bullets", "• a  b\n• c", Editing.Local("Turn this into bullet points.", sample)!);
         Expect("number", "1. a  b\n2. c", Editing.Local("Number these lines", sample)!);

@@ -100,9 +100,10 @@ sealed class TrayApp : ApplicationContext
         fillers.CheckedChanged += (_, _) => { config.RemoveFillers = fillers.Checked; SaveSettings(); };
         var wake = new ToolStripMenuItem("Disable spoken trigger") { Checked = config.DisableWake, CheckOnClick = true };
         wake.CheckedChanged += (_, _) => { config.DisableWake = wake.Checked; SaveSettings(); };
-        keys = new KeyHook { CommandKey = config.CommandKey };
+        keys = new KeyHook();
+        keys.Gesture.CommandKey = config.CommandKey;
         var commands = new ToolStripMenuItem("Hold F8 for selection commands") { Checked = config.CommandKey, CheckOnClick = true };
-        commands.CheckedChanged += (_, _) => { keys.CommandKey = config.CommandKey = commands.Checked; SaveSettings(); };
+        commands.CheckedChanged += (_, _) => { keys.Gesture.CommandKey = config.CommandKey = commands.Checked; SaveSettings(); };
         var rewrite = new ToolStripMenuItem("Allow F8 rewrites with Claude") { Checked = config.ClaudeRewrites, CheckOnClick = true };
         rewrite.CheckedChanged += (_, _) => { config.ClaudeRewrites = rewrite.Checked; SaveSettings(); };
         BuildSpeechMenu();
@@ -141,9 +142,13 @@ sealed class TrayApp : ApplicationContext
         _ = Task.Run(() => Log.Maintain(config.HistoryDays));
         expiry.Tick += (_, _) => { _ = Task.Run(() => Log.Maintain(config.HistoryDays)); };
         expiry.Start();
-        keys.Pressed += ask => Ui(() => Start(ask));
-        keys.Released += () => Ui(() => _ = StopAndProcess());
-        keys.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
+        keys.Gesture.Pressed += ask =>
+        {
+            var front = Paster.Native();
+            Ui(() => Start(ask, front));
+        };
+        keys.Gesture.Released += () => Ui(() => _ = StopAndProcess());
+        keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
         maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(discard: true); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
         SystemEvents.SessionEnding += (_, _) =>
@@ -302,8 +307,9 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Recording
 
-    async void Start(bool ask)
+    async void Start(bool ask, Focus front)
     {
+        if (quitting) return;
         if (capture != null || stopping)
         {
             hud.ShowText("Finishing the previous recording. Press again in a moment.", 3);
@@ -312,7 +318,8 @@ sealed class TrayApp : ApplicationContext
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         command = ask;
         target = Paster.Current();
-        selection = ask ? Paster.Selection(target, keys.Input) : null;
+        if (!front.Matches(target with { Field = null })) target = default;
+        selection = ask ? Paster.Selection(target, keys.Gesture.Input) : null;
         if (ask && selection == null) { hud.ShowText("Select text in a supported editor first.", 5); return; }
         CaptureProfile(target.Process);
         var starting = capture = Task.Run(() => new Capture(new Recorder()));
@@ -356,7 +363,7 @@ sealed class TrayApp : ApplicationContext
                 samples = await Task.Run(active.Finish);
             }
             finally { stopping = false; RestoreIcon(); }
-            if (discard) { hud.Hide(); return; }
+            if (discard || quitting) { hud.Hide(); return; }
             await delivery.WaitAsync();
             try { await TranscribeAndDeliver(samples, destination, released, style, edit); }
             finally { delivery.Release(); }
@@ -390,6 +397,7 @@ sealed class TrayApp : ApplicationContext
                 runtimeFailure = null;
                 tray.ShowBalloonTip(5000, "Speech recovery", "Accelerator failed. Retried this recording on local CPU.", ToolTipIcon.Info);
             }
+            if (quitting) return;
             heard = style == "terminal" ? raw : config.ApplyReplacements(raw);
         }
         catch (OperationCanceledException) { hud.ShowText("Recognition cancelled", 3); return; }
@@ -431,8 +439,8 @@ sealed class TrayApp : ApplicationContext
 
     async Task Edit(string request, Focus destination, Highlight original)
     {
-        bool Valid() => original.Input == keys.Input &&
-            original.Matches(Paster.Selection(destination, keys.Input)) && original.Input == keys.Input;
+        bool Valid() => original.Input == keys.Gesture.Input &&
+            original.Matches(Paster.Selection(destination, keys.Gesture.Input)) && original.Input == keys.Gesture.Input;
         var result = Editing.Local(request, original.Text);
         if (result == null)
         {
@@ -555,15 +563,19 @@ sealed class TrayApp : ApplicationContext
         catch (Exception) { return null; }
     }
 
-    void Quit()
+    bool quitting;
+
+    async void Quit()
     {
-        _ = StopAndProcess(discard: true);
+        if (quitting) return;
+        quitting = true;
+        keys.Dispose();
+        await StopAndProcess(discard: true);
         loadCancel?.Cancel();
         transcriber?.Dispose();
         CrashMarkers.ReleaseAll();  // quitting during a slow first NPU compile isn't a crash
         ClaudeAgent.Cancel();
         expiry.Dispose();
-        keys.Dispose();
         tray.Visible = false;
         ExitThread();
     }
