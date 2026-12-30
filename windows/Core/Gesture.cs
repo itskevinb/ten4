@@ -11,6 +11,14 @@ public sealed class Gesture
     int held;
     bool spoiled;
 
+    // Complete this recording once. Ignore repeats until physical release.
+    public void Cutoff()
+    {
+        if (held == 0 || spoiled) return;
+        spoiled = true;
+        Released?.Invoke();
+    }
+
     public void Resync(Func<int, bool> down)
     {
         if (held == 0 || down(held)) return;

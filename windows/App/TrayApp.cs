@@ -150,7 +150,7 @@ sealed class TrayApp : ApplicationContext
         };
         keys.Gesture.Released += () => Ui(() => _ = StopAndProcess());
         keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
-        maxTimer.Tick += (_, _) => { maxTimer.Stop(); _ = StopAndProcess(discard: true); };
+        maxTimer.Tick += (_, _) => { maxTimer.Stop(); keys.Gesture.Cutoff(); };
         // Windows logging off or shutting down mid-load (say during the first NPU compile) isn't a crash.
         SystemEvents.SessionEnding += (_, _) =>
         {
