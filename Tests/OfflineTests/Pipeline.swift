@@ -122,6 +122,25 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(target.pid, 1)
     }
 
+    @MainActor func testMissedReleaseAndShortcut() async throws {
+        let old = Hotkeys.liveFlags
+        defer { Hotkeys.liveFlags = old }
+        Hotkeys.liveFlags = { [] }
+        let keys = Hotkeys()
+        var events = [String]()
+        keys.onStart = { _ in events.append("start") }
+        keys.onCancel = { _ in events.append("discard") }
+        keys.onStop = { _ in events.append("stop") }
+        keys.apply(.function)
+        keys.keyDown(tag: nil)
+        keys.apply([])
+        keys.apply(.function)
+        // No release event. The monitor must recover from fake live flags.
+        try await Task.sleep(for: .milliseconds(800))
+        keys.apply([])
+        XCTAssertEqual(events, ["start", "discard", "start", "stop"])
+    }
+
     @MainActor func testBackgroundKeyDestination() async throws {
         // Only construct the monitor input in memory. Never post a key.
         let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 63, keyDown: true))
