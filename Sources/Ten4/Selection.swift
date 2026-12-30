@@ -126,8 +126,17 @@ struct Selection {
         // Remove conjunctions, keeping standalone pronouns such as “explain that”.
         let clauses = #"\b(?:remind me|make sure|tell me|check|remember|ensure|confirm|know|think|say) that |\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would|came|comes|is|are|tomorrow)\b"#
         let remaining = text.replacingOccurrences(of: clauses, with: " ", options: .regularExpression)
-        let reference = #"\b(?:this|that|these|those|summari[sz]e it|check (?:the )?spelling)\b"#
-        return remaining.range(of: reference, options: .regularExpression) == nil ? .none : .optional
+        // Demonstratives before everyday nouns ("that store", "those
+        // tickets") are not consent to include a highlight. Look for a
+        // standalone reference, text operation or a specific text object.
+        let object = #"\b(?:this|that|these|those)\b"#
+        let reference = object + #"(?:$| (?:please|to me|for me|in (?:english|french)|mean|means|say|says|do|does|work|works|(?:still )?correct|right|wrong|good|true|accurate|clear|grammatical|safe|valid|make sense|about|written|refer to)\b)"#
+        let action = #"\b(?:explain|read|summari[sz]e|rewrite|reword|translate|proofread|simplify|paraphrase|shorten|polish|correct|rephrase|format|review) "# + object
+        let content = object + #" (?:words?|text|paragraphs?|sentences?|lines?|passage|snippet|equation|code|function|error|stack trace|track do in the code|window title|volume setting)\b"#
+        let style = #"\bmake "# + object + #" .*\b(?:words?|sentences?|paragraphs?|bullet points|shorter|clearer|vivid|realistic|colder|sounding|brand|record|topic|tone|friendlier)\b"#
+        return [reference, action, content, style, #"\b(?:summari[sz]e it|check (?:the )?spelling)\b"#].contains {
+            remaining.range(of: $0, options: .regularExpression) != nil
+        } ? .optional : .none
     }
 
     static func wantsEdit(_ request: String) -> Bool { scope(request).canReplace }
