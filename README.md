@@ -52,7 +52,9 @@ Ten4 explains why it left the clipboard alone. Accessibility and the workspace m
 identify the same app. A helper must be embedded in the foreground app, own the
 verified window and field, and report the same elements as the app. Ten4 sends
 the key to the verified owner. Unsupported panels and missing app identity leave
-the result in memory. The OS cannot confirm insertion.
+the result in memory. Ten4 retries one transient Accessibility timeout. If a web
+field in Safari, Mail or another editor reports a different owner without this
+proof, use **Copy last result** and paste manually. The OS cannot confirm insertion.
 
 **Speech diagnostics…** shows the app version, configured and active speech models, load and
 fallback state. Core ML chooses execution hardware. Ten4 cannot measure individual compute units
@@ -68,6 +70,13 @@ and drops a final sentence period. Recognition itself may supply punctuation. Te
 (for example in Orca) uses local vocabulary replacements and spoken punctuation without a
 rewrite. Email adds a missing sentence ending. Casual drops a final period. Check technical
 commands before running them. Explicit Ask remains separate.
+
+When both the original and current apps are identified, standalone Spotify
+controls and simple weather, time, date and joke requests can continue after
+a focus change, without the app name or selection. This also works when the
+app is known but a window is unavailable. Other requests need the original
+destination. If Ask cannot verify it, recover your spoken request with
+**Copy last result**. Spoken triggers still follow the original profile.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
@@ -86,7 +95,8 @@ Requests referring to a highlight can send up to 20,000 characters to Claude wit
 “What is this?” requires readable text. For Spotify, ask “what song is this?”.
 Ten4 uses Accessibility selected text or a readable range and never simulates Copy.
 If Accessibility cannot read a selection, even a question such as “explain this” stops
-with a warning. Everyday references such as “add milk to that shopping list”
+with a warning. “Summarize this email” and “read these notes” use a verified
+highlight when present. Everyday references such as “add milk to that shopping list”
 omit the selection. Before sending a highlight, Ten4 checks the original field,
 text and range. For a read-only question, an editor without range support can
 supply the same exact text twice. Replacement always requires a verified range.

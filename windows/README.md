@@ -13,8 +13,11 @@ No Home Assistant or Spotify control on Windows yet.
   for Listening before speaking. Ten4 rechecks the destination after key-up.
   Right Ctrl still works as Ctrl: press another key while holding it (Ctrl+C…) and the recording is dropped.
 - **"Hey Claude, …"** at the start of a dictation sends the rest to Claude instead of pasting it. The reply
-  shows in the panel above the taskbar; click the panel to copy the reply. "Hey Claude, stop" cancels,
-  as does the tray menu.
+  shows in the panel above the taskbar. Click the panel to copy the reply. If a reply
+  arrives during dictation, it waits until the panel is free. After a desktop lock,
+  choose **Show pending Claude reply** in the tray to reveal it. Cancelling or
+  starting another Claude request clears the pending reply. Say "Hey Claude, stop"
+  or use the tray menu to cancel.
 - **Tray → Disable spoken trigger** keeps spoken greetings in dictation. By default the trigger
   accepts misheard names only with “hey”, “hay”, “hate” or “heh”. “Claude” still accepts all greetings.
 - Ten4 checks the process, window and available control and UI Automation field before
@@ -22,7 +25,9 @@ No Home Assistant or Spotify control on Windows yet.
   Changed focus, newer typing, elevated windows or unsupported input can prevent insertion.
   **Copy last result** recovers text from memory. A successful insertion leaves
   a pending result available until copied. A newer withheld result or explicit
-  preview Copy replaces it. Line breaks, tabs and other control
+  preview Copy replaces it. If you lock the desktop during final delivery checks,
+  the completed text remains available for manual Copy. Unlocking never retries
+  insertion. Line breaks, tabs and other control
   characters always require explicit Copy. Review the destination before pasting, especially
   in a terminal. Windows cannot confirm insertion.
 - **Speech diagnostics…** lists app version, requested model and device, active model and
