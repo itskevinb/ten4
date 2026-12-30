@@ -129,6 +129,77 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "recovered")
     }
 
+    func testFocusRetryAndOwnership() async {
+        let app = FocusReader.App(pid: 71, name: "Editor", bundleID: "org.editor")
+        for situation in ["retry", "foreign", "panel", "timeout", "disabled", "switched"] {
+            var attempts = 0
+            let reader = FocusReader(workspace: {
+                if situation == "switched" && attempts > 1 {
+                    return .init(pid: 70, name: "Other", bundleID: "org.other")
+                }
+                return app
+            }, accessibility: {
+                attempts += 1
+                if situation == "disabled" { return (.apiDisabled, nil) }
+                if situation == "panel" { return (.success, .init(pid: 73, name: "Panel", bundleID: "org.panel")) }
+                if attempts == 1 || situation == "timeout" { return (.cannotComplete, nil) }
+                return (.success, app)
+            }, attributes: { _ in [AXUIElementCreateApplication(71), AXUIElementCreateApplication(72)] },
+            owner: { element in
+                situation == "foreign" && CFEqual(element.element, AXUIElementCreateApplication(72)) ? 555 : 71
+            })
+            let p = Pipeline(reader: reader)
+            let (name, target) = p.app.beginCapture {}
+            XCTAssertEqual(attempts, ["panel", "disabled"].contains(situation) ? 1 : 2, situation)
+            await p.process("sample", name, target)
+            XCTAssertEqual(p.sent, situation == "retry" ? ["sample"] : [], situation)
+            if situation != "retry" {
+                XCTAssertEqual(p.withheld, ["sample"])
+                await p.process("Hey Claude, what's the weather tomorrow?", name, target)
+                XCTAssertTrue(p.messages.isEmpty)
+            }
+        }
+    }
+
+    func testIndependentCommands() async {
+        for change in ["app", "field", "no window"] {
+            let p = Pipeline()
+            var target = p.target
+            if change == "no window" { target.window = nil }
+            var current = target
+            if change == "app" { current.pid = 4; current.bundleID = "org.other" }
+            if change == "field" { current.control = ElementID(element: AXUIElementCreateApplication(3)) }
+            p.app.currentFocus = { current }
+            var quick = 0
+            p.app.performQuick = { _ in quick += 1; return "paused" }
+            await p.process("Hey Claude, pause the music", "OriginalApp", target, .selected(p.item))
+            XCTAssertEqual(quick, 1, change)
+            await p.process("Hey Claude, what's the weather tomorrow?", "OriginalApp", target, .selected(p.item))
+            XCTAssertEqual(p.messages.count, 1, change)
+            XCTAssertFalse(p.messages.joined().contains("selectedText"))
+            XCTAssertFalse(p.args.flatMap { $0 }.joined().contains("OriginalApp"))
+            for request in ["what's the weather tomorrow?", "close the current tab", "summarize this email", "explain this"] {
+                p.app.recognize = { _, _ in (request, "fake") }
+                await p.app.process(.agent, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1,
+                    mic: "", released: Date(), stages: "", app: "OriginalApp", target: target,
+                    highlight: .selected(p.item), cfg: p.cfg)
+                if !request.contains("weather") { XCTAssertEqual(p.app.paster.lastResult, request, change) }
+            }
+            XCTAssertEqual(p.messages.count, 2, change)
+            XCTAssertFalse(p.args.flatMap { $0 }.joined().contains("OriginalApp"))
+            await p.process("Hey Claude, what's the weather tomorrow and close the current tab", "OriginalApp", target)
+            XCTAssertEqual(p.messages.count, 2)
+            p.cfg.disableWake = true
+            await p.process("Hey Claude, pause the music", "OriginalApp", target)
+            XCTAssertEqual(quick, 1)
+            p.cfg.disableWake = false
+            target.profile = .terminal
+            await p.process("Hey Claude, pause the music", "OriginalApp", target)
+            XCTAssertEqual(quick, 1)
+            XCTAssertTrue(p.sent.isEmpty)
+        }
+    }
+
     func testPanelRouting() async {
         let reader = FocusReader(workspace: { .init(pid: 71, name: "Document", bundleID: "org.document") },
                                  accessibility: { (.success, .init(pid: 73, name: "Panel", bundleID: "org.panel")) },
@@ -197,7 +268,8 @@ final class PipelineTests: XCTestCase {
 
     func testReviewPrivacy() async {
         let p = Pipeline()
-        for request in ["Explain this", "Summarize this", "What's wrong with this?", "Fix it"] {
+        for request in ["Explain this", "Summarize this", "What's wrong with this?", "Fix it",
+                        "Explain this message", "Summarize this email", "What does this email say", "Read this article"] {
             await p.run("Hey Claude, " + request, .unsupported)
             XCTAssertTrue(p.screen.messages.last?.contains("Could not read") == true)
         }

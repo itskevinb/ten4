@@ -46,6 +46,15 @@ enum QuickCommands {
         return rules.first { $0.0.firstMatch(in: cleaned, range: range) != nil }?.1
     }
 
+    // Only complete, standalone requests may survive a destination switch.
+    // A negative selection match alone does not rule out an app action.
+    static func independent(_ request: String) -> Bool {
+        if match(request) != nil { return true }
+        let words = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return words.range(of: #"^(?:what(?:['’]s| is) (?:the )?(?:weather|forecast|temperature)(?: (?:today|tomorrow|tonight|right now))?|what time is it|what(?:['’]s| is) (?:the time|today['’]s date)|tell me a joke)(?: please)?$"#,
+                           options: .regularExpression) != nil
+    }
+
     /// Runs the command's AppleScript. Returns the text to show, or throws with Spotify's error.
     static func run(_ command: Command) async throws -> String {
         try await withCheckedThrowingContinuation { cont in

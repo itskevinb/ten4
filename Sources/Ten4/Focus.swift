@@ -16,18 +16,18 @@ struct Target<Element: Equatable> {
     }
 
     func recordingProfile(_ config: Config) -> Profile? {
-        identified ? config.profile(bundleID) : nil
+        appIdentified ? config.profile(bundleID) : nil
     }
 
     // Only the process owning the checked AX field may receive the key.
     var destinationPID: pid_t? { identified ? pid : nil }
-    var identified: Bool {
+    var identified: Bool { appIdentified && (window != nil || windowNumber != nil) }
+    var appIdentified: Bool {
         guard let pid, pid > 0, let bundleID, !bundleID.isEmpty else { return false }
         if let workspacePID, workspacePID != pid {
             guard workspacePID > 0, helperBundleID != nil, window != nil, control != nil else { return false }
         } else if helperBundleID != nil { return false }
-        return !controlUnavailable && !overlaysOnly && !fromWorkspace &&
-            (window != nil || windowNumber != nil)
+        return !controlUnavailable && !overlaysOnly && !fromWorkspace
     }
 
     func matches(_ other: Self) -> Bool {
@@ -133,7 +133,15 @@ struct FocusReader {
     }
 
     func current(before: App? = nil) -> (String?, Focus) {
-        let (status, focused) = accessibility()
+        var (status, focused) = accessibility()
+        // One additional bounded read for a transient AX timeout. Never
+        // retry away a conflicting panel, disabled access or a workspace switch.
+        if status == .cannotComplete, focused == nil, let first = frontmost() {
+            (status, focused) = accessibility()
+            guard let last = frontmost(), last.pid == first.pid, last.bundleID == first.bundleID else {
+                return (nil, Focus(controlUnavailable: true))
+            }
+        }
         let ax = status == .success && focused?.systemOverlay == false ? focused : nil
         let reported = workspace()
         let front = usable(reported)

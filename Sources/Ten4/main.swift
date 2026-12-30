@@ -381,20 +381,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { cancelAgent() }
             return
         }
-        let verified = await MainActor.run { target.matches(self.currentFocus()) }
+        let current = await MainActor.run { self.currentFocus() }
+        let verified = target.matches(current)
+        let command = mode == .agent ? text : wake
+        let independent = target.appIdentified && current.appIdentified &&
+            command.map(QuickCommands.independent) == true
+        let commandApp = verified ? app : nil
         var destination = target
         if !verified { destination.controlUnavailable = true }
-        if verified, let request = wake {
+        if verified || independent, let request = wake {
             slot.finish()
             if LocalEdit.parse(request) != nil {
                 await MainActor.run { hud.show("For offline edits, select text and hold left ⌃⌥ without the wake phrase.", seconds: 6) }
                 return
             }
             if QuickCommands.match(request, highlight: highlight) != nil {
-                await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
+                await runQuick(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
-            if Selection.scope(request) == .none, await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
+            if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
             let busy = await MainActor.run { () -> Bool in
                 if agentBusy { return true }
                 agentBusy = request.isEmpty ? false : true
@@ -402,9 +407,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if busy { await MainActor.run { showBusy() }; return }
             if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
-            let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
+            let rec = Record(mode: .agent, outputMode: "wake phrase", app: commandApp, mic: mic,
                              audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
-            await runAgent(request, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
+            await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
             return
         }
 
@@ -414,7 +419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let localOnly = !verified || target.profile != nil || LocalEdit.parse(text) != nil ||
             Wake.wakeRequest(text).flatMap(LocalEdit.parse) != nil
         let output: OutputMode = localOnly ? .local : cfg.outputMode
-        var rec = Record(mode: mode, outputMode: output.rawValue, app: app, mic: mic,
+        var rec = Record(mode: mode, outputMode: output.rawValue, app: mode == .dictate ? app : commandApp, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
         if local != text { rec.beforeFillers = text }
         // "Um." on its own: nothing to paste or polish, and nothing went wrong.
@@ -433,21 +438,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if verified, case .selected(let item) = highlight, !item.tooLong {
                     _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, job: job)
                 } else {
-                    await MainActor.run { hud.show("Select up to 20,000 characters in a supported editor.", seconds: 5) }
+                    await MainActor.run {
+                        paster.lastResult = text
+                        hud.show("Select up to 20,000 characters in the original editor. Request in Copy last result.", seconds: 6)
+                    }
                 }
                 await MainActor.run { agentBusy = false }
-            } else if !verified {
+            } else if !verified && !independent {
                 await MainActor.run {
                     agentBusy = false
-                    hud.show("Cannot identify the app. Focus it and try again.", seconds: 5)
+                    paster.lastResult = text
+                    hud.show("Cannot verify the original target. Nothing sent. Use Copy last result.", seconds: 6)
                 }
             } else if QuickCommands.match(text, highlight: highlight) != nil {
                 await MainActor.run { agentBusy = false }
-                await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
-            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
+                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
+            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
                 await MainActor.run { agentBusy = false }
             } else {
-                await runAgent(text, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
+                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
             }
             return
         }
@@ -572,39 +581,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var rec = rec
         let highlight: Selection?
         let scope = Selection.scope(request)
+        @MainActor func unavailable(_ reason: String) {
+            agentBusy = false
+            paster.lastResult = request
+            hud.show(reason + " Nothing sent. Request in Copy last result.", seconds: 7)
+        }
         if scope != .none {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
             case .unsupported:
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Could not read selected text. Try a supported editor.", seconds: 6)
-                }
+                await unavailable("Could not read selected text. Try a supported editor.")
                 return
             }
             if highlight == nil && scope.needsText {
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Could not read selected text. Select it and try again.", seconds: 6)
-                }
+                await unavailable("Could not read selected text. Select it and try again.")
                 return
             }
             if highlight?.tooLong == true {
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
-                }
+                await unavailable("Selection exceeds 20,000 characters. Select less text and try again.")
                 return
             }
         } else { highlight = nil }
         if let highlight {
             let verified = await MainActor.run { self.verifiedSelection(highlight, target: target, readOnly: !scope.canReplace) }
             guard verified else {
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Could not verify the original selection. Nothing sent.", seconds: 6)
-                }
+                await unavailable("Could not verify the original selection.")
                 return
             }
         }
@@ -900,7 +902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.submenu = sub
         menu.addItem(speech)
         menu.addItem(.separator())
-        if target.identified, let id = target.bundleID, !id.isEmpty {
+        if target.appIdentified, let id = target.bundleID, !id.isEmpty {
             let item = NSMenuItem(title: "Dictation profile · " + id, action: nil, keyEquivalent: "")
             let choices = NSMenu()
             for name in ["Global"] + Profile.allCases.map({ $0.rawValue }) {
