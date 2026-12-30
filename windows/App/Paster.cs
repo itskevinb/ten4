@@ -8,20 +8,20 @@ namespace Ten4;
 /// packets in one input batch, with no synthetic Ctrl+C/V or Enter shortcut.
 static class Paster
 {
-    public static void ClearResult() => LastResult = null;
-    public static string? LastResult { get; set; }
+    public static readonly LastResult Result = new();
 
-    public static Task<Delivery> Paste(string text, Focus target, Func<bool> unchanged, Highlight? original = null)
+    public static Task<Delivery> Paste(string text, Focus target, Func<bool> unchanged,
+        Highlight? original = null, Func<bool>? held = null, TimeSpan? limit = null)
     {
-        if (original == null) LastResult = text;
         if (!PasteCheck.CanType(text)) return Task.FromResult(Delivery.CopyOnly);
         var inputs = text.SelectMany(c => new[] { Key(c, 4), Key(c, 6) }).ToArray();
-        return PasteCheck.Send(text, target, Current, unchanged,
+        bool SameWindow() => (target with { Field = null }).Matches(Native());
+        return PasteCheck.Send(text, target, Current, () => unchanged() && SameWindow(),
             async () => original == null || original.Matches(await Selection(target, original.Input)),
-            () => (target with { Field = null }).Matches(Native()) &&
+            () => SameWindow() &&
                 GetAsyncKeyState(0x10) >= 0 && GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
                 GetAsyncKeyState(0x5B) >= 0 && GetAsyncKeyState(0x5C) >= 0 &&
-                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length);
+                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length, held, limit);
     }
 
     public static bool Copy(string text)

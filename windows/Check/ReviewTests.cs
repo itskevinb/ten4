@@ -5,6 +5,7 @@ static class ReviewTests
     public static async Task Automation(Action<string, string, string> expect, Focus target)
     {
         await EditBoundaries(expect);
+        await Holds(expect, target);
         Task<bool> Valid() => Task.FromResult(true);
         Task<Focus> Current() => Task.FromResult(target);
         bool Never() => throw new Exception("unexpected injection");
@@ -47,6 +48,62 @@ static class ReviewTests
         fresh = false;
         pending.SetResult(true);
         expect("new input during read", "Withheld", (await send).ToString());
+    }
+
+    static async Task Holds(Action<string, string, string> expect, Focus target)
+    {
+        foreach (int holdAt in new[] { 0, 1, 2 })
+        {
+            foreach (var change in new[] { "stable", "moved", "typing", "lock" })
+            {
+                int reads = 0, sent = 0;
+                var gesture = new Gesture();
+                void Hold()
+                {
+                    gesture.Key(0xA3, true);
+                    if (holdAt == 0) gesture.Cutoff();
+                }
+                if (holdAt == 0) Hold();
+                bool sameDesktop = true;
+                var current = target;
+                var work = PasteCheck.Send("first", target, () =>
+                {
+                    if (++reads == holdAt) Hold();
+                    return Task.FromResult(current);
+                }, () => sameDesktop && gesture.Input == 0, () => Task.FromResult(true),
+                () => { sent++; return !gesture.Held; }, () => gesture.Held);
+                expect("wait for release", "False", work.IsCompleted.ToString());
+                if (change == "moved") current = target with { Field = "other" };
+                if (change == "typing") gesture.Key(65, true);
+                if (change == "lock") sameDesktop = false;
+                gesture.Key(0xA3, false);
+                var outcome = await work;
+                expect("hold before or during read " + change, change == "stable" ? "Attempted/1" : "Withheld/0", $"{outcome}/{sent}");
+                if (change == "stable") expect("repeat both checks", (holdAt + 2).ToString(), reads.ToString());
+            }
+        }
+        var rapid = new Gesture();
+        rapid.Key(0xA3, true);
+        var first = rapid.HoldNumber;
+        rapid.Key(0xA3, false);
+        rapid.Key(0xA3, true);
+        expect("resume only latest hold", "False/True", $"{rapid.Active(first)}/{rapid.Active(rapid.HoldNumber)}");
+        rapid.Key(65, true);
+        expect("no deferred shortcut recording", "False", rapid.Active(rapid.HoldNumber).ToString());
+        var expired = await PasteCheck.Send("timeout", target, () => throw new Exception(), () => true,
+            () => throw new Exception(), () => throw new Exception(), () => true, TimeSpan.Zero);
+        expect("bounded cutoff wait", "Withheld", expired.ToString());
+        var last = new LastResult();
+        last.Remember("first", expired);
+        last.Remember("second", Delivery.Attempted);
+        expect("retain unsent", "first", last.Text!);
+        last.Copy(_ => false);
+        last.Remember("third", Delivery.Attempted);
+        expect("retry explicit Copy", "True", last.Copy(text => text == "first").ToString());
+        last.Remember("fourth", Delivery.Attempted);
+        expect("resume after Copy", "fourth", last.Text!);
+        last.Clear();
+        expect("forget result", "", last.Text ?? "");
     }
 
     static async Task EditBoundaries(Action<string, string, string> expect)

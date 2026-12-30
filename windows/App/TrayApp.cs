@@ -93,7 +93,8 @@ sealed class TrayApp : ApplicationContext
                 }) { Checked = name == (profile ?? "global") });
         }
     }
-    bool stopping;
+    TaskCompletionSource? finishing;
+    TaskCompletionSource? endTail;
 
     public TrayApp()
     {
@@ -122,13 +123,13 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Cancel request or preview", null, (_, _) => CancelAgent()),
             new ToolStripMenuItem("Settings file…", null, (_, _) => Open(Config.ConfigFile)),
             new ToolStripMenuItem("Copy last result", null, (_, _) =>
-                hud.ShowText(Paster.LastResult is { } text && Paster.Copy(text) ? "Copied" : "Nothing copied", 3)),
+                hud.ShowText(Paster.Result.Copy(Paster.Copy) ? "Copied" : "Nothing copied", 3)),
             new ToolStripMenuItem("Delete history…", null, (_, _) =>
             {
                 if (MessageBox.Show("Delete dictation and Claude history?", "Ten4", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
                 {
-                    Paster.ClearResult();
+                    Paster.Result.Clear();
                     Log.Maintain(0, delete: true);
                 }
             }),
@@ -151,7 +152,8 @@ sealed class TrayApp : ApplicationContext
         {
             var front = Paster.Native();
             var input = keys.Gesture.Input;
-            Ui(() => Start(ask, front, input));
+            var hold = keys.Gesture.HoldNumber;
+            Ui(() => Start(ask, front, input, hold));
         };
         keys.Gesture.Released += () => Ui(() => _ = StopAndProcess());
         keys.Gesture.Cancelled += () => Ui(() => _ = StopAndProcess(discard: true));
@@ -257,7 +259,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// The HUD isn't showing something the user is waiting on (recording, transcribing, a Claude reply).
-    bool HudFree => capture == null && !stopping && processing == 0 && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
+    bool HudFree => capture == null && finishing == null && processing == 0 && !ClaudeAgent.Busy && DateTime.UtcNow >= hudHeldUntil;
 
     /// Swaps in a loaded transcriber unless a newer load superseded it. Logs what loaded and any fallback.
     bool Install(int gen, Transcriber t)
@@ -324,13 +326,22 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: Recording
 
-    async void Start(bool ask, Focus front, long input)
+    async void Start(bool ask, Focus front, long input, long hold)
     {
-        if (quitting) return;
-        if (capture != null || stopping)
+        if (quitting || locked || capture != null || !keys.Gesture.Active(hold)) return;
+        if (finishing is { } previous)
         {
-            hud.ShowText("Finishing the previous recording. Press again in a moment.", 3);
-            return;
+            // A re-press shortens the previous mic tail. Never overlap devices
+            // or start a delayed recording after release, lock or a shortcut.
+            var screen = desktop;
+            endTail?.TrySetResult();
+            await previous.Task;
+            if (quitting || locked || desktop != screen || !keys.Gesture.Active(hold)) return;
+            if (!front.Matches(Paster.Native()))
+            {
+                hud.ShowText("Focus changed before recording. Press again.", 4);
+                return;
+            }
         }
         if (transcriber == null) { hud.ShowText("Ten4 is still loading the speech model", 3); return; }
         if (locked) return;
@@ -362,11 +373,12 @@ sealed class TrayApp : ApplicationContext
 
     async Task StopAndProcess(bool discard = false)
     {
-        if (capture == null || stopping) return;
+        if (capture == null || finishing != null) return;
         var session = capture;
         capture = null;
         maxTimer.Stop();
-        stopping = true;
+        var finished = finishing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tail = endTail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = snapshot!;
         snapshot = null;
         var input = inputAtStart;
@@ -384,11 +396,16 @@ sealed class TrayApp : ApplicationContext
             float[] samples;
             try
             {
-                if (!discard) await Task.Delay(TimeSpan.FromSeconds(TailSeconds));
+                if (!discard) await Task.WhenAny(tail.Task, Task.Delay(TimeSpan.FromSeconds(TailSeconds)));
                 var active = await session;
                 samples = await Task.Run(active.Finish);
             }
-            finally { stopping = false; RestoreIcon(); }
+            finally
+            {
+                finishing = endTail = null;
+                finished.TrySetResult();
+                RestoreIcon();
+            }
             if (discard || quitting) { hud.Hide(); return; }
             await delivery.WaitAsync();
             try
@@ -481,12 +498,19 @@ sealed class TrayApp : ApplicationContext
         var local = Dictation.Format(config.RemoveFillers && style != "terminal"
             ? Dictation.Text(heard, config.FillerWords) : text, style);
         // "Um." on its own: nothing to paste, and nothing went wrong.
-        // A following dictation may already hold Right Ctrl. Keep this slot
-        // until it releases instead of injecting modified input or dropping it.
-        while (!quitting && capture != null && input == keys.Gesture.Input) await Task.Delay(25);
-        if (quitting) return;
-        var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(style == "terminal" ? local : local + " ", destination,
-            () => input == keys.Gesture.Input && capture == null && !quitting && !locked && sessionDesktop == desktop);
+        var output = style == "terminal" ? local : local + " ";
+        bool SameDesktop() => !quitting && !locked && sessionDesktop == desktop;
+        bool Held() => capture != null || keys.Gesture.Held;
+        // The cutoff can finish while Ctrl is still physically down. Give it
+        // a brief release window. A new active recording has its own cutoff.
+        bool cutoff = keys.Gesture.Held && !keys.Gesture.Active(keys.Gesture.HoldNumber);
+        if (cutoff) hud.ShowText("Release Right Ctrl to insert", 5);
+        var delivery = local.Length == 0 ? (Delivery?)null : await Paster.Paste(output, destination,
+            () => SameDesktop() && input == keys.Gesture.Input, held: Held,
+            limit: cutoff ? TimeSpan.FromSeconds(5) : null);
+        if (!SameDesktop()) return;
+        if (cutoff && capture == null) hud.Hide();
+        if (delivery.HasValue) Paster.Result.Remember(output, delivery.Value);
         if (delivery == Delivery.CopyOnly) hud.ShowText("Line breaks or controls. Use Copy last result in the tray menu.", 6);
         if (delivery == Delivery.Withheld) hud.ShowText("Target uncertain. Use Copy last result in the tray menu.", 5);
         if (delivery == Delivery.Failed) hud.ShowText("Paste failed. Use Copy last result in the tray menu.", 6);
@@ -523,9 +547,9 @@ sealed class TrayApp : ApplicationContext
             () => Paster.Selection(destination, original.Input),
             config.ClaudeRewrites ? Rewrite : null,
             text => { hud.Hide(); return preview.Review(text); },
-            Paster.Copy,
+            _ => Paster.Result.Copy(Paster.Copy),
             text => Paster.Paste(text, destination, Valid, original),
-            text => Paster.LastResult = text);
+            text => Paster.Result.Remember(text, Delivery.Withheld));
         if (editFlow == flow)
         {
             editFlow = null;

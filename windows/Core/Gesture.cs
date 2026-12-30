@@ -8,6 +8,9 @@ public sealed class Gesture
     public event Action? Released, Cancelled;
     public bool CommandKey;
     public long Input { get; private set; }
+    public bool Held => held != 0;
+    public long HoldNumber { get; private set; }
+    public bool Active(long number) => number == HoldNumber && Held && !spoiled;
     int held;
     bool spoiled;
 
@@ -31,6 +34,7 @@ public sealed class Gesture
         if (down && key != RightControl) Input++;
         if (held == 0 && down && key == RightControl)
         {
+            HoldNumber++;
             held = key;
             spoiled = false;
             Pressed?.Invoke(CommandKey && shift);
