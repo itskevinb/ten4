@@ -7,6 +7,7 @@ No Home Assistant or Spotify control on Windows yet.
 ## Use
 
 - **Hold Right Ctrl, talk, let go.** The text is pasted where your cursor is.
+  The five-minute limit finishes and transcribes once. An unexpected lost release discards the hold.
   Right Ctrl still works as Ctrl: press another key while holding it (Ctrl+C…) and the recording is dropped.
 - **"Hey Claude, …"** at the start of a dictation sends the rest to Claude instead of pasting it. The reply
   shows in the panel above the taskbar; click the panel to copy the reply. "Hey Claude, stop" cancels,
@@ -16,11 +17,16 @@ No Home Assistant or Spotify control on Windows yet.
 - Ten4 checks the process, window and available control and UI Automation field before
   delivering Unicode input. It does not use the clipboard for automatic delivery.
   Changed focus, newer typing, elevated windows or unsupported input can prevent insertion.
-  **Copy last result** recovers text from memory. Windows cannot confirm insertion.
+  **Copy last result** recovers text from memory. Line breaks, tabs and other control
+  characters always require explicit Copy. Review the destination before pasting, especially
+  in a terminal. Windows cannot confirm insertion.
 - **Speech diagnostics…** lists app version, requested model and device, active model and
   backend, loading and fallback. A compile cache hit cannot be measured.
 - After recording, choose **Dictation profile** in the tray. The executable path is saved
-  locally in `profiles`. **Use global settings** removes the override. Unmapped apps use
+  locally in `profiles`. WindowsApps package versions and desktop app-N.N.N version
+  directories are normalized while retaining the publisher (where present), installation
+  root and executable. Unidentified targets stay local with spoken triggers off.
+  **Use global settings** removes the override. Unmapped apps use
   global settings. Profiles disable spoken triggers. Terminal skips replacement, filler,
   spoken number and punctuation processing and drops a final period. The model can still
   supply punctuation. Technical keeps local replacements and spoken punctuation for apps
@@ -78,7 +84,10 @@ No Home Assistant or Spotify control on Windows yet.
   are lined up across the overlap and spliced where they agree (`check test` covers drift and words on the cut).
 - Model loading can fall back to CPU and then Parakeet v2. A recoverable accelerator error
   during transcription instead retries that recording once in memory with the same model
-  on the local CPU, only if cached. This does not change your settings or download a model.
+  on the local CPU. Ten4 uses cached sherpa-onnx files when available. On native x64
+  it can also compile the already downloaded OpenVINO model for CPU. Neither path downloads
+  a model or changes your settings. If recovery fails, choose **Speech model → CPU** to
+  prepare the CPU build (first use may download it), wait for Ready and dictate again.
   Successful recovery keeps CPU active until you reselect a device or restart.
   If Ten4 *crashes* while loading on the NPU (a driver fault can't be
   caught), the next start skips that model on that device, or the NPU check itself, until you pick a device in the
@@ -109,11 +118,12 @@ path (16 kHz mono 16-bit; default is sherpa-onnx's 7 s test clip, fetched once i
   so Right Ctrl does nothing there.
 - Endpoint security software can flag any app with a global keyboard hook (that's how Right Ctrl is detected);
   if Ten4 gets blocked, that's why.
+
 ## Selection commands
 
 Enable **Hold Shift + Right Ctrl for selection commands** in the tray. Press Shift first, then hold Right Ctrl. Release both when done.
 Highlight up to 20,000 characters in a UI Automation text editor, use the gesture and speak.
-Passwords, multiple selections, unsupported controls and offsets beyond 100,000 characters
+Passwords, read-only or uncertain ranges, multiple selections, unsupported controls and offsets beyond 100,000 characters
 are skipped. Ten4 never simulates Ctrl+C.
 
 “Turn this into bullet points”, “make this uppercase”, “remove the extra spaces” and
@@ -122,9 +132,12 @@ dictates those words. For AI editing, separately enable **Allow Shift + Right Ct
 Say “rewrite this” or “shorten this”. Recognized rewrite requests send the selected text
 to the signed-in Claude Code CLI with tools disabled. Other Shift + Right Ctrl requests stop locally.
 
-Review the result and choose **Apply**, **Copy** or **Cancel**. Apply rechecks the original
+Review the result and choose **Apply**, **Copy** or **Cancel**. Multiline results
+and control characters offer Copy or Cancel only. Apply rechecks the original
 field, selection offset, exact text and newer keyboard input. Copy explicitly replaces
 the clipboard. Cancel and the one-minute timeout leave the selection untouched.
+A new hold or desktop lock cancels a pending edit. **Cancel request or preview** is also
+available in the tray. Slow UI Automation reads time out and cannot apply a late result.
 
 ## Test build and rollback
 

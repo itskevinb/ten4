@@ -47,15 +47,17 @@ Ten4 checks the original process, window and available field before touching the
 and again before sending paste to that process. If Accessibility lacks window data, a single
 visible app window can establish the destination. New typing, ambiguous focus or an intervening
 copy can stop delivery. Use **Copy last result** in the menu to recover the text. Ten4 restores
-its temporary clipboard only while it still owns that change. The OS cannot confirm insertion.
+its temporary clipboard only while it still owns that change. If any format cannot be read,
+Ten4 explains why it left the clipboard alone. Apps with separate Accessibility helpers
+must keep the same helper and workspace processes, window and field. The OS cannot confirm insertion.
 
 **Speech diagnostics…** shows the app version, configured and active speech models, load and
 fallback state. Core ML chooses execution hardware. Ten4 cannot measure individual compute units
 or compilation cache hits.
 
 After recording, choose **Dictation profile** in the menu for that app. Settings are saved in
-`profiles` by bundle identifier. Choose **Use global settings** to reset. Unknown apps use
-global settings. Each optional profile keeps dictation local and disables spoken triggers.
+`profiles` by bundle identifier. Choose **Use global settings** to reset. Identified apps without a profile use
+global settings. When the identity is missing, dictation stays local with spoken triggers off. Each optional profile keeps dictation local and disables spoken triggers.
 Terminal bypasses replacements, filler removal and spoken number and punctuation conversion,
 and drops a final sentence period. Recognition itself may supply punctuation. Technical
 (for example in Orca) uses local vocabulary replacements and spoken punctuation without a
@@ -71,13 +73,15 @@ Turn on **Disable spoken trigger** to dictate greetings literally. Misheard name
 Highlight text first and hold left ⌃⌥. Say “turn this into bullet points”, “make this uppercase”,
 “remove the extra spaces” or “number these lines”. These exact commands run offline before
 any provider or tool routing. Lists use one item per nonblank line. With fn alone these
-sentences are ordinary dictation.
+sentences are ordinary local dictation. Saying them with the wake phrase gives a reminder
+to use the Ask gesture and keeps the selection offline.
 
 For an AI rewrite, ask “rewrite this” with the Ask gesture or say “Hey Claude, rewrite this”.
 Requests referring to a highlight can send up to 20,000 characters to Claude with tools disabled.
 “What is this?” requires readable text. For Spotify, ask “what song is this?”.
 Ten4 uses Accessibility selected text or a readable range and never simulates Copy.
-Missing required text stops the request.
+If Accessibility cannot read a selection, even a question such as “explain this” stops
+with a warning. Before sending a highlight, Ten4 checks the original field, range and text.
 
 Review the proposed text. **Apply** checks the original window, control, text, range and input
 again. **Copy** writes only the proposed result to the clipboard. **Cancel** or waiting one
