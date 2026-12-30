@@ -13,11 +13,18 @@ No Home Assistant or Spotify control on Windows yet.
   as does the tray menu.
 - **Tray → Disable spoken trigger** keeps spoken greetings in dictation. By default the trigger
   accepts misheard names only with “hey”, “hay”, “hate” or “heh”. “Claude” still accepts all greetings.
-- If the foreground app, window or identifiable control changed, the result stays on the clipboard.
-  Ten4 retries a missing foreground window during recording and briefly before paste. If either
-  window is still unknown, it leaves the result on the clipboard.
-  **Copy last result** retries copying after a failed paste. A sent shortcut cannot confirm insertion.
-  If a press comes while the previous recording is stopping, the panel asks you to try again.
+- Ten4 checks the process, window and available control and UI Automation field before
+  delivering Unicode input. It does not use the clipboard for automatic delivery.
+  Changed focus, newer typing, elevated windows or unsupported input can prevent insertion.
+  **Copy last result** recovers text from memory. Windows cannot confirm insertion.
+- **Speech diagnostics…** lists app version, requested model and device, active model and
+  backend, loading and fallback. A compile cache hit cannot be measured.
+- After recording, choose **Dictation profile** in the tray. The executable path is saved
+  locally in `profiles`. **Use global settings** removes the override. Unmapped apps use
+  global settings. Profiles disable spoken triggers. Terminal skips replacement, filler,
+  spoken number and punctuation processing and drops a final period. The model can still
+  supply punctuation. Technical keeps local replacements and spoken punctuation for apps
+  such as Orca. Email adds missing sentence punctuation. Casual drops a final period.
 - **Tray → Speech model** picks the model (Parakeet v2, v3, Ultra) and where it runs (auto, NPU, Intel GPU,
   CPU), and shows what's actually running. The old model keeps working until the new one has loaded.
 - Spoken numbers become digits ("four" → 4, "fifty percent" → 50%, "at four thirty" → 4:30, "forty
@@ -69,9 +76,11 @@ No Home Assistant or Spotify control on Windows yet.
 - On the NPU only the encoder moves; the mel spectrogram, decoder and joint stay on the CPU (tiny, once per token).
   The NPU needs fixed shapes, so audio goes through in 15 s windows that overlap by 2 s; the two windows' tokens
   are lined up across the overlap and spliced where they agree (`check test` covers drift and words on the cut).
-- Anything that goes wrong on the NPU/GPU falls back to the same model on the CPU, then to Parakeet v2 on the CPU,
-  and says why (tray tooltip, HUD, log). That includes a failure during a dictation after a good load (once; the
-  dictation is logged and you say it again). If Ten4 *crashes* while loading on the NPU (a driver fault can't be
+- Model loading can fall back to CPU and then Parakeet v2. A recoverable accelerator error
+  during transcription instead retries that recording once in memory with the same model
+  on the local CPU, only if cached. This does not change your settings or download a model.
+  Successful recovery keeps CPU active until you reselect a device or restart.
+  If Ten4 *crashes* while loading on the NPU (a driver fault can't be
   caught), the next start skips that model on that device, or the NPU check itself, until you pick a device in the
   tray menu again. Quitting or shutting Windows down mid-load doesn't count as a crash.
 - The first NPU compile takes a minute or two (the HUD says so); the result is cached in
@@ -100,8 +109,30 @@ path (16 kHz mono 16-bit; default is sherpa-onnx's 7 s test clip, fetched once i
   so Right Ctrl does nothing there.
 - Endpoint security software can flag any app with a global keyboard hook (that's how Right Ctrl is detected);
   if Ten4 gets blocked, that's why.
-- Selected-text rewrite from the Mac app isn't here yet: reading a selection on Windows means sending
-  Ctrl+C, which interrupts a terminal.
+## Selection commands
+
+Enable **Hold F8 for selection commands** in the tray. F8 is reserved while enabled.
+Highlight up to 20,000 characters in a UI Automation text editor, hold F8, speak and release.
+Passwords, multiple selections, unsupported controls and offsets beyond 100,000 characters
+are skipped. Ten4 never simulates Ctrl+C.
+
+“Turn this into bullet points”, “make this uppercase”, “remove the extra spaces” and
+“number these lines” run offline. Lists use one item per nonblank line. Right Ctrl still
+dictates those words. For AI editing, separately enable **Allow F8 rewrites with Claude**.
+Say “rewrite this” or “shorten this”. Recognized rewrite requests send the selected text
+to the signed-in Claude Code CLI with tools disabled. Other F8 requests stop locally.
+
+Review the result and choose **Apply**, **Copy** or **Cancel**. Apply rechecks the original
+field, selection offset, exact text and newer keyboard input. Copy explicitly replaces
+the clipboard. Cancel and the one-minute timeout leave the selection untouched.
+
+## Test build and rollback
+
+See SOURCE.txt for the source revision and CHANGES.md for changes since windows-v0.4.
+Keep the previous program directory and a private backup of config.json and your models
+(default locations above). To roll back, quit, return to windows-v0.4, restore the prior
+config and reuse or restore its model directories. Check the startup shortcut if the
+executable moved. Keep downloaded models separate from the program folder.
 
 ## Build
 
