@@ -123,6 +123,14 @@ struct Selection {
         }
         if let intent = edit(text) { return intent }
         if explicit { return .required }
+        // A named document is context for a reading request, but not for
+        // navigation or sending a separately identified message.
+        let document = #"(?:this|that|these|those) (?:e ?mails?|messages?|articles?|pages?|documents?|notes?|reports?|drafts?|letters?|posts?|threads?|essays?|chapters?|replies|reply|transcripts?|instructions?)\b"#
+        if has(#"\b(?:explain|read|summari[sz]e|review|paraphrase|interpret|analy[sz]e) "# + document)
+            || has(#"\bwhat (?:does|do|is|are) "# + document + #" (?:say|mean|about)\b"#) {
+            return .optional
+        }
+        if has(#"\b(?:book|reserve|schedule|reschedule) (?:this|that|these|those) for \w+$"#) { return .none }
         // Remove conjunctions, keeping standalone pronouns such as “explain that”.
         let clauses = #"\b(?:remind me|make sure|tell me|check|remember|ensure|confirm|know|think|say) that |\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would|came|comes|is|are|tomorrow)\b"#
         let remaining = text.replacingOccurrences(of: clauses, with: " ", options: .regularExpression)
