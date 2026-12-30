@@ -130,8 +130,8 @@ struct Selection {
         // tickets") are not consent to include a highlight. Look for a
         // standalone reference, text operation or a specific text object.
         let object = #"\b(?:this|that|these|those)\b"#
-        let reference = object + #"(?:$| (?:please|to me|for me|in (?:english|french)|mean|means|say|says|do|does|work|works|(?:still )?correct|right|wrong|good|true|accurate|clear|grammatical|safe|valid|make sense|about|written|refer to)\b)"#
-        let action = #"\b(?:explain|read|summari[sz]e|rewrite|reword|translate|proofread|simplify|paraphrase|shorten|polish|correct|rephrase|format|review) "# + object
+        let reference = object + #"(?:$| (?:please|to|into|for|in|as|out loud|look|sound|a scam|means?|says?|do|does|works?|(?:still )?correct|right|wrong|good|true|accurate|clear|grammatical|safe|valid|make sense|about|written|refer to)\b)"#
+        let action = #"\b(?:explain|read|summari[sz]e|rewrite|reword|translate|proofread|simplify|paraphrase|shorten|polish|correct|rephrase|format|review) "# + object + #" (?:notification|tab|thermostat code|window function|again|more|briefly|carefully|step by step)\b"#
         let content = object + #" (?:words?|text|paragraphs?|sentences?|lines?|passage|snippet|equation|code|function|error|stack trace|track do in the code|window title|volume setting)\b"#
         let style = #"\bmake "# + object + #" .*\b(?:words?|sentences?|paragraphs?|bullet points|shorter|clearer|vivid|realistic|colder|sounding|brand|record|topic|tone|friendlier)\b"#
         return [reference, action, content, style, #"\b(?:summari[sz]e it|check (?:the )?spelling)\b"#].contains {
