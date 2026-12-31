@@ -1,5 +1,44 @@
 import AppKit
 
+enum LocalEdit: String, CaseIterable {
+    case bullets = "turn this into bullet points"
+    case uppercase = "make this uppercase"
+    case spaces = "remove the extra spaces"
+    case numbers = "number these lines"
+
+    static func parse(_ request: String) -> Self? {
+        let words = request.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        return Self(rawValue: words.replacingOccurrences(of: "upper case", with: "uppercase"))
+    }
+
+    func apply(_ text: String) -> String {
+        switch self {
+        case .uppercase: return text.uppercased()
+        case .spaces: return text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+        case .bullets, .numbers:
+            var index = 0
+            var output = "", line = ""
+            func flush() {
+                if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    index += 1
+                    output += self == .bullets ? "• " : "\(index). "
+                }
+                output += line
+                line = ""
+            }
+            // Swift treats CRLF as one Character. Keep each original separator.
+            for c in text {
+                if c == "\r" || c == "\n" || c == "\r\n" {
+                    flush()
+                    output.append(c)
+                } else { line.append(c) }
+            }
+            flush()
+            return output
+        }
+    }
+}
+
 enum Highlight {
     case unsupported, empty, selected(Selection)
 }
@@ -8,13 +47,12 @@ struct Selection {
     static let maxLength = 20_000
     let text: String
     let range: NSRange?
-    var copied = false
     var tooLong: Bool { text.count > Self.maxLength }
 
     static func classify(status: AXError, text: String?, range: NSRange?) -> Highlight {
-        if range?.length == 0 || text == "" { return .empty }
-        if status == .attributeUnsupported { return .unsupported }
-        guard status == .success, let text else { return .empty }
+        guard status == .success, let text else { return .unsupported }
+        if let range, range.length != text.utf16.count { return .unsupported }
+        if text.isEmpty { return .empty }
         return .selected(Self(text: text, range: range))
     }
 
@@ -23,10 +61,22 @@ struct Selection {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(control.element, kAXSelectedTextAttribute as CFString, &value)
         var range: NSRange?
-        if let value = control.attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+        let parameter = control.attribute(kAXSelectedTextRangeAttribute)
+        if let value = parameter, CFGetTypeID(value) == AXValueGetTypeID() {
             var r = CFRange()
             if AXValueGetValue(value as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0 {
                 range = NSRange(location: r.location, length: r.length)
+            }
+        }
+        // Some editors expose AXStringForRange but no AXSelectedText.
+        // Never synthesize Copy: its asynchronous result has no ownership token.
+        if status != .success, let range, range.length > 0, range.length <= maxLength,
+           let parameter {
+            var result: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(control.element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                          parameter, &result) == .success, let text = result as? String,
+               text.utf16.count == range.length {
+                return .selected(Self(text: text, range: range))
             }
         }
         return classify(status: status, text: value as? String, range: range)
@@ -56,6 +106,7 @@ struct Selection {
         func has(_ pattern: String) -> Bool {
             text.range(of: pattern, options: .regularExpression) != nil
         }
+        if ["what is this", "what s this"].contains(text) { return .required }
         let explicit = has(#"\b(?:selection|(?:selected|highlighted) \w+|i (?:(?:have|ve) )?(?:selected|highlighted))\b"#)
             && !has(#"\b(?:make a selection|natural selection|selection of)\b"#)
         if !explicit {
@@ -72,11 +123,28 @@ struct Selection {
         }
         if let intent = edit(text) { return intent }
         if explicit { return .required }
+        // A named document is context for a reading request, but not for
+        // navigation or sending a separately identified message.
+        let document = #"(?:this|that|these|those) (?:e ?mails?|messages?|articles?|pages?|documents?|notes?|reports?|drafts?|letters?|posts?|threads?|essays?|chapters?|replies|reply|transcripts?|instructions?)\b"#
+        if has(#"\b(?:explain|read|summari[sz]e|review|paraphrase|interpret|analy[sz]e) "# + document)
+            || has(#"\bwhat (?:does|do|is|are) "# + document + #" (?:say|mean|about)\b"#) {
+            return .optional
+        }
+        if has(#"\b(?:book|reserve|schedule|reschedule) (?:this|that|these|those) for \w+$"#) { return .none }
         // Remove conjunctions, keeping standalone pronouns such as “explain that”.
         let clauses = #"\b(?:remind me|make sure|tell me|check|remember|ensure|confirm|know|think|say) that |\bthat (?:i|we|they|you|he|she|it|there|the|a|an|sounds|starts|ends|has|can|will|was|would|came|comes|is|are|tomorrow)\b"#
         let remaining = text.replacingOccurrences(of: clauses, with: " ", options: .regularExpression)
-        let reference = #"\b(?:this|that|these|those|summari[sz]e it|check (?:the )?spelling)\b"#
-        return remaining.range(of: reference, options: .regularExpression) == nil ? .none : .optional
+        // Demonstratives before everyday nouns ("that store", "those
+        // tickets") are not consent to include a highlight. Look for a
+        // standalone reference, text operation or a specific text object.
+        let object = #"\b(?:this|that|these|those)\b"#
+        let reference = object + #"(?:$| (?:please|to|into|for|in|as|out loud|look|sound|a scam|means?|says?|do|does|works?|(?:still )?correct|right|wrong|good|true|accurate|clear|grammatical|safe|valid|make sense|about|written|refer to)\b)"#
+        let action = #"\b(?:explain|read|summari[sz]e|rewrite|reword|translate|proofread|simplify|paraphrase|shorten|polish|correct|rephrase|format|review) "# + object + #" (?:notification|tab|thermostat code|window function|again|more|briefly|carefully|step by step)\b"#
+        let content = object + #" (?:words?|text|paragraphs?|sentences?|lines?|passage|snippet|equation|code|function|error|stack trace|track do in the code|window title|volume setting)\b"#
+        let style = #"\bmake "# + object + #" .*\b(?:words?|sentences?|paragraphs?|bullet points|shorter|clearer|vivid|realistic|colder|sounding|brand|record|topic|tone|friendlier)\b"#
+        return [reference, action, content, style, #"\b(?:summari[sz]e it|check (?:the )?spelling)\b"#].contains {
+            remaining.range(of: $0, options: .regularExpression) != nil
+        } ? .optional : .none
     }
 
     static func wantsEdit(_ request: String) -> Bool { scope(request).canReplace }

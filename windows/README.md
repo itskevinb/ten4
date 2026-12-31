@@ -7,17 +7,42 @@ No Home Assistant or Spotify control on Windows yet.
 ## Use
 
 - **Hold Right Ctrl, talk, let go.** The text is pasted where your cursor is.
+  The five-minute limit finishes and transcribes once. If still holding the key,
+  release it within five seconds of the insertion prompt. Otherwise use **Copy last result**.
+  An unexpected lost release discards the hold. During back-to-back holds, wait
+  for Listening before speaking. Ten4 rechecks the destination after key-up.
   Right Ctrl still works as Ctrl: press another key while holding it (Ctrl+C…) and the recording is dropped.
 - **"Hey Claude, …"** at the start of a dictation sends the rest to Claude instead of pasting it. The reply
-  shows in the panel above the taskbar; click the panel to copy the reply. "Hey Claude, stop" cancels,
-  as does the tray menu.
+  shows in the panel above the taskbar. Click the panel to copy the reply. If a reply
+  arrives during dictation, it waits until the panel is free. After a desktop lock,
+  choose **Show pending Claude reply** in the tray to reveal it. Cancelling or
+  starting another Claude request clears the pending reply. Say "Hey Claude, stop"
+  or use the tray menu to cancel.
 - **Tray → Disable spoken trigger** keeps spoken greetings in dictation. By default the trigger
   accepts misheard names only with “hey”, “hay”, “hate” or “heh”. “Claude” still accepts all greetings.
-- If the foreground app, window or identifiable control changed, the result stays on the clipboard.
-  Ten4 retries a missing foreground window during recording and briefly before paste. If either
-  window is still unknown, it leaves the result on the clipboard.
-  **Copy last result** retries copying after a failed paste. A sent shortcut cannot confirm insertion.
-  If a press comes while the previous recording is stopping, the panel asks you to try again.
+- Ten4 checks the process, window and available control and UI Automation field before
+  delivering Unicode input. It does not use the clipboard for automatic delivery.
+  Changed focus, newer typing, elevated windows or unsupported input can prevent insertion.
+  **Copy last result** recovers text from memory. A successful insertion leaves
+  a pending result available until copied. A newer withheld result or explicit
+  preview Copy replaces it. If you lock the desktop during final delivery checks,
+  the completed text remains available for manual Copy. Unlocking never retries
+  insertion. Line breaks, tabs and other control
+  characters always require explicit Copy. Review the destination before pasting, especially
+  in a terminal. Windows cannot confirm insertion.
+- **Speech diagnostics…** lists app version, requested model and device, active model and
+  backend, loading and fallback. A compile cache hit cannot be measured.
+- After recording, choose **Dictation profile** in the tray. The executable path is saved
+  locally in `profiles`. WindowsApps package versions and desktop app-N.N.N version
+  directories are normalized while retaining the publisher (where present), installation
+  root and executable. Unidentified targets stay local with spoken triggers off.
+  **Use global settings** removes the override. A settings save conflict leaves
+  the current settings working until restart. A load failure keeps dictation
+  local with triggers off until you repair the file and restart. Unmapped apps use
+  global settings. Profiles disable spoken triggers. Terminal skips replacement, filler,
+  spoken number and punctuation processing and drops a final period. The model can still
+  supply punctuation. Technical keeps local replacements and spoken punctuation for apps
+  such as Orca. Email adds missing sentence punctuation. Casual drops a final period.
 - **Tray → Speech model** picks the model (Parakeet v2, v3, Ultra) and where it runs (auto, NPU, Intel GPU,
   CPU), and shows what's actually running. The old model keeps working until the new one has loaded.
 - Spoken numbers become digits ("four" → 4, "fifty percent" → 50%, "at four thirty" → 4:30, "forty
@@ -69,9 +94,14 @@ No Home Assistant or Spotify control on Windows yet.
 - On the NPU only the encoder moves; the mel spectrogram, decoder and joint stay on the CPU (tiny, once per token).
   The NPU needs fixed shapes, so audio goes through in 15 s windows that overlap by 2 s; the two windows' tokens
   are lined up across the overlap and spliced where they agree (`check test` covers drift and words on the cut).
-- Anything that goes wrong on the NPU/GPU falls back to the same model on the CPU, then to Parakeet v2 on the CPU,
-  and says why (tray tooltip, HUD, log). That includes a failure during a dictation after a good load (once; the
-  dictation is logged and you say it again). If Ten4 *crashes* while loading on the NPU (a driver fault can't be
+- Model loading can fall back to CPU and then Parakeet v2. A recoverable accelerator error
+  during transcription instead retries that recording once in memory with the same model
+  on the local CPU. Ten4 uses cached sherpa-onnx files when available. On native x64
+  it can also compile the already downloaded OpenVINO model for CPU. Neither path downloads
+  a model or changes your settings. If recovery fails, choose **Speech model → CPU** to
+  prepare the CPU build (first use may download it), wait for Ready and dictate again.
+  Successful recovery keeps CPU active until you reselect a device or restart.
+  If Ten4 *crashes* while loading on the NPU (a driver fault can't be
   caught), the next start skips that model on that device, or the NPU check itself, until you pick a device in the
   tray menu again. Quitting or shutting Windows down mid-load doesn't count as a crash.
 - The first NPU compile takes a minute or two (the HUD says so); the result is cached in
@@ -100,8 +130,36 @@ path (16 kHz mono 16-bit; default is sherpa-onnx's 7 s test clip, fetched once i
   so Right Ctrl does nothing there.
 - Endpoint security software can flag any app with a global keyboard hook (that's how Right Ctrl is detected);
   if Ten4 gets blocked, that's why.
-- Selected-text rewrite from the Mac app isn't here yet: reading a selection on Windows means sending
-  Ctrl+C, which interrupts a terminal.
+
+## Selection commands
+
+Enable **Hold Shift + Right Ctrl for selection commands** in the tray. Press Shift first, then hold Right Ctrl. Release both when done.
+Highlight up to 20,000 characters in a UI Automation text editor, use the gesture and speak.
+Passwords, read-only or uncertain ranges, multiple selections, unsupported controls and offsets beyond 100,000 characters
+are skipped. Ten4 never simulates Ctrl+C.
+
+“Turn this into bullet points”, “make this uppercase”, “remove the extra spaces” and
+“number these lines” run offline. Lists use one item per nonblank line. Right Ctrl still
+dictates those words. For AI editing, separately enable **Allow Shift + Right Ctrl rewrites with Claude**.
+Say “rewrite this” or “shorten this”. Recognized rewrite requests send the selected text
+to the signed-in Claude Code CLI with tools disabled. Other Shift + Right Ctrl requests stop locally.
+
+Review the result and choose **Apply**, **Copy** or **Cancel**. Multiline results
+and control characters offer Copy or Cancel only. Apply rechecks the original
+field, selection offset, exact text and newer keyboard input. Copy explicitly replaces
+the clipboard. Typing during a live preview still allows Copy. It blocks Apply
+and leaves the proposed text in **Copy last result** if you attempt to apply it.
+Cancel and the one-minute timeout leave the selection untouched.
+A new hold or desktop lock cancels a pending edit. **Cancel request or preview** is also
+available in the tray. Slow UI Automation reads time out and cannot apply a late result.
+
+## Test build and rollback
+
+See SOURCE.txt for the source revision and CHANGES.md for changes since windows-v0.4.
+Keep the previous program directory and a private backup of config.json and your models
+(default locations above). To roll back, quit, return to windows-v0.4, restore the prior
+config and reuse or restore its model directories. Check the startup shortcut if the
+executable moved. Keep downloaded models separate from the program folder.
 
 ## Build
 

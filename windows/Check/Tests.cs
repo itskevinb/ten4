@@ -8,7 +8,49 @@ static class Tests
 
     public static int Run()
     {
-        RealOpenVino();
+        if (Environment.GetEnvironmentVariable("TEN4_SKIP_DEVICE_PROBE") != "1") RealOpenVino();
+        Recovery();
+        ReviewTests.Run(Expect);
+        var gesture = new Gesture();
+        var events = "";
+        gesture.Pressed += command => events += command ? "edit " : "talk ";
+        gesture.Released += () => events += "release ";
+        gesture.Cancelled += () => events += "discard ";
+        gesture.Key(0xa3, true, shift: true);
+        gesture.Key(0xa3, false);
+        Expect("unchanged default", "talk release ", events);
+        events = "";
+        gesture.Key(0xa3, true);
+        gesture.Key(67, true);
+        gesture.Key(0xa3, false);
+        gesture.CommandKey = true;
+        gesture.Key(0xa3, true, shift: true);
+        gesture.Key(0xa3, true, shift: true);
+        gesture.Resync(_ => false);
+        gesture.Key(0xa3, false);
+        gesture.Key(0xa3, true);
+        gesture.Key(0xa3, false);
+        Expect("shortcut, missed release, resume", "talk discard edit discard talk release ", events);
+        const string sample = "a  b\nc";
+        Expect("bullets", "• a  b\n• c", Editing.Local("Turn this into bullet points.", sample)!);
+        Expect("number", "1. a  b\n2. c", Editing.Local("Number these lines", sample)!);
+        Expect("spaces", "a b\nc", Editing.Local("Remove the extra spaces", sample)!);
+        Expect("case", "A  B\nC", Editing.Local("Make this uppercase", sample)!);
+        Expect("ordinary dictation", "make this uppercase", Dictation.Text("make this uppercase", null));
+        Expect("unrelated", "False", Editing.Rewrite("rewrite my notes").ToString());
+        Expect("restricted tools", "", ClaudeAgent.EditArguments[2]);
+        var selection = new Highlight(sample, 3, 0);
+        foreach (var changed in new Highlight?[] { null, new("other", 3, 0), new(sample, 4, 0), new(sample, 3, 1) })
+            Expect("stale selection", "False", selection.Matches(changed).ToString());
+        Expect("identical selection", "True", selection.Matches(new(sample, 3, 0)).ToString());
+        var prefs = new Config();
+        prefs.Profiles["editor.exe"] = "terminal";
+        Expect("stable profile", "terminal", Config.Parse(prefs.ToJson()).Profile("EDITOR.exe")!);
+        Expect("unknown app", "global", prefs.Profile(null) ?? "global");
+        Expect("email", "Try getID.", Dictation.Format("Try getID", "email"));
+        Expect("terminal", "foo_Bar", Dictation.Format("foo_Bar.", "terminal"));
+        Expect("casual", "OK", Dictation.Format("OK.", "casual"));
+        Expect("technical", "getID()", Dictation.Format("getID()", "technical"));
         // The load checks below are written for a machine with no NPU/GPU; a real one (Intel AI Boost) would change
         // every answer, so OpenVINO's device list is faked. NpuPresent swaps in one with an NPU.
         var real = Transcriber.FakeDevices;
@@ -46,24 +88,9 @@ static class Tests
             }
             finally { File.Delete(wav); }
             var target = new Focus(1, 2, 3);
-            Expect("focus fallback", "True", target.Matches(new(1, 2, 0)).ToString());
-            foreach (var changed in new Focus[] { new(4, 2, 3), new(1, 4, 3), new(1, 2, 4) })
-                Expect("focus moved", "Copied", PasteCheck.Send(target, () => changed, () => true, () => throw new Exception()).ToString());
-            var recovered = default(Focus).WhileRecording(() => default).WhileRecording(() => target);
-            Expect("capture recovered", "Attempted", PasteCheck.Send(recovered, () => target, () => true, () => true).ToString());
-            Expect("capture stays pinned", "Copied", PasteCheck.Send(recovered.WhileRecording(() => new(1, 5, 0)),
-                () => new(1, 5, 0), () => true, () => true).ToString());
-            int reads = 0;
-            Expect("transient foreground", "Attempted", PasteCheck.Send(target, () => ++reads == 1 ? default : target, () => true, () => true).ToString());
-            Expect("foreground retry", "2", reads.ToString());
-            Expect("missing foreground", "Copied", PasteCheck.Send(target, () => default, () => true, () => true).ToString());
-            Expect("missing capture", "Copied", PasteCheck.Send(default, () => target, () => true, () => true).ToString());
-            Expect("injection failed", "Failed", PasteCheck.Send(target, () => target, () => true, () => false).ToString());
-            var lease = new ClipboardLease<string>();
-            lease.Own(1, "");
-            Expect("rapid paste", "", lease.Original(1, () => "temporary"));
-            Expect("intervening copy", "new", lease.Original(2, () => "new"));
-            lease.Restore(2, _ => throw new Exception());
+            Expect("lost control", "False", target.Matches(new(1, 2, 0)).ToString());
+            Expect("stable native window", "True", new Focus(1, 2, 0).Matches(new(1, 2, 0)).ToString());
+            ReviewTests.Automation(Expect, target).GetAwaiter().GetResult();
             var fake = new FakeRecorder();
             var recording = new Capture(fake);
             var pending = recording.Finish();
@@ -137,7 +164,12 @@ static class Tests
                 var loaded = Config.Load(settings);
                 Expect("atomic save", "True", loaded.Save().ToString());
                 File.WriteAllText(settings, "broken");
+                loaded.SetProfile("tool.exe", "technical");
                 Expect("external change protected", "False", loaded.Save().ToString());
+                Expect("save error distinct from load", "True", (loaded.LoadError == null && loaded.SaveError != null).ToString());
+                Expect("failed save keeps global", "global", loaded.DictationProfile("editor.exe") ?? "global");
+                Expect("failed save keeps profile", "technical", loaded.DictationProfile("tool.exe")!);
+                Expect("failed load stays local", "terminal", Config.Load(settings).DictationProfile("editor.exe")!);
             }
             finally { File.Delete(settings); }
             Markers();
@@ -257,6 +289,86 @@ static class Tests
             catch (TimeoutException) { Expect("stalled body", "timeout", "timeout"); }
         }
         finally { root.Delete(true); }
+    }
+
+    sealed class Stub(Func<float[], string> run) : ISpeechEngine
+    {
+        public bool Closed;
+        public string Transcribe(float[] samples) => run(samples);
+        public void Dispose() => Closed = true;
+    }
+
+    static void Recovery()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var model = SpeechModels.V2;
+            var files = model.Accelerated;
+            Directory.CreateDirectory(files.PathIn(root.FullName));
+            foreach (var name in files.Files)
+                File.WriteAllText(Path.Combine(files.PathIn(root.FullName), Path.GetFileName(name)), "fixture");
+            using var engine = new Transcriber(new Stub(_ => throw new IOException()), model, "npu", "", null, 0);
+            float[] audio = new float[16000];
+            int routed = 0;
+            try
+            {
+                var cpu = new Stub(input => ReferenceEquals(input, audio) ? "recovered" : "warmup");
+                var result = engine.Recognize(audio, () => engine.LocalCpu(root.FullName, true,
+                    _ => throw new Exception("no sherpa files"), path =>
+                    {
+                        Expect("same model directory", files.PathIn(root.FullName), path);
+                        return cpu;
+                    }), default);
+                Expect("active CPU backend", "CPU, OpenVINO", result.Replacement!.DeviceDetail);
+                using var replacement = result.Replacement;
+                if (result.Text == "recovered" && replacement?.Model == model) routed++;
+            }
+            catch (Ten4Exception) { }
+            Expect("accelerator-only install recovers on CPU", "1", routed.ToString());
+            try
+            {
+                engine.LocalCpu(root.FullName, false, _ => throw new Exception(), _ => throw new Exception());
+                Expect("emulated CPU", "refused", "opened");
+            }
+            catch (Ten4Exception) { Expect("emulated CPU", "refused", "refused"); }
+        }
+        finally { root.Delete(true); }
+
+        foreach (var failure in new[] { "resume", "missing", "cancel", "load", "retry", "superseded" })
+        {
+            using var stop = new CancellationTokenSource();
+            float[] audio = new float[16000];
+            int loads = 0, retries = 0;
+            var cpu = new Stub(input =>
+            {
+                retries++;
+                if (!ReferenceEquals(input, audio) || failure == "retry") throw new IOException();
+                return "sample";
+            });
+            using var initial = new Transcriber(new Stub(_ => failure == "cancel"
+                ? throw new OperationCanceledException() : throw new IOException()), SpeechModels.V2, "gpu", "", null, 0);
+            try
+            {
+                var result = initial.Recognize(audio, () =>
+                {
+                    loads++;
+                    if (failure == "missing") throw new FileNotFoundException();
+                    if (failure == "load") throw new IOException();
+                    if (failure == "superseded") stop.Cancel();
+                    return new Transcriber(cpu, SpeechModels.V2, "cpu", "", null, 0);
+                }, stop.Token);
+                result.Replacement?.Dispose();
+                Expect("resume", "resume sample", failure + " " + result.Text);
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException)
+            {
+                Expect("expected failure", "False", (failure == "resume").ToString());
+            }
+            Expect("one CPU load", failure == "cancel" ? "0" : "1", loads.ToString());
+            Expect("same audio once", failure is "resume" or "retry" ? "1" : "0", retries.ToString());
+            Expect("CPU released", (failure is "resume" or "retry" or "superseded").ToString(), cpu.Closed.ToString());
+        }
     }
 
     sealed class FakeEngine : ISpeechEngine

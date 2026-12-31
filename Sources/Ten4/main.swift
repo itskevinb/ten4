@@ -3,12 +3,8 @@ import AVFoundation
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var permission: ToolPermission? { didSet { refreshChrome() } }
-    lazy var confirm: @MainActor (Claude.Job) async -> Bool = { [weak self] job in
-        let prompt = ToolPermission()
-        self?.permission = prompt
-        defer { self?.permission = nil }
-        return await prompt.ask(job)
+    var preview: @MainActor (Claude.Job, String) async -> Decision = { job, text in
+        await EditPreview().ask(job, text: text)
     }
     private var config = Config()
     lazy var settings = ConfigFile(Config.fileURL)
@@ -37,13 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var polish = Claude.polish
     var performQuick = QuickCommands.run
     lazy var recognize = transcriber.recognize
-    lazy var paster = Paster(hotkeys: hotkeys)
+    lazy var paster = Paster()
     lazy var sendPaste = paster.paste
-    var focusReader = FocusReader()
+    var focusReader = FocusReader(windowNumber: FocusReader.uniqueWindow)
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
-    var readRole = { (id: ElementID) in id.attribute(kAXRoleAttribute) as? String }
     var snapshot = Selection.snapshot
-    lazy var copySelection = paster.copySelection
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -63,6 +57,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The delayed stop of the previous recording, if it hasn't run yet.
     private var pendingStop: DispatchWorkItem?
     private var modelReady = false
+    private var activeModel: SpeechModel?
+    private var loadState = "Starting"
+    private var fallback = "None"
+    private var loadTicket = 0
+
+    @objc private func diagnostics() {
+        let alert = NSAlert()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        alert.messageText = "Ten4 \(version) · Speech diagnostics"
+        alert.informativeText = """
+        Chosen model · \(config.speechModel.title)
+        Active model · \(activeModel?.title ?? "None")
+        Backend · FluidAudio / Core ML
+        Requested device · Automatic
+        Actual CPU, GPU or Neural Engine · Unknown
+        Cache / download / load · \(loadState)
+        Compilation and cache reuse · Unknown
+        Fallback · \(fallback)
+        """
+        alert.runModal()
+    }
+
     private var webServer: WebServer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -118,14 +134,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// model that's already loaded. If the new one fails, the setting goes back to the loaded one.
     private func loadSpeechModel() {
         let model = config.speechModel
+        loadTicket += 1
+        let ticket = loadTicket
+        fallback = "None"
+        loadState = "Starting"
         statusLine.title = modelReady ? "Switching to \(model.title)… (first use downloads it)" : "Loading \(model.title)…"
         let transcriber = transcriber
         Task {
             do {
                 let t0 = Date()
-                guard try await transcriber.load(model) else { return } // a newer switch took over
+                guard try await transcriber.load(model, progress: { state in
+                    DispatchQueue.main.async(execute: DispatchWorkItem {
+                        if self.loadTicket == ticket { self.loadState = state }
+                    })
+                }) else { return } // a newer switch took over
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
                 await MainActor.run {
+                    guard self.loadTicket == ticket else { return }
+                    self.activeModel = model
+                    self.loadState = "Loaded · cache available at load time"
                     self.modelReady = true
                     self.statusLine.title = "Ready · \(model.title) loaded in \(ms) ms"
                     self.rebuildMenu()
@@ -133,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 let loaded = await transcriber.loaded
                 await MainActor.run {
+                    guard self.loadTicket == ticket else { return }
+                    self.activeModel = loaded
+                    self.loadState = "Failed"
+                    self.fallback = loaded == nil ? "No model loaded" : "\(model.title) failed · kept previous model"
                     guard self.config.speechModel == model else { return } // a newer switch is in charge
                     NSLog("Ten4 speech model \(model.rawValue) failed: \(error)")
                     if let loaded {
@@ -177,8 +208,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func beginCapture(record: () throws -> Void) rethrows -> (String?, Focus) {
         let before = focusReader.frontmost()
+        let input = hotkeys.lastInput
         try record()
-        return focusReader.current(before: before)
+        var captured = focusReader.current(before: before)
+        if before == nil { captured.1.controlUnavailable = true }
+        captured.1.inputAtStart = input
+        return captured
     }
 
     private func start(_ mode: Mode) {
@@ -197,7 +232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.show("Mic error: \(error.localizedDescription)", seconds: 4)
             return
         }
-        highlight = (mode == .agent || !config.disableWake) && !target.controlUnavailable ? snapshot(target.control) : .empty
+        let recordingProfile = mode == .dictate ? target.recordingProfile(config) : nil
+        target.profile = recordingProfile
+        highlight = target.identified && (mode == .agent || (recordingProfile == nil && !config.disableWake))
+            ? snapshot(target.control) : .unsupported
         activeMode = mode
         setIcon(recording: true)
         watchForSilence(mode)
@@ -303,7 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let result = try await recognize(samples, rate)
             model = result.model
-            heard = cfg.applyReplacements(result.text)
+            heard = target.profile == .terminal ? result.text : cfg.applyReplacements(result.text)
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
                            audioSeconds: seconds, sttMs: ms(since: released), localText: "")
@@ -317,7 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         // Requests and the Claude polish get the words as heard; only what's pasted loses its filler words.
-        let text = Dictation.text(heard, fillers: nil)
+        let text = target.profile == .terminal ? heard : Dictation.text(heard, fillers: nil)
         let sttMs = ms(since: released)
         // Where release → text went; read with `log show --last 1h --predicate 'process == "Ten4"'`.
         let asrMs = ms(since: asrStart)
@@ -336,19 +374,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        if mode == .dictate, !cfg.disableWake, let request = Wake.wakeRequest(text) {
+        let wake = mode == .dictate && target.profile == nil && !cfg.disableWake ? Wake.wakeRequest(text) : nil
+        // Stopping a local job needs no destination or provider access.
+        if let wake, Wake.isCancel(wake) {
             slot.finish()
-            if Wake.isCancel(request) {
-                await MainActor.run {
-                    hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
-                }
+            await MainActor.run { cancelAgent() }
+            return
+        }
+        let current = await MainActor.run { self.currentFocus() }
+        let verified = target.matches(current)
+        let command = mode == .agent ? text : wake
+        let independent = target.appIdentified && current.appIdentified &&
+            command.map(QuickCommands.independent) == true
+        let commandApp = verified ? app : nil
+        var destination = target
+        if !verified { destination.controlUnavailable = true }
+        if verified || independent, let request = wake {
+            slot.finish()
+            if LocalEdit.parse(request) != nil {
+                await MainActor.run { hud.show("For offline edits, select text and hold left ⌃⌥ without the wake phrase.", seconds: 6) }
                 return
             }
             if QuickCommands.match(request, highlight: highlight) != nil {
-                await runQuick(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
+                await runQuick(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
                 return
             }
-            if await runHomeAssistant(request, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
+            if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
             let busy = await MainActor.run { () -> Bool in
                 if agentBusy { return true }
                 agentBusy = request.isEmpty ? false : true
@@ -356,14 +407,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if busy { await MainActor.run { showBusy() }; return }
             if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
-            let rec = Record(mode: .agent, outputMode: "wake phrase", app: app, mic: mic,
+            let rec = Record(mode: .agent, outputMode: "wake phrase", app: commandApp, mic: mic,
                              audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
-            await runAgent(request, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
+            await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
             return
         }
 
-        let local = mode == .dictate && cfg.removeFillers ? Dictation.text(heard, fillers: cfg.fillerWords) : text
-        var rec = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+        let cleaned = mode == .dictate && cfg.removeFillers && target.profile != .terminal
+            ? Dictation.text(heard, fillers: cfg.fillerWords) : text
+        let local = target.profile?.format(cleaned) ?? cleaned
+        let localOnly = !verified || target.profile != nil || LocalEdit.parse(text) != nil ||
+            Wake.wakeRequest(text).flatMap(LocalEdit.parse) != nil
+        let output: OutputMode = localOnly ? .local : cfg.outputMode
+        var rec = Record(mode: mode, outputMode: output.rawValue, app: mode == .dictate ? app : commandApp, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
         if local != text { rec.beforeFillers = text }
         // "Um." on its own: nothing to paste or polish, and nothing went wrong.
@@ -376,20 +432,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == .agent {
             slot.finish()
-            if QuickCommands.match(text, highlight: highlight) != nil {
+            if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
+                let job = Claude.begin()
+                defer { Claude.end(job) }
+                if verified, case .selected(let item) = highlight, !item.tooLong {
+                    _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, job: job)
+                } else {
+                    await MainActor.run {
+                        paster.lastResult = text
+                        hud.show("Select up to 20,000 characters in the original editor. Request in Copy last result.", seconds: 6)
+                    }
+                }
                 await MainActor.run { agentBusy = false }
-                await runQuick(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
-            } else if await runHomeAssistant(text, app: app, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
+            } else if !verified && !independent {
+                await MainActor.run {
+                    agentBusy = false
+                    paster.lastResult = text
+                    hud.show("Cannot verify the original target. Nothing sent. Use Copy last result.", seconds: 6)
+                }
+            } else if QuickCommands.match(text, highlight: highlight) != nil {
+                await MainActor.run { agentBusy = false }
+                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
+            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
                 await MainActor.run { agentBusy = false }
             } else {
-                await runAgent(text, app: app, target: target, highlight: highlight, cfg: cfg, rec: rec)
+                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
             }
             return
         }
 
-        switch cfg.outputMode {
+        switch output {
         case .local:
-            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local")
             append(rec)
         case .claude:
             await MainActor.run { hud.show("Polishing with Claude…") }
@@ -398,15 +472,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let polished = try await polish(text, app, cfg)
                 rec.claudeText = polished
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(polished, rec: rec, released: released, slot: slot, target: target, source: "claude")
+                rec = await paste(polished, rec: rec, released: released, slot: slot, target: destination, source: "claude")
             } catch {
                 rec.claudeError = error.localizedDescription
                 rec.claudeMs = ms(since: t0)
-                rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local (Claude failed)")
+                rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local (Claude failed)")
             }
             append(rec)
         case .compare:
-            rec = await paste(local, rec: rec, released: released, slot: slot, target: target, source: "local")
+            rec = await paste(local, rec: rec, released: released, slot: slot, target: destination, source: "local")
+            guard await MainActor.run(body: { target.matches(self.currentFocus()) }) else { append(rec); return }
             let t0 = Date()
             do {
                 rec.claudeText = try await polish(text, app, cfg)
@@ -425,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// when nothing was typed or clicked since the last paste (so a fresh prompt or moved cursor
     /// doesn't start with a stray space). Ten4's own ⌘V lands just after the paste, hence the grace.
     private func joinedToPreviousPaste(_ text: String, target: Focus) -> String {
-        guard let last = lastPaste, last.target.sameApp(target) == true,
+        guard let last = lastPaste, last.target.matches(target),
               Date().timeIntervalSince(last.at) < 120,
               hotkeys.lastInput < last.at.addingTimeInterval(0.3),
               let end = last.text.last, !end.isWhitespace,
@@ -435,7 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Pastes only if the app that was in front when recording started is still in front;
-    /// otherwise leaves the text on the clipboard so nothing lands in the wrong window.
+    /// otherwise keeps the text in memory so nothing lands in the wrong window.
     private func paste(_ text: String, rec: Record, released: Date, slot: DeliveryOrder.Slot, target: Focus, source: String) async -> Record {
         await slot.wait()
         defer { slot.finish() }
@@ -445,8 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
             let out = joinedToPreviousPaste(text, target: target)
-            let delivery = sendPaste(out) {
-                target.matches(self.currentFocus()) { ElementID.liveTextField(self.readRole($0)) }
+            let delivery = sendPaste(out, target.destinationPID) {
+                target.matches(self.currentFocus()) &&
+                    (target.inputAtStart.map { $0 == self.hotkeys.lastInput } ?? true)
             }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
@@ -505,27 +581,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var rec = rec
         let highlight: Selection?
         let scope = Selection.scope(request)
+        @MainActor func unavailable(_ reason: String) {
+            agentBusy = false
+            paster.lastResult = request
+            hud.show(reason + " Nothing sent. Request in Copy last result.", seconds: 7)
+        }
         if scope != .none {
             switch captured {
             case .selected(let selected): highlight = selected
             case .empty: highlight = nil
-            case .unsupported: highlight = try? await readByCopy(target)
+            case .unsupported:
+                await unavailable("Could not read selected text. Try a supported editor.")
+                return
             }
             if highlight == nil && scope.needsText {
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Could not read selected text. Select it and try again.", seconds: 6)
-                }
+                await unavailable("Could not read selected text. Select it and try again.")
                 return
             }
             if highlight?.tooLong == true {
-                await MainActor.run {
-                    agentBusy = false
-                    hud.show("Selection exceeds 20,000 characters. Select less text and try again.", seconds: 7)
-                }
+                await unavailable("Selection exceeds 20,000 characters. Select less text and try again.")
                 return
             }
         } else { highlight = nil }
+        if let highlight {
+            let verified = await MainActor.run { self.verifiedSelection(highlight, target: target, readOnly: !scope.canReplace) }
+            guard verified else {
+                await unavailable("Could not verify the original selection.")
+                return
+            }
+        }
         var agentConfig = cfg
         if await MainActor.run(body: { webServer?.ready != true }) { agentConfig.homeAssistantURL = "" }
         let job = Claude.begin()
@@ -549,11 +633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rec.agentTier = "quick"
             if reply.uppercased().hasPrefix(Claude.escalate) {
                 rec.quickMs = ms(since: t0)
-                if selection != nil {
-                    let allowed = await confirm(job)
-                    try job.check()
-                    guard allowed else { throw Ten4Error.claude("tool use declined") }
-                }
+                guard selection == nil else { throw Ten4Error.claude("Tools are disabled for selected text") }
                 show("Thinking harder")
                 reply = try await Claude.agent(job, request, selection: selection, app: app, config: agentConfig, deep: true, transport: transport, progress: show)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -566,11 +646,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
                 if let highlight, scope.canReplace {
-                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight)
+                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, job: job)
                 } else {
                     rec.pasted = await MainActor.run {
-                        let result = sendPaste(final) { false }
-                        let message = result == .copied ? "Suggested edit copied to the clipboard." : result.rawValue
+                        paster.lastResult = final
+                        let message = "No verified edit request. Use Copy last result for the suggestion."
                         hud.show(message, seconds: 6)
                         return message
                     }
@@ -591,34 +671,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @MainActor private func readByCopy(_ target: Focus) async throws -> Selection? {
-        let input = hotkeys.lastInput
-        guard target.confirmedWindow(currentFocus()),
-              let text = try await copySelection({
-                  self.hotkeys.lastInput == input && target.confirmedWindow(self.currentFocus())
-              }), !text.isEmpty else { return nil }
-        return Selection(text: text, range: nil, copied: true)
+    @MainActor private func verifiedSelection(_ selection: Selection, target: Focus, readOnly: Bool = false) -> Bool {
+        let now = currentFocus()
+        guard target.confirmedWindow(now), let control = now.control,
+              case .selected(let current) = snapshot(control),
+              target.inputAtStart.map({ $0 == hotkeys.lastInput }) ?? true else { return false }
+        if readOnly, selection.range == nil, current.range == nil {
+            return !selection.text.isEmpty && selection.text.utf8.elementsEqual(current.text.utf8)
+        }
+        return selection.unchanged(current)
     }
 
-    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection) async -> String {
-        let input = hotkeys.lastInput
-        let check: Selection?
-        do { check = selection.copied ? try await readByCopy(target) : nil }
-        catch {
+    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection, job: Claude.Job) async -> String {
+        hud.hide()
+        let choice = await preview(job, text)
+        guard !job.cancelled, choice != .cancel else { return "Cancelled" }
+        if choice == .copy {
             paster.lastResult = text
-            hud.show("Clipboard changed. Use Copy last result in the menu.", seconds: 5)
-            return Delivery.failed.rawValue
+            let message = paster.copyLast() ? "Copied" : Delivery.failed.rawValue
+            hud.show(message, seconds: 4)
+            return message
         }
-        let result = sendPaste(text) {
-            guard self.hotkeys.lastInput == input else { return false }
-            let now = self.currentFocus()
-            if selection.copied {
-                guard target.confirmedWindow(now), let check else { return false }
-                return selection.text.utf8.elementsEqual(check.text.utf8)
-            }
-            guard target.matches(now), target.control != nil, target.control == now.control,
-                  case .selected(let current) = self.snapshot(now.control) else { return false }
-            return selection.unchanged(current)
+        let result = sendPaste(text, target.destinationPID) {
+            !job.cancelled && self.verifiedSelection(selection, target: target)
         }
         hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
         return result.rawValue
@@ -797,16 +872,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         statusLine.menu?.removeItem(statusLine) // an item can only live in one menu
         menu.addItem(statusLine)
+        add(menu, "Speech diagnostics…", #selector(diagnostics))
         menu.addItem(.separator())
         let hint = NSMenuItem(title: "Hold fn: dictate · fn+⇧: lock · Hold ⌃⌥: ask Claude", action: nil, keyEquivalent: "")
         menu.addItem(hint)
         if agentBusy {
             let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Claude is working…"
             menu.addItem(NSMenuItem(title: req, action: nil, keyEquivalent: ""))
-            if let permission {
-                // Bind to this specific prompt. A stale menu cannot approve a later request.
-                add(menu, "Allow tools once with selected text", #selector(ToolPermission.allow)).target = permission
-            }
             add(menu, "Cancel Claude request", #selector(cancelAgent), key: ".")
         }
         menu.addItem(.separator())
@@ -830,6 +902,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.submenu = sub
         menu.addItem(speech)
         menu.addItem(.separator())
+        if target.appIdentified, let id = target.bundleID, !id.isEmpty {
+            let item = NSMenuItem(title: "Dictation profile · " + id, action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            for name in ["Global"] + Profile.allCases.map({ $0.rawValue }) {
+                let option = add(choices, name == "Global" ? "Use global settings" : name.capitalized + " (local)",
+                                 #selector(setProfile(_:)))
+                option.representedObject = [id, name]
+                option.state = (config.profile(id)?.rawValue ?? "Global") == name ? .on : .off
+            }
+            item.submenu = choices
+            menu.addItem(item)
+        }
         add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
         add(menu, "Delete history…", #selector(deleteHistory))
@@ -849,6 +933,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.target = self
         menu.addItem(item)
         return item
+    }
+
+    @objc private func setProfile(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String] else { return }
+        var next = config
+        next.profiles[pair[0]] = Profile(rawValue: pair[1])?.rawValue
+        if save(next) { rebuildMenu() }
     }
 
     @objc private func setOutputMode(_ sender: NSMenuItem) {

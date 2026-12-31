@@ -11,17 +11,20 @@ namespace Ten4;
 sealed class KeyHook : IDisposable
 {
     const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
-    const int VK_RCONTROL = 0xA3;
     const int LLKHF_INJECTED = 0x10;
 
-    public event Action? Pressed, Released, Cancelled;
+    public readonly Gesture Gesture = new();
+    readonly System.Windows.Forms.Timer watchdog = new() { Interval = 250 };
+
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
     readonly LowLevelKeyboardProc proc;
     readonly IntPtr hook;
-    bool down, spoiled;
 
     public KeyHook()
     {
+        watchdog.Tick += (_, _) => Gesture.Resync(key => GetAsyncKeyState(key) < 0);
+        watchdog.Start();
         proc = Callback;  // kept in a field so the GC can't collect the delegate under the hook
         using var module = Process.GetCurrentProcess().MainModule!;
         hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(module.ModuleName), 0);
@@ -36,25 +39,13 @@ sealed class KeyHook : IDisposable
             var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
             var msg = (int)wParam;
             bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN, isUp = msg is WM_KEYUP or WM_SYSKEYUP;
-            // Ignore our own Ctrl+V when pasting.
-            if ((info.flags & LLKHF_INJECTED) == 0)
-            {
-                if (info.vkCode == VK_RCONTROL)
-                {
-                    if (isDown && !down) { down = true; spoiled = false; Pressed?.Invoke(); }
-                    else if (isUp && down) { down = false; if (!spoiled) Released?.Invoke(); }
-                }
-                else if (isDown && down && !spoiled)
-                {
-                    spoiled = true;
-                    Cancelled?.Invoke();
-                }
-            }
+            if ((info.flags & LLKHF_INJECTED) == 0 && (isDown || isUp))
+                Gesture.Key(info.vkCode, isDown, GetAsyncKeyState(0x10) < 0);
         }
         return CallNextHookEx(hook, code, wParam, lParam);
     }
 
-    public void Dispose() => UnhookWindowsHookEx(hook);
+    public void Dispose() { watchdog.Dispose(); UnhookWindowsHookEx(hook); }
 
     delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 

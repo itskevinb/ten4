@@ -4,7 +4,7 @@ Push-to-talk dictation with on-device speech-to-text, plus a voice front end for
 [Claude Code](https://claude.com/claude-code). Menu-bar app for macOS, tray app for Windows.
 
 - **Dictation:** hold a key, talk, let go: the text is pasted where your cursor is. Speech-to-text runs
-  locally (NVIDIA's Parakeet TDT models: on the Neural Engine via [FluidAudio](https://github.com/FluidInference/FluidAudio)
+  locally (NVIDIA's Parakeet TDT models: via Core ML and [FluidAudio](https://github.com/FluidInference/FluidAudio)
   on macOS; sherpa-onnx on the CPU or OpenVINO on an Intel NPU on Windows). Spoken numbers become digits
   ("fifty percent" → 50%, "at four thirty" → 4:30) and "comma", "question mark" etc. become punctuation.
   Filler sounds ("um", "uh", "er") are left out of what's pasted; "like", "so" and "you know" stay.
@@ -43,39 +43,76 @@ the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned 
   Fix the file and reload before saving again. The menu link works once for one minute. History
   starts with the latest 2,000 entries. Loading older entries extends search and statistics.
 
-Ten4 checks the app, window and focused control before sending paste. Where a control or window is
-unavailable it uses the remaining identifiers. A redrawn or generic control in the same window
-doesn't block dictation. A switch between live text fields leaves the result on the clipboard.
-If both focus sources report only the login screen or Notification Centre at paste time,
-Ten4 leaves the result on the clipboard. Use **Copy last result** to recover a failed paste. A sent keyboard shortcut cannot confirm insertion.
+Ten4 checks the original process, window and available field before touching the clipboard
+and again before sending paste to that process. If Accessibility lacks window data, a single
+visible app window can establish the destination. New typing, ambiguous focus or an intervening
+copy can stop delivery. Use **Copy last result** in the menu to recover the text. Ten4 restores
+its temporary clipboard only while it still owns that change. If any format cannot be read,
+Ten4 explains why it left the clipboard alone. Accessibility and the workspace must
+identify the same app. A helper must be embedded in the foreground app, own the
+verified window and field, and report the same elements as the app. Ten4 sends
+the key to the verified owner. Unsupported panels and missing app identity leave
+the result in memory. Ten4 retries one transient Accessibility timeout. If a web
+field in Safari, Mail or another editor reports a different owner without this
+proof, use **Copy last result** and paste manually. The OS cannot confirm insertion.
+
+**Speech diagnostics…** shows the app version, configured and active speech models, load and
+fallback state. Core ML chooses execution hardware. Ten4 cannot measure individual compute units
+or compilation cache hits.
+
+After recording, choose **Dictation profile** in the menu for that app. Settings are saved in
+`profiles` by bundle identifier. Choose **Use global settings** to reset. Identified apps without a profile use
+global settings. When identity is missing, dictation stays local. “Hey Claude, stop”
+can still cancel a local request when the spoken trigger is enabled. Each optional
+profile keeps dictation local and disables spoken triggers.
+Terminal bypasses replacements, filler removal and spoken number and punctuation conversion,
+and drops a final sentence period. Recognition itself may supply punctuation. Technical
+(for example in Orca) uses local vocabulary replacements and spoken punctuation without a
+rewrite. Email adds a missing sentence ending. Casual drops a final period. Check technical
+commands before running them. Explicit Ask remains separate.
+
+When both the original and current apps are identified, standalone Spotify
+controls and simple weather, time, date and joke requests can continue after
+a focus change, without the app name or selection. This also works when the
+app is known but a window is unavailable. Other requests need the original
+destination. If Ask cannot verify it, recover your spoken request with
+**Copy last result**. Spoken triggers still follow the original profile.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
 “hey”, “hay”, “hate” or “heh”. The real “Claude” also works with “hi”, “okay”, “ok” and “yo”.
 
-For “Hey Claude, rewrite this”, highlight text before speaking. Ten4 reads the selection through
-Accessibility when recording starts. It includes the text only for requests that refer to it, such
-as “explain this” or “fix the typos”. “Fix it” and “clean up my notes” use
-a highlight if present and run normally without one. Naming a specific note lets Claude use
-the highlight as context but prevents it from replacing the highlight. With a selection
-visible to Accessibility, “what is this” asks about the text. Otherwise it asks what’s playing.
-The panel shows when text is sent. Unrelated questions like
-“what’s on my calendar this afternoon?” work as usual, even with a long selection.
+### Selection commands
 
-If Accessibility cannot supply a selection, Ten4 may try Copy after recognition in the same app
-and window. Leave the text highlighted until the edit arrives. If no text can be read, edits such as “rewrite this” and explicit
-selection requests stop. Other questions run normally. A selection over 20,000 characters
-stops a request that would include it. Selected requests start without tools.
-A floating panel asks before allowing tools for that request. It cancels after one minute.
-To answer by keyboard, navigate to Ten4 in the menu bar and choose **Allow tools once with
-selected text** or **Cancel Claude request**.
-You can keep dictating or say “Hey Claude, stop” while it’s open. Only a recognised spoken edit
-can replace text. Ten4 checks the control, range and text again, or repeats Copy for a selection
-read that way. If verification fails, or an edit was suggested without clear edit intent, the
-result stays on the clipboard. Typing during verification cancels replacement. If you copy
-something else during verification, use **Copy last result** to recover the edit. After a Copy
-timeout, Ten4 watches for late non-empty text for about two seconds to restore the previous
-clipboard. It stops watching on new input or another paste. A clipboard clear stays cleared.
+Highlight text first and hold left ⌃⌥. Say “turn this into bullet points”, “make this uppercase”,
+“remove the extra spaces” or “number these lines”. These exact commands run offline before
+any provider or tool routing. Lists use one item per nonblank line. With fn alone these
+sentences are ordinary local dictation. Saying them with the wake phrase gives a reminder
+to use the Ask gesture and keeps the selection offline.
+
+For an AI rewrite, ask “rewrite this” with the Ask gesture or say “Hey Claude, rewrite this”.
+Requests referring to a highlight can send up to 20,000 characters to Claude with tools disabled.
+“What is this?” requires readable text. For Spotify, ask “what song is this?”.
+Ten4 uses Accessibility selected text or a readable range and never simulates Copy.
+If Accessibility cannot read a selection, even a question such as “explain this” stops
+with a warning. “Summarize this email” and “read these notes” use a verified
+highlight when present. Everyday references such as “add milk to that shopping list”
+omit the selection. Before sending a highlight, Ten4 checks the original field,
+text and range. For a read-only question, an editor without range support can
+supply the same exact text twice. Replacement always requires a verified range.
+
+Review the proposed text. **Apply** checks the original window, control, text, range and input
+again. **Copy** writes only the proposed result to the clipboard. **Cancel** or waiting one
+minute leaves the original untouched. If verification fails, use **Copy last result**.
+Keep the original highlight in place until you decide.
+
+### Returning to a prior build
+
+Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
+relevant model folders in `~/Library/Application Support/FluidAudio/Models`. The pre-test
+source baseline is `49b7bab` (Mac bundle metadata 0.1.0). Quit before switching back, use
+the same signing identity and restore your saved config. Restore only the corresponding
+model folders if necessary. Other apps can share the FluidAudio cache.
 
 If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
 and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except

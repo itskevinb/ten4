@@ -11,9 +11,10 @@
     <ApplicationIcon>Icons\idle.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <ProjectReference Include="../Core/Ten4.Core.csproj" />
     <PackageReference Include="NAudio.WinMM" Version="3.3.0" />
     <PackageReference Include="SharpZipLib" Version="1.4.2" />

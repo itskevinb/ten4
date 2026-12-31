@@ -6,44 +6,47 @@ struct Target<Element: Equatable> {
     var control: Element?
     var controlUnavailable = false
     var workspacePID: pid_t?
+    // Set only after validating embedding, AX ownership and both observations.
+    var helperBundleID: String?
     var fromWorkspace = false
     var overlaysOnly = false
 
-    // Avoid comparing a workspace PID to an AX PID. Some apps report a
-    // different process through each interface even without a focus change.
-    func sameApp(_ other: Self) -> Bool? {
-        let useWorkspace = fromWorkspace || other.fromWorkspace
-        guard let original = useWorkspace ? workspacePID : pid,
-              let current = useWorkspace ? other.workspacePID : other.pid else { return nil }
-        return original == current
-    }
-
     func confirmedWindow(_ other: Self) -> Bool {
-        !controlUnavailable && !other.controlUnavailable && sameApp(other) == true &&
-            pid == other.pid && window != nil && window == other.window &&
-            (control == nil || control == other.control)
+        matches(other) && window != nil
     }
 
-    func matches(_ other: Self, isText: (Element) -> Bool = { _ in true }) -> Bool {
-        if other.overlaysOnly { return false }
-        let same = sameApp(other)
-        if same == false { return false }
-        // AX elements from different processes cannot establish a window switch.
-        if let pid, let current = other.pid, pid != current { return same == true }
-        if let window, let current = other.window, window != current { return false }
-        if let control, let current = other.control, control != current, isText(control), isText(current) { return false }
-        return true
+    func recordingProfile(_ config: Config) -> Profile? {
+        appIdentified ? config.profile(bundleID) : nil
     }
+
+    // Only the process owning the checked AX field may receive the key.
+    var destinationPID: pid_t? { identified ? pid : nil }
+    var identified: Bool { appIdentified && (window != nil || windowNumber != nil) }
+    var appIdentified: Bool {
+        guard let pid, pid > 0, let bundleID, !bundleID.isEmpty else { return false }
+        if let workspacePID, workspacePID != pid {
+            guard workspacePID > 0, helperBundleID != nil, window != nil, control != nil else { return false }
+        } else if helperBundleID != nil { return false }
+        return !controlUnavailable && !overlaysOnly && !fromWorkspace
+    }
+
+    func matches(_ other: Self) -> Bool {
+        identified && other.identified && pid == other.pid && bundleID == other.bundleID &&
+            workspacePID == other.workspacePID && helperBundleID == other.helperBundleID &&
+            window == other.window &&
+            windowNumber == other.windowNumber && control == other.control
+    }
+
+    var windowNumber: Int?
+    var bundleID: String?
+    var inputAtStart: Date?
+    var profile: Profile?
+
 }
 
 struct ElementID: Equatable {
     let element: AXUIElement
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
-
-    static func liveTextField(_ role: String?) -> Bool {
-        guard let role else { return false }
-        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
-    }
 
     func attribute(_ name: String) -> CFTypeRef? {
         var result: CFTypeRef?
@@ -66,6 +69,13 @@ struct FocusReader {
         let pid: pid_t
         let name: String?
         var bundleID: String? = nil
+        var bundleURL: URL?
+
+        func embedded(in host: App) -> Bool {
+            guard let root = host.bundleURL, let nested = bundleURL,
+                  root.pathExtension == "app", nested.pathExtension == "app" else { return false }
+            return nested.path.hasPrefix(root.path + "/Contents/")
+        }
 
         var systemOverlay: Bool {
             bundleID == "com.apple.notificationcenterui" || bundleID == "com.apple.loginwindow" ||
@@ -73,7 +83,8 @@ struct FocusReader {
         }
 
         static func info(_ app: NSRunningApplication) -> App {
-            App(pid: app.processIdentifier, name: app.localizedName, bundleID: app.bundleIdentifier)
+            App(pid: app.processIdentifier, name: app.localizedName, bundleID: app.bundleIdentifier,
+                bundleURL: app.bundleURL?.resolvingSymlinksInPath())
         }
     }
 
@@ -98,6 +109,22 @@ struct FocusReader {
         return values as? [AnyObject]
     }
 
+    var owner: (ElementID) -> pid_t? = { element in
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element.element, &pid) == .success ? pid : nil
+    }
+
+    var windowNumber: (pid_t) -> Int? = { _ in nil }
+
+    static func uniqueWindow(_ pid: pid_t) -> Int? {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let matches = windows.filter {
+            $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
+        }
+        return matches.count == 1 ? matches[0][kCGWindowNumber as String] as? Int : nil
+    }
+
     func frontmost() -> App? { usable(workspace()) }
 
     private func usable(_ app: App?) -> App? {
@@ -106,7 +133,15 @@ struct FocusReader {
     }
 
     func current(before: App? = nil) -> (String?, Focus) {
-        let (status, focused) = accessibility()
+        var (status, focused) = accessibility()
+        // One additional bounded read for a transient AX timeout. Never
+        // retry away a conflicting panel, disabled access or a workspace switch.
+        if status == .cannotComplete, focused == nil, let first = frontmost() {
+            (status, focused) = accessibility()
+            guard let last = frontmost(), last.pid == first.pid, last.bundleID == first.bundleID else {
+                return (nil, Focus(controlUnavailable: true))
+            }
+        }
         let ax = status == .success && focused?.systemOverlay == false ? focused : nil
         let reported = workspace()
         let front = usable(reported)
@@ -116,16 +151,36 @@ struct FocusReader {
         }
 
         // The workspace must corroborate a switch while the recorder started.
-        if let before, before.pid != app.pid, front?.pid == app.pid {
-            return (before.name, inspect(before.pid, workspacePID: before.pid, fromWorkspace: true))
+        if let before, let front, before.pid != front.pid || before.bundleID != front.bundleID {
+            var original = inspect(before.pid, workspacePID: before.pid, fromWorkspace: true)
+            original.bundleID = before.bundleID
+            original.controlUnavailable = true
+            return (before.name, original)
         }
-        return (app.name ?? (app.pid == front?.pid ? front?.name : nil),
-                inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil))
+        var result = inspect(app.pid, workspacePID: front?.pid, fromWorkspace: ax == nil)
+        // A workspace-only reading cannot distinguish a hidden document from
+        // the panel above it. AX may lack a field, but must identify the app.
+        guard let front, let ax, ax.pid != getpid(), let id = front.bundleID, !id.isEmpty,
+              let axID = ax.bundleID, !axID.isEmpty else { return (app.name, result) }
+        if front.pid != ax.pid {
+            // A stable PID pair or a shared name is insufficient. Require a
+            // nested helper and independent agreement about its AX elements.
+            guard ax.embedded(in: front), let window = result.window, let field = result.control,
+                  let reported = attributes(AXUIElementCreateApplication(front.pid)), reported.count == 2,
+                  ElementID.identify(reported[0]) == window, ElementID.identify(reported[1]) == field
+            else { return (nil, result) }
+            result.helperBundleID = axID
+        } else if axID != id { return (nil, result) }
+        result.bundleID = id
+        return (front.name, result)
     }
 
     private func inspect(_ pid: pid_t, workspacePID: pid_t?, fromWorkspace: Bool) -> Focus {
         var target = Focus(pid: pid, workspacePID: workspacePID, fromWorkspace: fromWorkspace)
-        guard let results = attributes(AXUIElementCreateApplication(pid)), results.count == 2 else { return target }
+        guard let results = attributes(AXUIElementCreateApplication(pid)), results.count == 2 else {
+            target.windowNumber = windowNumber(pid)
+            return target
+        }
         let control = ElementID.identify(results[1])
         var error = AXError.failure
         if CFGetTypeID(results[1]) == AXValueGetTypeID() {
@@ -133,8 +188,10 @@ struct FocusReader {
         }
         let unavailable = control == nil && error != .noValue && error != .attributeUnsupported
         target.window = ElementID.identify(results[0])
+        if target.window == nil { target.windowNumber = windowNumber(pid) }
         target.control = control
-        target.controlUnavailable = unavailable
+        target.controlUnavailable = unavailable ||
+            [target.window, control].compactMap { $0 }.contains { owner($0) != pid }
         return target
     }
 }

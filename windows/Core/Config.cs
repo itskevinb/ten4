@@ -17,6 +17,39 @@ public sealed class Config
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ten4", "models");
     /// parakeet-v2 / parakeet-v3 / parakeet-ultra (same ids as the Mac's speechModel).
     public string SpeechModel { get; set; } = SpeechModels.V2.Id;
+    public Dictionary<string, string> Profiles { get; set; } = new();
+
+    // Preserve the install root, package name, architecture, publisher and
+    // relative executable. Only normalize recognized version directories.
+    internal static string ProfileKey(string path)
+    {
+        var key = Regex.Replace(path.Replace('/', '\\'),
+            @"(?i)(\\WindowsApps\\[^\\_]+)_\d+\.\d+\.\d+\.\d+(_[^\\_]+_[^\\_]*_[a-z0-9]+\\)", "$1_*$2");
+        return Regex.Replace(key, @"(?i)(\\[^\\]+\\)app-\d+\.\d+\.\d+(?:\.\d+)?\\(?=[^\\]+\.exe$)", @"$1app-*\");
+    }
+
+    public string? Profile(string? executable)
+    {
+        if (string.IsNullOrWhiteSpace(executable)) return null;
+        var id = ProfileKey(executable);
+        var matches = Profiles.Where(p => string.Equals(ProfileKey(p.Key), id, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Value).Distinct().ToArray();
+        if (matches.Length == 0) return null;
+        return matches.Length == 1 && matches[0] is "terminal" or "technical" or "email" or "casual"
+            ? matches[0] : "terminal"; // conflicting legacy entries stay local until reset
+    }
+
+    public void SetProfile(string executable, string? name)
+    {
+        var id = ProfileKey(executable);
+        foreach (var key in Profiles.Keys.Where(k => string.Equals(ProfileKey(k), id, StringComparison.OrdinalIgnoreCase)).ToArray())
+            Profiles.Remove(key);
+        if (name != null) Profiles[id] = name;
+    }
+
+    public string? DictationProfile(string? executable) =>
+        string.IsNullOrWhiteSpace(executable) || LoadError != null ? "terminal" : Profile(executable);
+
     /// auto (NPU if there is one, else CPU) / npu / gpu (Intel GPU) / cpu.
     public string SpeechDevice { get; set; } = "auto";
     /// Empty = find claude.exe (native installer) or claude.cmd (npm) on its own.
@@ -31,6 +64,8 @@ public sealed class Config
     /// Whole words, any case; stretched spellings ("ummm") match too.
     public List<string> FillerWords { get; set; } = Fillers.Defaults.ToList();
     public int HistoryDays { get; set; }
+    public bool CommandKey { get; set; }
+    public bool ClaudeRewrites { get; set; }
     public bool DisableWake { get; set; }
     public int SpeechThreads { get; set; }
     /// 0.2's single-model setting (the sherpa-onnx v2 folder itself); read once and turned into ModelsDir.
@@ -46,7 +81,8 @@ public sealed class Config
 
     string? original;
     string? source;
-    [JsonIgnore] public string? Error { get; private set; }
+    [JsonIgnore] public string? LoadError { get; private init; }
+    [JsonIgnore] public string? SaveError { get; private set; }
 
     public static Config Load(string? path = null)
     {
@@ -66,7 +102,7 @@ public sealed class Config
             config.original = data;
             return config;
         }
-        catch (Exception e) { return new Config { source = path, Error = e.Message }; }
+        catch (Exception e) { return new Config { source = path, LoadError = e.Message }; }
     }
 
     /// Reads config.json text. A key set to null, or missing, gets its default (JSON null would otherwise land
@@ -122,10 +158,10 @@ public sealed class Config
             var data = ToJson();
             AtomicWrite(source, data, true);
             original = data;
-            Error = null;
+            SaveError = null;
             return true;
         }
-        catch (Exception e) { Error = e.Message; return false; }
+        catch (Exception e) { SaveError = e.Message; return false; }
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);

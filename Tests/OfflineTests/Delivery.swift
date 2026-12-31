@@ -7,8 +7,11 @@ final class DeliveryTests: XCTestCase {
         let s = Selection(text: " x ", range: r)
         guard case .selected(let captured) = Selection.classify(status: .success, text: s.text, range: r),
               case .empty = Selection.classify(status: .success, text: "", range: nil),
-              case .empty = Selection.classify(status: .noValue, text: nil, range: nil),
-              case .empty = Selection.classify(status: .cannotComplete, text: nil, range: nil),
+              case .empty = Selection.classify(status: .success, text: "", range: NSRange(location: 1, length: 0)),
+              case .unsupported = Selection.classify(status: .cannotComplete, text: nil, range: NSRange(location: 1, length: 0)),
+              case .unsupported = Selection.classify(status: .success, text: "x", range: NSRange(location: 1, length: 0)),
+              case .unsupported = Selection.classify(status: .noValue, text: nil, range: nil),
+              case .unsupported = Selection.classify(status: .cannotComplete, text: nil, range: nil),
               case .unsupported = Selection.classify(status: .attributeUnsupported, text: nil, range: nil)
         else { return XCTFail() }
         XCTAssertEqual(captured.text, " x ")
@@ -50,17 +53,17 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(recorder.interrupted)
     }
 
-    @MainActor func testPermission() async {
+    @MainActor func testPreview() async {
         let job = Claude.begin()
         defer { Claude.end(job) }
-        let timeout = await ToolPermission().ask(job, timeout: 0.01) { _ in }
-        XCTAssertFalse(timeout)
-        let allowed = await ToolPermission().ask(job) { panel in
-            DispatchQueue.main.async { panel.allow(); panel.cancel() }
+        let timeout = await EditPreview().ask(job, timeout: 0.01) { _, _ in }
+        XCTAssertEqual(timeout, .cancel)
+        let applied = await EditPreview().ask(job) { panel, _ in
+            DispatchQueue.main.async { panel.apply(); panel.cancel() }
         }
-        XCTAssertTrue(allowed)
-        let cancelled = await ToolPermission().ask(job) { _ in Claude.cancelAgent() }
-        XCTAssertFalse(cancelled)
+        XCTAssertEqual(applied, .apply)
+        let cancelled = await EditPreview().ask(job) { _, _ in Claude.cancelAgent() }
+        XCTAssertEqual(cancelled, .cancel)
     }
 
     func testChildDeadline() async {
@@ -83,17 +86,19 @@ final class DeliveryTests: XCTestCase {
     }
 
     func testFocus() {
-        let target = Target(pid: 1, window: 2, control: 3)
+        XCTAssertNil(QuickCommands.match("what is this?", highlight: .unsupported))
+        let target = Target(pid: 1, window: 2, control: 3, bundleID: "org.editor")
         XCTAssertFalse(target.matches(.init(pid: 2)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 4)))
         XCTAssertFalse(target.matches(.init(pid: 1, window: 2, control: 5)))
-        XCTAssertTrue(target.matches(.init(pid: 1, window: 2)))
-        XCTAssertTrue(target.matches(.init(pid: 1)))
+        XCTAssertFalse(target.matches(.init(pid: 1, window: 2)))
+        XCTAssertFalse(target.matches(.init(pid: 1)))
         XCTAssertFalse(target.confirmedWindow(.init(pid: 1, window: 2, control: 3, controlUnavailable: true)))
         let redraw = Target(pid: 1, window: 2, control: 5)
-        XCTAssertTrue(target.matches(redraw) { $0 != 3 })
-        XCTAssertTrue(target.matches(redraw) { $0 != 5 })
-        XCTAssertFalse(target.matches(redraw) { _ in true })
+        XCTAssertFalse(target.matches(redraw))
+        XCTAssertFalse(Target<Int>(pid: 1, window: 2).matches(.init(pid: 1, window: 2)))
+        let limited = Target<Int>(pid: 1, window: 2, bundleID: "org.editor")
+        XCTAssertTrue(limited.matches(limited))
     }
 
     func testDelivery() {
@@ -105,7 +110,7 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(Hotkeys.isUserKey(Paster.eventTag))
         XCTAssertTrue(Hotkeys.isUserKey(nil))
         XCTAssertTrue(Hotkeys.isUserKey(0))
-        XCTAssertEqual(Delivery.send(validate: { false }, owned: { true }, inject: { XCTFail(); return true }), .copied)
+        XCTAssertEqual(Delivery.send(validate: { false }, owned: { true }, inject: { XCTFail(); return true }), .withheld)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { false }, inject: { XCTFail(); return true }), .failed)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { false }), .failed)
         XCTAssertEqual(Delivery.send(validate: { true }, owned: { true }, inject: { true }), .attempted)
