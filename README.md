@@ -109,15 +109,27 @@ Keep the original highlight in place until you decide.
 ### Snippets and other voice commands
 
 Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under
-that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the” and “my”
-are optional. The text is pasted exactly as saved, through the same checks as a dictation, and nothing is
-sent to Claude. If the window changed, it waits in Copy last result. Text with line breaks is never pasted
-into a terminal, where each line could run. Snippets are stored unencrypted in `config.json`, so keep
-passwords out of them. History records that a snippet was used, not its text.
+that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the”, “my” and
+a final “please” are optional. Numbers match however they are said or saved, so “insert room one” finds
+“room 1”. The text is pasted exactly as saved, through the same checks as a dictation, and nothing is
+sent to Claude. If the window changed, it waits in Copy last result.
+
+In a shell, a line break can run what comes before it. So text with line breaks, tabs or other control
+characters goes to Copy last result instead of a terminal, an editor with a terminal inside (VS Code,
+JetBrains, Zed and similar), a terminal on a web page that Ten4 recognizes, or a field it cannot identify.
+Ten4 knows common terminals. For any other, choose the **Terminal** profile in the menu. Technical counts too.
+
+Save up to 100 snippets, 10,000 characters each and 400 KB in all. A name can't start with “snippet”.
+They are stored unencrypted in `config.json`, so keep passwords out of them. History records that a
+snippet was used, not its text.
 
 “Note to self, …”, “scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
-and keep your words in Copy last result. A recognized command never goes to Claude, and these need the
-Ask gesture: after “Hey Claude”, Ten4 only shows a reminder. Normal dictation types all of them as text.
+and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
+turn one into something else. These commands need the Ask gesture, with or without “Hey Claude” in front.
+With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictation types all of them as text.
+
+“Hey Claude, stop”, the menu and the settings page can cancel an Ask request from the moment you release
+the keys. If its text or message was already sent, Ten4 says that it is too late.
 
 ### Returning to a prior build
 
@@ -156,7 +168,7 @@ API billing.
 | `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them) |
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
-| `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100 |
+| `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |
