@@ -359,9 +359,10 @@ enum Claude {
 
     /// Strips anything that could move `claude` off the claude.ai subscription onto API billing
     /// or another provider. CLAUDE_CODE_OAUTH_TOKEN is a subscription login, so it can stay.
-    private static func childEnvironment() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment.filter { key, _ in
-            !(key.hasPrefix("ANTHROPIC_") || key.hasPrefix("CLAUDE_CODE_USE_") || key.hasPrefix("AWS_BEARER_TOKEN"))
+    /// ORCA_ variables would make a child act as the Orca session Ten4 happened to be started from.
+    static func childEnvironment(_ inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var env = inherited.filter { key, _ in
+            !["ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_BEARER_TOKEN", "ORCA_"].contains { key.hasPrefix($0) }
         }
         let home = NSHomeDirectory()
         // Apps launched from Finder get a bare PATH; the agent's Bash tool needs the usual one.
