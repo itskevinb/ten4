@@ -106,6 +106,19 @@ again. **Copy** writes only the proposed result to the clipboard. **Cancel** or 
 minute leaves the original untouched. If verification fails, use **Copy last result**.
 Keep the original highlight in place until you decide.
 
+### Snippets and other voice commands
+
+Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under
+that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the” and “my”
+are optional. The text is pasted exactly as saved, through the same checks as a dictation, and nothing is
+sent to Claude. If the window changed, it waits in Copy last result. Text with line breaks is never pasted
+into a terminal, where each line could run. Snippets are stored unencrypted in `config.json`, so keep
+passwords out of them. History records that a snippet was used, not its text.
+
+“Note to self, …”, “scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
+and keep your words in Copy last result. A recognized command never goes to Claude, and these need the
+Ask gesture: after “Hey Claude”, Ten4 only shows a reminder. Normal dictation types all of them as text.
+
 ### Returning to a prior build
 
 Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
@@ -143,6 +156,7 @@ API billing.
 | `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them) |
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
+| `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100 |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |
