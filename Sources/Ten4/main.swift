@@ -13,8 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var settings = ConfigFile(Config.fileURL)
 
     func loadSettings(applyLogin: () -> Void) throws {
-        config = try settings.read()
+        config = try settings.read(strict: false)
         applyLogin()
+        if settings.badSnippets { hud.show("Some snippets in config.json can't be used. Your other settings are loaded. Fix the snippets and reload.", seconds: 10) }
     }
     @discardableResult private func save(_ next: Config) -> Bool {
         do {
@@ -801,6 +802,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mics: [String]
         let activeMic: String?
         let launchAtLogin: Bool
+        let revisions: [String: String]
+    }
+
+    private struct WebSaved: Encodable {
+        let config: Config
+        let revisions: [String: String]
     }
 
     /// Settings the page may change. claudePath is deliberately not here.
@@ -822,6 +829,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var removeFillers: Bool?
         var fillerWords: [String]?
         var snippets: [String: String]?
+        /// The revision of each list the page had loaded. A save replaces the whole list, so an outdated one is refused.
+        var basedOn: [String: String]?
     }
 
     private static let models = ["haiku", "sonnet", "opus"]
@@ -857,7 +866,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .json(WebState(ready: modelReady, status: statusLine.title, recording: activeMode?.rawValue,
                                agentBusy: agentBusy, agentRequest: agentRequest, config: config.forWeb, mics: mics,
                                activeMic: Recorder.inputDevice(matching: config.preferredMic)?.1,
-                               launchAtLogin: SMAppService.mainApp.status == .enabled))
+                               launchAtLogin: SMAppService.mainApp.status == .enabled, revisions: config.revisions))
             }
         case ("POST", "/api/agent/cancel"):
             let result = Claude.cancel()
@@ -876,11 +885,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let v = s.fillerWords, v.count > 50 || v.contains(where: { !Self.cleanField($0) }) {
                 return .error(400, "filler words: max 50, each under 100 characters, one line")
             }
+            if s.snippets != nil, Snippet.repeatsName(req.body) { return .error(400, "two snippets have the same name") }
             if let m = s.preferredMic, !Self.cleanField(m) { return .error(400, "bad mic name") }
             if let p = s.agentPermissionMode, !Self.permissionModes.contains(p) { return .error(400, "permission mode not allowed") }
             return Self.onMain {
                 var next = config
                 let before = config.speechModel
+                let changed = [s.replacements == nil ? nil : "replacements", s.snippets == nil ? nil : "snippets"].compactMap { $0 }
+                guard changed.allSatisfy({ s.basedOn?[$0] == config.revisions[$0] }) else {
+                    return .error(409, "this list was changed somewhere else. Copy your changes, then reload this page")
+                }
                 if let v = s.speechModel { next.speechModel = v }
                 if let v = s.outputMode { next.outputMode = v }
                 if let v = s.polishModel { next.polishModel = v }
@@ -906,7 +920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard save(next) else { return .error(500, "check config.json and reload") }
                 if before != next.speechModel { loadSpeechModel() }
                 rebuildMenu()
-                return .json(config.forWeb)
+                return .json(WebSaved(config: config.forWeb, revisions: config.revisions))
             }
         default:
             return .error(404, "not found")
@@ -1083,7 +1097,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func reloadConfig() {
         let before = config.speechModel
         do { try reloadSettings() }
-        catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
+        catch ConfigFile.Problem.snippets {
+            hud.show("Cannot reload config.json: a snippet can't be used. Keeping previous settings.", seconds: 8)
+            return
+        } catch { hud.show("Cannot reload config.json. Keeping previous settings.", seconds: 8); return }
         Log.maintain(days: config.historyDays)
         if config.speechModel != before { loadSpeechModel() }
         rebuildMenu()

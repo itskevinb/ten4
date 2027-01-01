@@ -137,7 +137,7 @@ final class WebServer: @unchecked Sendable {
 
     private func respond(_ c: NWConnection, _ r: Response) {
         let reason = [200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
-                      404: "Not Found", 502: "Bad Gateway"][r.status] ?? "Error"
+                      404: "Not Found", 409: "Conflict", 502: "Bad Gateway"][r.status] ?? "Error"
         var head = "HTTP/1.1 \(r.status) \(reason)\r\n"
         head += "Content-Type: \(r.contentType)\r\n"
         head += "Content-Length: \(r.body.count)\r\n"

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FluidAudio
 
@@ -186,7 +187,7 @@ struct Config: Codable {
 
     static var fileURL: URL { supportDir.appendingPathComponent("config.json") }
 
-    static func load() -> Config { (try? ConfigFile(fileURL).read()) ?? Config() }
+    static func load() -> Config { (try? ConfigFile(fileURL).read(strict: false)) ?? Config() }
 
     func encoded() throws -> Data {
         let enc = JSONEncoder()
@@ -219,9 +220,13 @@ struct Config: Codable {
 final class ConfigFile {
     private let url: URL
     private var original: Data?
+    /// The last read kept snippets that can't be used.
+    private(set) var badSnippets = false
+    enum Problem: Error { case snippets }
     init(_ url: URL) { self.url = url }
 
-    func read() throws -> Config {
+    /// Unusable snippets fail a strict read. Otherwise they stay in the config, where each is refused when it is asked for.
+    func read(strict: Bool = true) throws -> Config {
         let bytes: Data
         do { bytes = try Data(contentsOf: url) }
         catch CocoaError.fileReadNoSuchFile {
@@ -232,7 +237,12 @@ final class ConfigFile {
             return fresh
         }
         let config = try JSONDecoder().decode(Config.self, from: bytes)
-        original = bytes
+        let repeated = Snippet.repeatsName(bytes)
+        let bad = repeated || Snippet.problem(in: config) != nil
+        if strict && bad { throw Problem.snippets }
+        badSnippets = bad
+        // Only one of two repeated names was read, so saving would lose the other.
+        original = repeated ? nil : bytes
         return config
     }
 
@@ -245,6 +255,15 @@ final class ConfigFile {
 }
 
 extension Config {
+    /// Changes whenever the list does, wherever that happened.
+    var revisions: [String: String] {
+        ["replacements": replacements, "snippets": snippets].mapValues { list in
+            let parts = list.sorted { $0.key < $1.key }.flatMap { [$0.key, $0.value] }
+            let data = (try? JSONEncoder().encode(parts)) ?? Data()
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
     var forWeb: Config {
         var copy = self
         copy.profiles = [:]
