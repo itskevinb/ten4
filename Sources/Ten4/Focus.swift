@@ -54,6 +54,12 @@ struct ElementID: Equatable {
         return result
     }
 
+    /// xterm.js, the terminal in VS Code and most web apps, marks its input field with this class.
+    /// Chromium and WebKit pass class names on to Accessibility.
+    var isWebTerminal: Bool {
+        (attribute("AXDOMClassList") as? [String])?.contains("xterm-helper-textarea") == true
+    }
+
     static func identify(_ value: AnyObject) -> Self? {
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let child = value as! AXUIElement

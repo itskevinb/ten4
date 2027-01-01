@@ -7,16 +7,19 @@ protocol VoiceCommand {
     static var kind: String { get }
     /// True when it pastes, so it waits its turn behind earlier dictations.
     static var pastes: Bool { get }
+    /// False when only an error can come of it, such as an unknown name. An exact match in the corrected text then wins.
+    var exact: Bool { get }
     func run(_ context: CommandContext) async -> CommandReply
 }
 
 extension VoiceCommand {
     static var pastes: Bool { false }
+    var exact: Bool { true }
 }
 
 /// What a command may touch. Everything here can be faked in tests.
 struct CommandContext {
-    /// The request as recognized.
+    /// The request, with word fixes and number formatting.
     let request: String
     let config: Config
     let target: Focus
@@ -30,6 +33,8 @@ struct CommandContext {
     let confirm: @MainActor (Claude.Job, String, Review) async -> Decision
     /// Pastes exactly this text where the recording started, or holds it for Copy last result.
     let paste: (String) async -> Delivery
+    /// The focused field is a terminal inside a web page or an Electron app.
+    let webTerminal: @MainActor () -> Bool
 }
 
 struct CommandReply {
@@ -45,10 +50,23 @@ struct CommandReply {
 }
 
 enum VoiceCommands {
-    /// First match wins. Each command's wording lives in its own file.
-    static func match(_ request: String, config: Config) -> (any VoiceCommand)? {
-        let words = SpokenWords(request)
-        return ScratchThat.match(words) ?? VoiceNote.match(words)
+    /// Looks at the words as recognized, then at the same words after word fixes and number formatting.
+    static func match(_ heard: String, config: Config) -> (any VoiceCommand)? {
+        match(heard, corrected: Dictation.text(config.applyReplacements(heard), fillers: nil), config: config)
+    }
+
+    /// The recognized words decide, so a word fix can't turn one command into another or hide it.
+    static func match(_ heard: String?, corrected: String?, config: Config) -> (any VoiceCommand)? {
+        var readings = [SpokenWords]()
+        if let heard { readings.append(SpokenWords(heard, config: config)) }
+        if let corrected, corrected != heard { readings.append(SpokenWords(corrected)) }
+        let found = readings.compactMap { first($0, config) }
+        return found.first { $0.exact } ?? found.first
+    }
+
+    /// Each command's wording lives in its own file.
+    private static func first(_ words: SpokenWords, _ config: Config) -> (any VoiceCommand)? {
+        ScratchThat.match(words) ?? VoiceNote.match(words)
             ?? BotMessage.match(words, config: config) ?? Snippet.match(words, config: config)
     }
 
@@ -58,36 +76,77 @@ enum VoiceCommands {
     }
 }
 
-/// A request split into comparable words: no case, accents or punctuation. Keeps the original text
-/// after each word, so "Note to self, call Zoë" still yields "call Zoë".
+/// A request split into comparable words: no case, accents or punctuation. Fillers in front don't count.
 struct SpokenWords {
     let text: String
+    /// Number words up to ninety are digits, so "Atlas Two" and "Atlas 2" are the same.
     let words: [String]
+    private let heard: [String]
     private let ends: [String.Index]
+    /// Set for words as recognized: what follows a command still needs word fixes and number formatting.
+    private let config: Config?
 
-    init(_ text: String) {
+    init(_ text: String, config: Config? = nil) {
+        self.init(words: Self.withoutFillers(text), config: config)
+    }
+
+    private init(words text: String, config: Config? = nil) {
         self.text = text
-        var words = [String](), ends = [String.Index]()
+        self.config = config
+        var heard = [String](), ends = [String.Index]()
         var rest = text.startIndex..<text.endIndex
         while let found = text.range(of: #"[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*"#, options: .regularExpression, range: rest) {
-            words.append(text[found].replacingOccurrences(of: "’", with: "'")
+            heard.append(text[found].replacingOccurrences(of: "’", with: "'")
                 .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
             ends.append(found.upperBound)
             rest = found.upperBound..<text.endIndex
         }
-        self.words = words
+        self.heard = heard
         self.ends = ends
+        words = heard.map { SpokenNumbers.digits($0) ?? $0 }
     }
 
-    /// A configured name as it would be heard: word fixes and spoken numbers change requests too.
-    static func name(_ name: String, config: Config) -> [String] {
-        SpokenWords(Dictation.text(config.applyReplacements(name), fillers: nil)).words
+    /// "Um, scratch that" → "scratch that".
+    static func withoutFillers(_ text: String) -> String {
+        text.replacingOccurrences(of: #"^(?:\W*\b(?:u+m+|u+h+|e+r+m*|h+m+)\b(?![-'’])[\s,.…-]*)+"#, with: "",
+                                  options: [.regularExpression, .caseInsensitive])
     }
 
-    /// The original text after the first `count` words, without the punctuation that joined them.
+    /// A configured name, to compare with `words`.
+    static func name(_ name: String, config _: Config) -> [String] { SpokenWords(words: name).words }
+
+    /// A whole name with its numbers written one way: "room one" and "Room 1", "104" and "ten-four".
+    static func key(_ name: String) -> [String] {
+        let words = SpokenWords(words: name)
+        return words.key(0..<words.heard.count)
+    }
+
+    func key(_ range: Range<Int>) -> [String] {
+        let digits = { (word: String) in word.allSatisfy { $0.isASCII && $0.isNumber } }
+        let all = SpokenWords(words: SpokenNumbers.apply(heard[range].joined(separator: " "))).words
+        var out = [String](), afterNumber = false
+        for (i, word) in all.enumerated() {
+            // "one oh four"
+            let zero = afterNumber && ["oh", "o"].contains(word) && i + 1 < all.count && digits(all[i + 1])
+            let number = zero || digits(word)
+            if number && afterNumber { out[out.count - 1] += zero ? "0" : word } else { out.append(word) }
+            afterNumber = number
+        }
+        return out
+    }
+
+    /// The text after the first `count` words, without the punctuation that joined them, formatted as a dictation.
     func after(_ count: Int) -> String {
-        guard count > 0, count <= ends.count else { return text }
-        return String(text[ends[count - 1]...].drop { $0.isWhitespace || ",.:;!?-–—".contains($0) })
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var rest = text[...]
+        if count > 0, count <= ends.count { rest = text[ends[count - 1]...].drop { $0.isWhitespace || ",.:;!?-–—".contains($0) } }
+        let said = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        return config.map { Dictation.text($0.applyReplacements(said), fillers: nil) } ?? said
+    }
+
+    /// The word after the first `count` is joined on with a hyphen, as in "note to self-service users".
+    func hyphen(after count: Int) -> Bool {
+        guard count > 0, count < ends.count else { return false }
+        let rest = text[ends[count - 1]...]
+        return rest.first.map("-\u{2010}\u{2011}".contains) == true && rest.dropFirst().first.map { $0.isLetter || $0.isNumber } == true
     }
 }

@@ -9,73 +9,130 @@ struct Snippet: VoiceCommand {
     let text: String?
     /// Why nothing can be inserted. Never a guess between names.
     var problem: String?
+    var exact = true
+
+    // MARK: Which one
 
     static func match(_ spoken: SpokenWords, config: Config) -> Snippet? {
         guard let verb = spoken.words.first, ["insert", "paste"].contains(verb) else { return nil }
-        var wanted = plain(Array(spoken.words.dropFirst()))
-        var found = saved(wanted, config)
-        let explicit = wanted.first == "snippet"
-        if found.isEmpty && explicit {
-            wanted = plain(Array(wanted.dropFirst()))
-            found = saved(wanted, config)
+        var end = spoken.words.count
+        var found = saved(spoken, end, config)
+        // "please" is politeness, unless a name ends with it.
+        if found.isEmpty, end > 1, spoken.words.last == "please" {
+            end -= 1
+            found = saved(spoken, end, config)
         }
-        guard let first = found.first else {
-            guard explicit else { return nil }
-            let name = wanted.joined(separator: " ")
-            return Snippet(name: name, text: nil, problem: name.isEmpty ? "Say which snippet to insert." : "There is no snippet called “\(name)”.")
-        }
+        guard let first = found.first else { return unknown(spoken, end, config) }
         if found.count > 1 { return Snippet(name: first.key, text: nil, problem: "More than one snippet is called “\(first.key)”. Rename one in Ten4's settings.") }
-        if first.value.isEmpty { return Snippet(name: first.key, text: nil, problem: "The snippet “\(first.key)” is empty.") }
+        if let problem = textProblem(first.value) { return Snippet(name: first.key, text: nil, problem: "The snippet “\(first.key)” \(problem).") }
         return Snippet(name: first.key, text: first.value)
     }
 
-    private static func plain(_ words: [String]) -> [String] {
-        ["the", "my"].contains(words.first) ? Array(words.dropFirst()) : words
+    /// Where the name starts, after an optional "the" or "my".
+    private static func start(_ words: [String], _ index: Int) -> Int {
+        index < words.count && ["the", "my"].contains(words[index]) ? index + 1 : index
     }
 
-    private static func saved(_ wanted: [String], _ config: Config) -> [(key: String, value: String)] {
-        guard !wanted.isEmpty else { return [] }
-        return config.snippets.filter { plain(SpokenWords.name($0.key, config: config)) == wanted }.sorted { $0.key < $1.key }
+    /// Snippets whose name is exactly what was said, with or without the word "snippet" in front.
+    private static func saved(_ spoken: SpokenWords, _ end: Int, _ config: Config) -> [(key: String, value: String)] {
+        let first = start(spoken.words, 1)
+        var said = [first]
+        if first < end, spoken.words[first] == "snippet" { said.append(start(spoken.words, first + 1)) }
+        let names = said.filter { $0 < end }.map { spoken.key($0..<end) }
+        guard !names.isEmpty else { return [] }
+        return config.snippets.filter { names.contains(key($0.key)) }.sorted { $0.key < $1.key }
     }
+
+    /// "Insert snippet X" says that there is no X. "Paste the snippet into a document" is an ordinary request.
+    private static func unknown(_ spoken: SpokenWords, _ end: Int, _ config: Config) -> Snippet? {
+        let first = start(spoken.words, 1)
+        guard !config.snippets.isEmpty, first < end, spoken.words[first] == "snippet" else { return nil }
+        let name = spoken.words[min(start(spoken.words, first + 1), end)..<end]
+        guard !name.isEmpty else { return Snippet(name: "", text: nil, problem: "Say which snippet to insert.", exact: false) }
+        guard name.count <= 4, everyday.isDisjoint(with: name) else { return nil }
+        let said = name.joined(separator: " ")
+        return Snippet(name: said, text: nil, problem: "There is no snippet called “\(said)”.", exact: false)
+    }
+
+    private static let everyday: Set<String> = [
+        "into", "in", "to", "on", "onto", "at", "from", "of", "for", "with", "without", "as", "by", "about", "above", "below", "under",
+        "after", "before", "between", "inside", "here", "there", "this", "that", "these", "those", "and", "or", "then", "again", "twice", "now",
+    ]
+
+    private static func key(_ name: String) -> [String] {
+        let words = SpokenWords.key(name)
+        return Array(words[start(words, 0)...])
+    }
+
+    // MARK: Pasting
 
     func run(_ context: CommandContext) async -> CommandReply {
         guard let text else { return CommandReply(message: problem, failed: true) }
-        if Self.couldRun(text, in: context.target.bundleID, config: context.config) {
+        if let reason = await Self.risk(text, context) {
             await context.hold(text)
-            return CommandReply(message: "“\(name)” has line breaks or control characters, which could run a command in a terminal. Use Copy last result.", failed: true)
+            return CommandReply(message: "“\(name)” has line breaks or control characters, and \(reason). Use Copy last result.", failed: true)
         }
         let delivery = await context.paste(text)
-        let stopped = delivery == .withheld && context.job.cancelled
-        return CommandReply(message: delivery == .attempted ? nil : stopped ? "Cancelled. Use Copy last result for the snippet." : delivery.rawValue,
-                            failed: delivery != .attempted, delivery: delivery)
+        return CommandReply(message: delivery == .attempted ? nil : delivery.rawValue, failed: delivery != .attempted, delivery: delivery)
     }
 
-    static let terminals: Set<String> = [
-        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
-        "org.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable", "co.zeit.hyper",
+    /// Why text with line breaks or control characters can't be pasted here. In a shell they act as key presses.
+    private static func risk(_ text: String, _ context: CommandContext) async -> String? {
+        guard text.unicodeScalars.contains(where: CharacterSet.newlines.union(.controlCharacters).contains) else { return nil }
+        let apps = [context.target.bundleID, context.target.helperBundleID].compactMap { $0?.lowercased() }
+        let profiles = context.config.profiles.filter { apps.contains($0.key.lowercased()) }.compactMap { Profile(rawValue: $0.value) }
+        let shell = apps.contains { app in terminals.contains { app == $0 || app.hasPrefix($0 + ".") } }
+        if shell || profiles.contains(where: { [.terminal, .technical].contains($0) }) { return "this app can run them as commands" }
+        if await context.webTerminal() { return "a terminal could run them as commands" }
+        return context.target.control == nil ? "Ten4 can't tell which field has the cursor" : nil
+    }
+
+    /// Terminals, and editors with a terminal inside that looks the same from outside. Each entry also covers the
+    /// identifiers under it ("dev.warp" covers "dev.warp.Warp-Stable"). Lowercase.
+    private static let terminals = [
+        "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",
+        "com.github.wez.wezterm", "dev.warp", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio", "dev.commandline.waveterm",
+        "com.termius-dmg.mac", "com.termius.mac", "com.cmuxterm.app", "com.lemonmojo.royaltsx.app", "com.vandyke.securecrt",
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.visualstudio.code.oss", "com.vscodium",
+        "com.todesktop.230313mzl4w4u92", // Cursor
+        "com.exafunction.windsurf", "com.trae", "dev.kiro", "co.posit.positron", "com.rstudio", "com.google.antigravity", "com.voideditor.void",
+        "com.jetbrains", "com.google.android.studio", "dev.zed", "io.lapce", "com.panic.nova", "org.gnu.emacs", "org.vim.macvim",
+        "com.stablyai.orca",
     ]
 
-    /// A line break or control character pasted into a terminal can act as a key press.
-    static func couldRun(_ text: String, in app: String?, config: Config) -> Bool {
-        guard let app, terminals.contains(app) || config.profile(app) == .terminal else { return false }
-        return text.unicodeScalars.contains { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }
+    // MARK: Saving
+
+    /// Names and texts together, in UTF-8. Escaping can double that in a request, and the web server takes 1 MiB.
+    static let maxBytes = 400_000
+
+    private static func textProblem(_ text: String) -> String? {
+        if text.isEmpty { return "is empty" }
+        if text.count > 10_000 { return "is longer than 10,000 characters" }
+        let bad = text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) && !"\n\t".unicodeScalars.contains($0) }
+        return bad ? "has characters that can't be pasted safely" : nil
     }
 
-    /// What's wrong with the snippets a settings save would store. nil = fine.
+    /// What's wrong with these snippets. nil = fine.
     static func problem(in config: Config) -> String? {
         guard config.snippets.count <= 100 else { return "snippets: max 100" }
+        guard config.snippets.reduce(0, { $0 + $1.key.utf8.count + $1.value.utf8.count }) <= maxBytes else { return "snippets: max 400 KB together" }
         var names = Set<[String]>()
         for (name, text) in config.snippets.sorted(by: { $0.key < $1.key }) {
-            let words = plain(SpokenWords.name(name, config: config))
+            let words = key(name)
             guard name.count < 100, !name.contains(where: \.isNewline), !words.isEmpty else {
                 return "snippet names need a word you can say, on one line, under 100 characters"
             }
-            guard names.insert(words).inserted else { return "two snippets are called “\(name)”" }
-            guard !text.isEmpty, text.count <= 10_000 else { return "“\(name)” needs text, up to 10,000 characters" }
-            guard !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && !"\n\t".unicodeScalars.contains($0) }) else {
-                return "“\(name)” has characters that can't be pasted safely"
-            }
+            guard words[0] != "snippet" else { return "a snippet name can't start with “snippet”" }
+            guard names.insert(words).inserted else { return "“\(name)” sounds the same as another snippet" }
+            if let problem = textProblem(text) { return "“\(name)” \(problem)" }
         }
         return nil
+    }
+
+    /// Two names that differ only in how an accent is stored become one when Swift reads them, and a text would be lost.
+    static func repeatsName(_ json: Data) -> Bool {
+        guard let file = (try? JSONSerialization.jsonObject(with: json)) as? NSDictionary,
+              let names = (file["snippets"] as? NSDictionary)?.allKeys as? [String] else { return false }
+        return Set(names).count < names.count
     }
 }

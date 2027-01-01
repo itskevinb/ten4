@@ -68,6 +68,7 @@ final class Pipeline: @unchecked Sendable {
         }
         else { app.currentFocus = { [unowned self] in target } }
         app.snapshot = { [unowned self] _ in .selected(item) }
+        app.webTerminal = { _ in false }
         app.sendPaste = { [unowned self] text, _, valid, commit in
             if valid() {
                 guard commit() else { return .cancelled }

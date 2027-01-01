@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var focusReader = FocusReader(windowNumber: FocusReader.uniqueWindow)
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var snapshot = Selection.snapshot
+    var webTerminal: (ElementID?) -> Bool = { $0?.isWebTerminal == true }
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -373,11 +374,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `job` is set for the Ask gesture. The caller ends it, however this returns.
     private func handle(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
                         released: Date, stages: String, app: String?, target: Focus, highlight: Highlight, cfg: Config, job: Claude.Job?) async {
-        let heard: String, model: String
+        let raw: String, heard: String, model: String
         let asrStart = Date()
         do {
             let result = try await recognize(samples, rate)
             model = result.model
+            raw = result.text
             heard = target.profile == .terminal ? result.text : cfg.applyReplacements(result.text)
         } catch {
             var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
@@ -405,15 +407,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        let wake = mode == .dictate && target.profile == nil && !cfg.disableWake ? Wake.wakeRequest(text) : nil
+        // As for commands, the recognized words come first: a word fix can't hide the wake phrase.
+        let listening = mode == .dictate && target.profile == nil && !cfg.disableWake
+        let rawWake = listening ? Wake.wakeRequest(raw) : nil
+        let wake = listening ? Wake.wakeRequest(text) ?? rawWake.map { Dictation.text(cfg.applyReplacements($0), fillers: nil) } : nil
         // Stopping a local job needs no destination or provider access.
-        if let wake, Wake.isCancel(wake) {
+        if [rawWake, wake].contains(where: { $0.map { Wake.isCancel(SpokenWords.withoutFillers($0)) } == true }) {
             slot.finish()
             await MainActor.run { cancelAgent() }
             return
         }
         // These need the Ask gesture. Claude must not get them either: it has tools and would improvise.
-        if let wake, VoiceCommands.match(wake, config: cfg) != nil {
+        if let wake, VoiceCommands.match(rawWake, corrected: wake, config: cfg) != nil {
             slot.finish()
             await keep(wake, slot, "For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
             return
@@ -474,8 +479,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await MainActor.run { hud.show("Cancelled", seconds: 3) }
                 return
             }
-            if let command = VoiceCommands.match(text, config: cfg)
-                ?? Wake.wakeRequest(text).flatMap({ VoiceCommands.match($0, config: cfg) }) {
+            if let command = VoiceCommands.match(raw, corrected: text, config: cfg)
+                ?? VoiceCommands.match(Wake.wakeRequest(SpokenWords.withoutFillers(raw)), corrected: Wake.wakeRequest(text), config: cfg) {
                 await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
@@ -612,7 +617,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let delivery = await self.deliver(text, released: released, slot: slot, target: target, exact: true, job: job).0
                 if delivery != .attempted { await MainActor.run { held.text = text } }
                 return delivery
-            })
+            },
+            webTerminal: { self.webTerminal(target.control) })
         let reply = await command.run(context)
         if reply.failed { rec.claudeError = reply.message } else { rec.claudeText = reply.message }
         rec.pasted = reply.delivery.map { $0 == .attempted ? "attempted \(rec.outputMode)" : $0.rawValue }

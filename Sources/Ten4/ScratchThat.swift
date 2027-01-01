@@ -4,7 +4,7 @@ struct ScratchThat: VoiceCommand {
     static let kind = "scratch"
 
     static func match(_ spoken: SpokenWords) -> ScratchThat? {
-        spoken.words == ["scratch", "that"] ? ScratchThat() : nil
+        [["scratch", "that"], ["scratch", "that", "please"]].contains(spoken.words) ? ScratchThat() : nil
     }
 
     func run(_ context: CommandContext) async -> CommandReply {
