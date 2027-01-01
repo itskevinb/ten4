@@ -6,6 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var preview: @MainActor (Claude.Job, String) async -> Decision = { job, text in
         await EditPreview().ask(job, text: text)
     }
+    var confirm: @MainActor (Claude.Job, String, Review) async -> Decision = { job, text, review in
+        await EditPreview().ask(job, text: text, review: review)
+    }
     private var config = Config()
     lazy var settings = ConfigFile(Config.fileURL)
 
@@ -91,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self?.hud.show("Could not update history", seconds: 5) }
         }
         Log.maintain(days: config.historyDays)
+        VoiceCommands.launched(config)
         Timer.scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in
             if let self { Log.maintain(days: self.config.historyDays) }
         }
@@ -381,6 +385,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { cancelAgent() }
             return
         }
+        // These need the Ask gesture. Claude must not get them either: it has tools and would improvise.
+        if let wake, VoiceCommands.match(wake, config: cfg) != nil {
+            slot.finish()
+            await MainActor.run {
+                paster.lastResult = wake
+                hud.show("For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.", seconds: 6)
+            }
+            return
+        }
         let current = await MainActor.run { self.currentFocus() }
         let verified = target.matches(current)
         let command = mode == .agent ? text : wake
@@ -431,6 +444,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if mode == .agent {
+            if let command = VoiceCommands.match(text, config: cfg)
+                ?? Wake.wakeRequest(text).flatMap({ VoiceCommands.match($0, config: cfg) }) {
+                await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg)
+                return
+            }
             slot.finish()
             if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
                 let job = Claude.begin()
@@ -512,30 +530,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Pastes only if the app that was in front when recording started is still in front;
     /// otherwise keeps the text in memory so nothing lands in the wrong window.
     private func paste(_ text: String, rec: Record, released: Date, slot: DeliveryOrder.Slot, target: Focus, source: String) async -> Record {
+        let (result, msToPaste) = await deliver(text, released: released, slot: slot, target: target)
+        var rec = rec
+        rec.pasted = result == .attempted ? "attempted \(source)" : result.rawValue
+        if result == .attempted { rec.releaseToPasteMs = msToPaste }
+        return rec
+    }
+
+    /// `exact` leaves out the space that separates back-to-back dictations.
+    private func deliver(_ text: String, released: Date, slot: DeliveryOrder.Slot, target: Focus, exact: Bool = false,
+                         job: Claude.Job? = nil) async -> (Delivery, Int) {
         await slot.wait()
         defer { slot.finish() }
         // Two polishes can finish in reverse order. Give the first posted key a chance
         // to consume its clipboard before a queued second result replaces it.
         let remaining = await MainActor.run { 0.10 - Date().timeIntervalSince(lastPaste?.at ?? .distantPast) }
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
-        let (pasted, msToPaste) = await MainActor.run { () -> (String, Int) in
-            let out = joinedToPreviousPaste(text, target: target)
+        return await MainActor.run {
+            let out = exact ? text : joinedToPreviousPaste(text, target: target)
             let delivery = sendPaste(out, target.destinationPID) {
-                target.matches(self.currentFocus()) &&
+                job?.cancelled != true && target.matches(self.currentFocus()) &&
                     (target.inputAtStart.map { $0 == self.hotkeys.lastInput } ?? true)
             }
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
-                return (delivery.rawValue, ms(since: released))
+                return (delivery, ms(since: released))
             }
             hud.hide()
             if target.pid != nil { lastPaste = (target, Date(), out) }
-            return ("attempted \(source)", ms(since: released))
+            return (delivery, ms(since: released))
         }
+    }
+
+    /// Runs a command Ten4 handles itself and records it. Nothing here falls back to Claude.
+    private func runCommand(_ command: any VoiceCommand, request: String, rec: Record, released: Date, slot: DeliveryOrder.Slot,
+                            target: Focus, cfg: Config) async {
         var rec = rec
-        rec.pasted = pasted
-        if pasted.hasPrefix("attempted ") { rec.releaseToPasteMs = msToPaste }
-        return rec
+        rec.outputMode = type(of: command).kind
+        // A command that doesn't paste must not hold up the dictations after it, even while it waits for an answer.
+        if !type(of: command).pastes { slot.finish() }
+        let job = Claude.begin()
+        defer { Claude.end(job) }
+        let context = CommandContext(
+            request: request, config: cfg, target: target, job: job,
+            hold: { self.paster.lastResult = $0 },
+            copy: { self.paster.lastResult = $0; return self.paster.copyLast() },
+            confirm: { self.hud.hide(); return await self.confirm($0, $1, $2) },
+            paste: { await self.deliver($0, released: released, slot: slot, target: target, exact: true, job: job).0 })
+        let reply = await command.run(context)
+        if reply.failed { rec.claudeError = reply.message } else { rec.claudeText = reply.message }
+        rec.pasted = reply.delivery.map { $0 == .attempted ? "attempted \(rec.outputMode)" : $0.rawValue }
+        append(rec)
+        await MainActor.run {
+            if let message = reply.message { hud.show(message, seconds: 6) }
+            agentBusy = false
+        }
     }
 
     /// Spotify transport controls without a round trip to Claude.
@@ -733,6 +782,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var vocabulary: [String]?
         var removeFillers: Bool?
         var fillerWords: [String]?
+        var snippets: [String: String]?
     }
 
     private static let models = ["haiku", "sonnet", "opus"]
@@ -757,7 +807,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
     }
 
-    private func handleWeb(_ req: WebServer.Request) -> WebServer.Response {
+    func handleWeb(_ req: WebServer.Request) -> WebServer.Response {
 
         switch (req.method, req.path) {
         case ("GET", "/"):
@@ -810,6 +860,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let v = s.vocabulary { next.vocabulary = v.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
                 if let v = s.removeFillers { next.removeFillers = v }
                 if let v = s.fillerWords { next.fillerWords = v.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                if let v = s.snippets {
+                    next.snippets = v
+                    if let problem = Snippet.problem(in: next) { return .error(400, problem) }
+                }
                 guard save(next) else { return .error(500, "check config.json and reload") }
                 if before != next.speechModel { loadSpeechModel() }
                 rebuildMenu()
@@ -869,6 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func rebuildMenu() {
+        guard statusItem != nil else { return }
         let menu = NSMenu()
         statusLine.menu?.removeItem(statusLine) // an item can only live in one menu
         menu.addItem(statusLine)

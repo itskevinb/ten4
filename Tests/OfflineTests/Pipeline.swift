@@ -3,7 +3,7 @@ import ApplicationServices
 import AppKit
 @testable import Ten4
 
-private final class Board: Ten4.Pasteboard {
+final class Board: Ten4.Pasteboard {
     private var written = [NSPasteboardItem]()
     var changeCount = 0
     var types: [NSPasteboard.PasteboardType]? = []
@@ -34,7 +34,7 @@ private final class Board: Ten4.Pasteboard {
     }
 }
 
-private final class Screen: Feedback, @unchecked Sendable {
+final class Screen: Feedback, @unchecked Sendable {
     var messages = [String]()
     func show(_ text: String, seconds: TimeInterval?) { messages.append(text) }
     func hide() {}
@@ -42,7 +42,7 @@ private final class Screen: Feedback, @unchecked Sendable {
 
 /// Runs the production pipeline from recognition through delivery. AX handles here
 /// are opaque identities only. All focus, clipboard and child operations are fakes.
-private final class Pipeline: @unchecked Sendable {
+final class Pipeline: @unchecked Sendable {
     let app = AppDelegate()
     let screen = Screen()
     let order = DeliveryOrder()
@@ -83,6 +83,13 @@ private final class Pipeline: @unchecked Sendable {
 
     func run(_ text: String, _ selection: Highlight = .empty, slot: DeliveryOrder.Slot? = nil) async {
         await process(text, nil, target, selection, slot: slot)
+    }
+
+    /// The Ask gesture.
+    func ask(_ text: String, _ selection: Highlight = .empty, target: Focus? = nil, slot: DeliveryOrder.Slot? = nil) async {
+        app.recognize = { _, _ in (text, "fake") }
+        await app.process(.agent, slot: slot ?? order.reserve(), samples: [], rate: 16000, seconds: 1,
+                          mic: "", released: Date(), stages: "", app: "Editor", target: target ?? self.target, highlight: selection, cfg: cfg)
     }
 
     func process(_ text: String, _ name: String?, _ target: Focus, _ selection: Highlight = .empty,
