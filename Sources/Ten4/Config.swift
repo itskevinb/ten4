@@ -117,6 +117,25 @@ struct Config: Codable {
     var removeFillers: Bool = true
     /// Whole words, any case; stretched spellings ("ummm") match too.
     var fillerWords: [String] = Fillers.defaults
+    /// "Insert the office address" → saved text, pasted as is.
+    var snippets: [String: String] = [:]
+    /// Folder of an Obsidian vault for "note to self". Empty = off.
+    var notesVault: String = ""
+    /// Spoken name → Orca bot name. Empty = off.
+    var bots: [String: String] = [:]
+    /// The Orca CLI. Empty = look in the usual places.
+    var orcaPath: String = ""
+    /// Answer "what's this error?" with a picture of the front window.
+    var screenQuestions = false
+    /// Apps never pictured, by bundle identifier.
+    var screenBlockedApps: [String] = [
+        "com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password", "com.agilebits.onepassword7",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.hicknhacksoftware.MacPass", "com.lastpass.LastPass",
+        "com.lastpass.lastpassmacdesktop", "me.proton.pass.electron", "com.nordsec.nordpass", "in.sinew.Enpass-Desktop",
+        "com.keepersecurity.passwordmanager",
+    ]
+    /// Fix grammar in local dictation with Apple's on-device model.
+    var onDeviceCleanup = false
 
     init() {}
 
@@ -148,6 +167,13 @@ struct Config: Codable {
         removeFillers = try c.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? d.removeFillers
         // A null entry is skipped rather than failing the whole file.
         fillerWords = try c.decodeIfPresent([String?].self, forKey: .fillerWords).map { $0.compactMap { $0 } } ?? d.fillerWords
+        snippets = try c.decodeIfPresent([String: String].self, forKey: .snippets) ?? d.snippets
+        notesVault = try c.decodeIfPresent(String.self, forKey: .notesVault) ?? d.notesVault
+        bots = try c.decodeIfPresent([String: String].self, forKey: .bots) ?? d.bots
+        orcaPath = try c.decodeIfPresent(String.self, forKey: .orcaPath) ?? d.orcaPath
+        screenQuestions = try c.decodeIfPresent(Bool.self, forKey: .screenQuestions) ?? d.screenQuestions
+        screenBlockedApps = try c.decodeIfPresent([String].self, forKey: .screenBlockedApps) ?? d.screenBlockedApps
+        onDeviceCleanup = try c.decodeIfPresent(Bool.self, forKey: .onDeviceCleanup) ?? d.onDeviceCleanup
     }
 
     static let supportDir: URL = {
@@ -225,6 +251,10 @@ extension Config {
         copy.homeAssistantURL = ""
         copy.homeAssistantTokenFile = ""
         copy.claudePath = ""
+        copy.notesVault = ""
+        copy.bots = [:]
+        copy.orcaPath = ""
+        copy.screenBlockedApps = []
         return copy
     }
 }
