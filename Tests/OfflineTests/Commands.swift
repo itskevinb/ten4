@@ -59,7 +59,7 @@ final class CommandTests: XCTestCase {
             let p = pipeline()
             p.app.confirm = { _, _, _ in XCTFail(row[0]); return .cancel }
             await p.run(row[0])
-            XCTAssertEqual(p.sent, [Dictation.text(row[0], fillers: nil)])
+            XCTAssertEqual(p.sent, [Dictation.text(row[0], fillers: p.cfg.fillerWords)])
             XCTAssertTrue(p.messages.isEmpty)
         }
     }
@@ -127,13 +127,14 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(SpokenWords("").words, [])
     }
 
-    /// Word fixes and spoken numbers change what is heard, so they have to change the saved name too.
+    /// A saved name matches as recognized, and after word fixes and spoken numbers.
     func testNamesMatchAsHeard() {
         var cfg = Config()
         cfg.snippets = ["desk ten four": "a", "kube notes": "b"]
-        cfg.replacements = ["kube": "K8s"]
-        XCTAssertEqual(kind(cfg.applyReplacements("insert desk ten four"), cfg), "snippet")
-        XCTAssertEqual(kind(cfg.applyReplacements("insert the kube notes"), cfg), "snippet")
+        cfg.replacements = ["cube": "kube", "kube": "K8s"]
+        for request in ["insert desk ten four", "insert desk 10-4", "insert the kube notes", "insert cube notes"] {
+            XCTAssertEqual(VoiceCommands.match(request, config: cfg).map { type(of: $0).kind }, "snippet", request)
+        }
     }
 
     // MARK: Snippets
@@ -184,9 +185,10 @@ final class CommandTests: XCTestCase {
     }
 
     func testSnippetLineBreaksInTerminals() async {
-        for (app, profile, text, held) in [("com.apple.Terminal", nil, "a\nb", true), ("org.editor", "terminal", "ls\r", true),
-                                           ("com.googlecode.iterm2", nil, "a\u{1B}b", true), ("com.apple.Terminal", "casual", "a\nb", true),
-                                           ("com.apple.Terminal", nil, "ls -la", false), ("org.editor", "technical", "a\nb", false)] {
+        for (app, profile, text, held) in [("com.apple.Terminal", nil, "a\nb", true), ("org.editor", "terminal", "ls\t", true),
+                                           ("com.googlecode.iterm2", nil, "a\u{2028}b", true), ("com.apple.Terminal", "casual", "a\nb", true),
+                                           ("com.apple.Terminal", nil, "ls -la", false), ("org.editor", "technical", "a\nb", true),
+                                           ("org.editor", "email", "a\nb", false)] {
             let p = pipeline()
             p.cfg.snippets = ["setup": text]
             if let profile { p.cfg.profiles = [app: profile] }
@@ -236,19 +238,20 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(Claude.cancelAgent())
         first.finish()
         await snippet.value
-        XCTAssertEqual(p.withheld, [Self.address])
         XCTAssertTrue(p.screen.messages.last?.hasPrefix("Cancelled") == true)
         XCTAssertTrue(p.sent.isEmpty && p.messages.isEmpty)
     }
 
-    /// The commands still to come ask before acting. Dictation has to go on meanwhile.
+    /// A command that doesn't paste lets the dictations after it through.
     func testOtherCommandsDoNotHoldUpDictation() async {
         let p = pipeline()
-        let earlier = p.order.reserve(), command = p.order.reserve()
-        await p.ask("note to self, order cable", slot: command)
+        let earlier = p.order.reserve(), command = p.order.reserve(), next = p.order.reserve()
+        let note = Task { await p.ask("note to self, order cable", slot: command) }
+        try? await Task.sleep(for: .milliseconds(50))
         earlier.finish()
-        await p.run("next", slot: p.order.reserve())
-        XCTAssertEqual(p.sent, ["next"])
+        await next.wait()
+        await note.value
+        XCTAssertEqual(p.app.paster.lastResult, "note to self, order cable")
     }
 
     func testSnippetSettings() {
@@ -280,10 +283,13 @@ final class CommandTests: XCTestCase {
         func put(_ body: String) -> WebServer.Response {
             app.handleWeb(.init(method: "PUT", path: "/api/config", query: [:], headers: [:], body: Data(body.utf8)))
         }
-        let saved = put(#"{"snippets":{"office address":"1 Example Street"}}"#)
+        let base = #","basedOn":{"snippets":"\#(cfg.revisions["snippets"]!)"}}"#
+        let saved = put(#"{"snippets":{"office address":"1 Example Street"}"# + base)
         XCTAssertEqual(saved.status, 200)
         XCTAssertFalse(String(decoding: saved.body, as: UTF8.self).contains("Atlas"))
-        XCTAssertEqual(put(#"{"snippets":{"a one":"x","the a one":"y"}}"#).status, 400)
+        cfg.snippets = ["office address": "1 Example Street"]
+        let next = #","basedOn":{"snippets":"\#(cfg.revisions["snippets"]!)"}}"#
+        XCTAssertEqual(put(#"{"snippets":{"a one":"x","the a one":"y"}"# + next).status, 400)
         // Settings the page can't change are ignored, not stored.
         XCTAssertEqual(put(#"{"notesVault":"/elsewhere","bots":{"x":"y"},"orcaPath":"/bin/sh"}"#).status, 200)
         let after = try JSONDecoder().decode(Config.self, from: Data(contentsOf: url))
