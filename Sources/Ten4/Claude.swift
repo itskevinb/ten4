@@ -59,6 +59,7 @@ enum Claude {
 
     static func agent(_ job: Job, _ request: String, selection: String? = nil, app: String?, config: Config, deep: Bool,
                       transport: Transport? = nil, progress: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try job.check()
         let cap = config.maxColorTempKelvin > 0
             ? "Lights are never set cooler than \(config.maxColorTempKelvin) K (the proxy caps it). " : ""
         let homeAssistant = config.homeAssistantURL.trimmingCharacters(in: .whitespaces).isEmpty ? "" : """
@@ -172,6 +173,7 @@ enum Claude {
     /// Mutable fields are protected by agentLock.
     final class Job: @unchecked Sendable {
         fileprivate var stopped = false
+        fileprivate var committed = false
         fileprivate weak var process: Process?
         fileprivate var cancelWait: (() -> Void)?
         var cancelled: Bool { agentLock.withLock { stopped } }
@@ -179,30 +181,45 @@ enum Claude {
             agentLock.withLock { cancelWait = callback }
             if cancelled { callback() }
         }
+        /// The last look before something that can't be taken back. False = cancelled, so don't. After true, a cancel is too late.
+        func commit() -> Bool {
+            agentLock.withLock {
+                if !stopped { committed = true }
+                return !stopped
+            }
+        }
         func check() throws {
             if cancelled { throw Ten4Error.claude("cancelled") }
         }
     }
-    private static var active: Job?
+    private static var active: [Job] = []
     private static var quitting = false
     static func begin() -> Job {
         let job = Job()
-        agentLock.withLock { active = job }
+        agentLock.withLock { active.append(job) }
         return job
     }
-    static func end(_ job: Job) { agentLock.withLock { if active === job { active = nil } } }
+    static func end(_ job: Job) { agentLock.withLock { active.removeAll { $0 === job } } }
+
+    enum Cancel { case nothing, cancelled, tooLate }
+
+    /// Stops everything that can still be stopped.
+    static func cancel() -> Cancel {
+        agentLock.lock()
+        let jobs = active.filter { !$0.committed }
+        let result: Cancel = active.isEmpty ? .nothing : jobs.isEmpty ? .tooLate : .cancelled
+        jobs.forEach { $0.stopped = true }
+        let work = jobs.map { ($0.process, $0.cancelWait) }
+        agentLock.unlock()
+        for (process, cancelWait) in work {
+            cancelWait?()
+            if let process, process.isRunning { stop(process) }
+        }
+        return result
+    }
 
     @discardableResult
-    static func cancelAgent() -> Bool {
-        agentLock.lock()
-        guard let job = active else { agentLock.unlock(); return false }
-        job.stopped = true
-        let process = job.process, cancelWait = job.cancelWait
-        agentLock.unlock()
-        cancelWait?()
-        if let process, process.isRunning { stop(process) }
-        return true
-    }
+    static func cancelAgent() -> Bool { cancel() == .cancelled }
 
     /// Every `claude` this app has running (polish and agent), so quitting can stop them all.
     private static var running: [ObjectIdentifier: Process] = [:]
@@ -210,7 +227,7 @@ enum Claude {
     static func stopAll() {
         agentLock.lock()
         quitting = true
-        active?.stopped = true
+        active.forEach { $0.stopped = true }
         let procs = Array(running.values)
         agentLock.unlock()
         for proc in procs where proc.isRunning { stop(proc, immediate: true) }

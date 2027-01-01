@@ -20,10 +20,11 @@ struct CommandContext {
     let request: String
     let config: Config
     let target: Focus
-    /// Cancelled by "Hey Claude, stop" and the menu.
+    /// Cancelled by "Hey Claude, stop", the menu and the settings page. Call `commit()` right before something
+    /// that can't be taken back, and stop if it returns false.
     let job: Claude.Job
-    /// Keeps text for Copy last result.
-    let hold: @MainActor (String) -> Void
+    /// Keeps text for Copy last result. Waits for earlier dictations, which would otherwise replace it.
+    let hold: (String) async -> Void
     /// Puts text on the clipboard, only after an explicit Copy.
     let copy: @MainActor (String) -> Bool
     let confirm: @MainActor (Claude.Job, String, Review) async -> Decision

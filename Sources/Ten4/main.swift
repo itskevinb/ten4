@@ -50,7 +50,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var frontApp: String?
     private var target = Focus()
     private var highlight: Highlight = .empty
-    private var agentBusy = false { didSet { if agentBusy != oldValue { refreshChrome() } } }
+    /// Ask requests that aren't done yet, from the moment the key is released.
+    private var jobs = [Claude.Job]() { didSet { if jobs.isEmpty != oldValue.isEmpty { refreshChrome() } } }
+    private var agentBusy: Bool { !jobs.isEmpty }
+
+    func beginAsk() -> Claude.Job {
+        let job = Claude.begin()
+        jobs.append(job)
+        return job
+    }
+
+    private func endAsk(_ job: Claude.Job) {
+        Claude.end(job)
+        jobs.removeAll { $0 === job }
+    }
     /// What the running agent request is, for the busy message, menu and web page.
     private var agentRequest: String?
     private var isRecording = false
@@ -263,7 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         silenceTimer?.invalidate()
         // This recording is over as far as the hotkeys are concerned; only the mic tail is still running.
         activeMode = nil
-        if mode == .agent { agentBusy = true }
+        // From here "stop" has something to cancel.
+        let job = mode == .agent ? beginAsk() : nil
         let cfg = config, app = frontApp, target = target, highlight = highlight
         self.highlight = .empty
         // Keep the mic open a beat so the last syllable isn't clipped.
@@ -276,31 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let mic = recorder.deviceName
             setIcon(recording: false)
             if cfg.sounds { NSSound(named: "Pop")?.play() }
-            let seconds = Double(samples.count) / rate
-            if recorder.interrupted {
-                if cfg.keepFailedAudio && !samples.isEmpty { Self.saveFailedAudio(samples, rate: rate) }
-                if mode == .agent { agentBusy = false }
-                hud.show("Microphone changed or stopped. Recording interrupted. Please repeat.", seconds: 6)
-                return
-            }
-            guard seconds >= 0.3 else {
-                var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
-                               audioSeconds: seconds, sttMs: 0, localText: "")
-                r.sttError = samples.isEmpty ? "no audio from mic" : "too short"
-                append(r)
-                // An empty capture is the mic failing (not a quick tap, which still records a few buffers): say so.
-                if samples.isEmpty {
-                    hud.show("No audio from \(mic). Try again.", seconds: 3)
-                } else {
-                    hud.hide()
-                }
-                if mode == .agent { agentBusy = false }
-                return
-            }
-            hud.show("Transcribing…")
-            let slot = deliveries.reserve()
-            Task { await self.process(mode, slot: slot, samples: samples, rate: rate, seconds: seconds, mic: mic,
-                                      released: released, stages: stages, app: app, target: target, highlight: highlight, cfg: cfg) }
+            recorded(mode, samples: samples, rate: rate, mic: mic, interrupted: recorder.interrupted, released: released, stages: stages,
+                     app: app, target: target, highlight: highlight, cfg: cfg, job: job)
         }
         pendingStop = work
         // Up to 150 ms, but stop early once a buffer recorded after the release shows the mic already
@@ -314,6 +305,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         poll()
+    }
+
+    /// What happens to a finished recording. Returns the work it started, if there was something to recognize.
+    @discardableResult
+    func recorded(_ mode: Mode, samples: [Float], rate: Double, mic: String, interrupted: Bool, released: Date, stages: String,
+                  app: String?, target: Focus, highlight: Highlight, cfg: Config, job: Claude.Job?) -> Task<Void, Never>? {
+        let seconds = Double(samples.count) / rate
+        if interrupted {
+            if cfg.keepFailedAudio && !samples.isEmpty { Self.saveFailedAudio(samples, rate: rate) }
+            if let job { endAsk(job) }
+            hud.show("Microphone changed or stopped. Recording interrupted. Please repeat.", seconds: 6)
+            return nil
+        }
+        guard seconds >= 0.3 else {
+            var r = Record(mode: mode, outputMode: cfg.outputMode.rawValue, app: app, mic: mic,
+                           audioSeconds: seconds, sttMs: 0, localText: "")
+            r.sttError = samples.isEmpty ? "no audio from mic" : "too short"
+            append(r)
+            // An empty capture is the mic failing (not a quick tap, which still records a few buffers): say so.
+            if samples.isEmpty {
+                hud.show("No audio from \(mic). Try again.", seconds: 3)
+            } else {
+                hud.hide()
+            }
+            if let job { endAsk(job) }
+            return nil
+        }
+        hud.show("Transcribing…")
+        let slot = deliveries.reserve()
+        return Task { await self.process(mode, slot: slot, samples: samples, rate: rate, seconds: seconds, mic: mic,
+                                         released: released, stages: stages, app: app, target: target, highlight: highlight, cfg: cfg, job: job) }
     }
 
     private func watchForSilence(_ mode: Mode) {
@@ -338,8 +360,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func process(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
-                         released: Date, stages: String, app: String?, target: Focus, highlight: Highlight, cfg: Config) async {
+                         released: Date, stages: String, app: String?, target: Focus, highlight: Highlight, cfg: Config,
+                         job: Claude.Job? = nil) async {
         defer { slot.finish() }
+        var job = job
+        if mode == .agent, job == nil { job = await MainActor.run { beginAsk() } }
+        await handle(mode, slot: slot, samples: samples, rate: rate, seconds: seconds, mic: mic, released: released, stages: stages,
+                     app: app, target: target, highlight: highlight, cfg: cfg, job: job)
+        if let job { await MainActor.run { endAsk(job) } }
+    }
+
+    /// `job` is set for the Ask gesture. The caller ends it, however this returns.
+    private func handle(_ mode: Mode, slot: DeliveryOrder.Slot, samples: [Float], rate: Double, seconds: Double, mic: String,
+                        released: Date, stages: String, app: String?, target: Focus, highlight: Highlight, cfg: Config, job: Claude.Job?) async {
         let heard: String, model: String
         let asrStart = Date()
         do {
@@ -352,10 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             r.sttError = "\(error)"
             append(r)
             if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
-            await MainActor.run {
-                hud.show(error.localizedDescription, seconds: 3)
-                if mode == .agent { agentBusy = false }
-            }
+            await MainActor.run { hud.show(error.localizedDescription, seconds: 3) }
             return
         }
         // Requests and the Claude polish get the words as heard; only what's pasted loses its filler words.
@@ -370,10 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             r.sttError = "empty transcript"
             append(r)
             if cfg.keepFailedAudio { Self.saveFailedAudio(samples, rate: rate) }
-            await MainActor.run {
-                hud.hide()
-                if mode == .agent { agentBusy = false }
-            }
+            await MainActor.run { hud.hide() }
             return
         }
 
@@ -388,10 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // These need the Ask gesture. Claude must not get them either: it has tools and would improvise.
         if let wake, VoiceCommands.match(wake, config: cfg) != nil {
             slot.finish()
-            await MainActor.run {
-                paster.lastResult = wake
-                hud.show("For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.", seconds: 6)
-            }
+            await keep(wake, slot, "For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
             return
         }
         let current = await MainActor.run { self.currentFocus() }
@@ -413,16 +437,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
-            let busy = await MainActor.run { () -> Bool in
-                if agentBusy { return true }
-                agentBusy = request.isEmpty ? false : true
-                return false
+            let started = await MainActor.run { () -> Claude.Job? in
+                if agentBusy { showBusy(); return nil }
+                if request.isEmpty { hud.show("Say “Hey Claude” and the request in one go", seconds: 3); return nil }
+                return beginAsk()
             }
-            if busy { await MainActor.run { showBusy() }; return }
-            if request.isEmpty { await MainActor.run { hud.show("Say “Hey Claude” and the request in one go", seconds: 3) }; return }
+            guard let job = started else { return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: commandApp, mic: mic,
                              audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
-            await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
+            await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
+            await MainActor.run { endAsk(job) }
             return
         }
 
@@ -443,38 +467,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if mode == .agent {
+        if let job {
+            guard !job.cancelled else {
+                rec.claudeError = "cancelled"
+                append(rec)
+                await MainActor.run { hud.show("Cancelled", seconds: 3) }
+                return
+            }
             if let command = VoiceCommands.match(text, config: cfg)
                 ?? Wake.wakeRequest(text).flatMap({ VoiceCommands.match($0, config: cfg) }) {
-                await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg)
+                await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
             slot.finish()
             if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
-                let job = Claude.begin()
-                defer { Claude.end(job) }
                 if verified, case .selected(let item) = highlight, !item.tooLong {
-                    _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, job: job)
+                    _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, slot: slot, job: job)
                 } else {
-                    await MainActor.run {
-                        paster.lastResult = text
-                        hud.show("Select up to 20,000 characters in the original editor. Request in Copy last result.", seconds: 6)
-                    }
+                    await keep(text, slot, "Select up to 20,000 characters in the original editor. Request in Copy last result.")
                 }
-                await MainActor.run { agentBusy = false }
             } else if !verified && !independent {
-                await MainActor.run {
-                    agentBusy = false
-                    paster.lastResult = text
-                    hud.show("Cannot verify the original target. Nothing sent. Use Copy last result.", seconds: 6)
-                }
+                await keep(text, slot, "Cannot verify the original target. Nothing sent. Use Copy last result.")
             } else if QuickCommands.match(text, highlight: highlight) != nil {
-                await MainActor.run { agentBusy = false }
-                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model)
-            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) {
-                await MainActor.run { agentBusy = false }
+                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
+            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
+                return
             } else {
-                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec)
+                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             }
             return
         }
@@ -508,6 +527,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             rec.claudeMs = ms(since: t0)
             append(rec)
+        }
+    }
+
+    /// Puts text in Copy last result and says so, in one step. Earlier dictations go first, or a slow one
+    /// would replace the text after the message.
+    private func keep(_ text: String, _ slot: DeliveryOrder.Slot, _ message: String, seconds: Double = 6) async {
+        await slot.wait()
+        await MainActor.run {
+            paster.lastResult = text
+            hud.show(message, seconds: seconds)
         }
     }
 
@@ -548,10 +577,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         return await MainActor.run {
             let out = exact ? text : joinedToPreviousPaste(text, target: target)
-            let delivery = sendPaste(out, target.destinationPID) {
-                job?.cancelled != true && target.matches(self.currentFocus()) &&
+            let delivery = sendPaste(out, target.destinationPID, {
+                target.matches(self.currentFocus()) &&
                     (target.inputAtStart.map { $0 == self.hotkeys.lastInput } ?? true)
-            }
+            }, { job?.commit() ?? true })
             guard delivery == .attempted else {
                 hud.show(delivery.rawValue, seconds: 5)
                 return (delivery, ms(since: released))
@@ -564,36 +593,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Runs a command Ten4 handles itself and records it. Nothing here falls back to Claude.
     private func runCommand(_ command: any VoiceCommand, request: String, rec: Record, released: Date, slot: DeliveryOrder.Slot,
-                            target: Focus, cfg: Config) async {
+                            target: Focus, cfg: Config, job: Claude.Job) async {
         var rec = rec
         rec.outputMode = type(of: command).kind
         // A command that doesn't paste must not hold up the dictations after it, even while it waits for an answer.
         if !type(of: command).pastes { slot.finish() }
-        let job = Claude.begin()
-        defer { Claude.end(job) }
+        final class Held { var text: String? }
+        let held = Held()
         let context = CommandContext(
             request: request, config: cfg, target: target, job: job,
-            hold: { self.paster.lastResult = $0 },
+            hold: { text in
+                await slot.wait()
+                await MainActor.run { held.text = text; self.paster.lastResult = text }
+            },
             copy: { self.paster.lastResult = $0; return self.paster.copyLast() },
             confirm: { self.hud.hide(); return await self.confirm($0, $1, $2) },
-            paste: { await self.deliver($0, released: released, slot: slot, target: target, exact: true, job: job).0 })
+            paste: { text in
+                let delivery = await self.deliver(text, released: released, slot: slot, target: target, exact: true, job: job).0
+                if delivery != .attempted { await MainActor.run { held.text = text } }
+                return delivery
+            })
         let reply = await command.run(context)
         if reply.failed { rec.claudeError = reply.message } else { rec.claudeText = reply.message }
         rec.pasted = reply.delivery.map { $0 == .attempted ? "attempted \(rec.outputMode)" : $0.rawValue }
         append(rec)
         await MainActor.run {
-            if let message = reply.message { hud.show(message, seconds: 6) }
-            agentBusy = false
+            guard let message = reply.message else { return }
+            // Together with the message, in case a later dictation finished in between.
+            if let text = held.text { paster.lastResult = text }
+            hud.show(message, seconds: 6)
         }
     }
 
     /// Spotify transport controls without a round trip to Claude.
-    private func runQuick(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String) async {
+    private func runQuick(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String, job: Claude.Job? = nil) async {
         guard let command = QuickCommands.match(request) else { return }
         var rec = Record(mode: .agent, outputMode: "quick command", app: app, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
         do {
+            guard job?.commit() != false else { throw Ten4Error.claude("Cancelled") }
             let msg = try await performQuick(command)
             rec.claudeText = msg
             await MainActor.run { hud.show(msg, seconds: 3) }
@@ -606,16 +645,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Light commands straight to Home Assistant. Returns false if the request isn't one.
-    private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String) async -> Bool {
+    private func runHomeAssistant(_ request: String, app: String?, mic: String, seconds: Double, sttMs: Int, model: String, job: Claude.Job? = nil) async -> Bool {
         let ha = await MainActor.run { homeAssistant }
         await ha.refreshIfStale()
         guard await MainActor.run(body: { homeAssistant === ha }), let command = ha.match(request) else { return false }
         var rec = Record(mode: .agent, outputMode: "home assistant", app: app, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
         let t0 = Date()
-        // Confirm as soon as the command is sent; the call waits on the slowest light (cloud bulbs, up to ~3 s).
-        await MainActor.run { hud.show(command.label, seconds: 3) }
         do {
+            guard job?.commit() != false else { throw Ten4Error.claude("Cancelled") }
+            // Confirm as soon as the command is sent; the call waits on the slowest light (cloud bulbs, up to ~3 s).
+            await MainActor.run { hud.show(command.label, seconds: 3) }
             rec.claudeText = try await ha.run(command)
         } catch {
             rec.claudeError = error.localizedDescription
@@ -626,14 +666,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private func runAgent(_ request: String, app: String?, target: Focus, highlight captured: Highlight, cfg: Config, rec: Record) async {
+    private func runAgent(_ request: String, app: String?, target: Focus, highlight captured: Highlight, cfg: Config, rec: Record,
+                          slot: DeliveryOrder.Slot, job: Claude.Job) async {
         var rec = rec
         let highlight: Selection?
         let scope = Selection.scope(request)
-        @MainActor func unavailable(_ reason: String) {
-            agentBusy = false
-            paster.lastResult = request
-            hud.show(reason + " Nothing sent. Request in Copy last result.", seconds: 7)
+        func unavailable(_ reason: String) async {
+            await keep(request, slot, reason + " Nothing sent. Request in Copy last result.", seconds: 7)
         }
         if scope != .none {
             switch captured {
@@ -661,8 +700,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         var agentConfig = cfg
         if await MainActor.run(body: { webServer?.ready != true }) { agentConfig.homeAssistantURL = "" }
-        let job = Claude.begin()
-        defer { Claude.end(job) }
         let selection = highlight?.text
         let banner = selection == nil ? "Claude" : "Claude · Sending selected text"
         rec.selectionChars = selection?.count
@@ -695,14 +732,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if reply.uppercased().hasPrefix(Claude.replaceMarker) {
                 guard !final.isEmpty else { throw Ten4Error.claude("empty edit") }
                 if let highlight, scope.canReplace {
-                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, job: job)
+                    rec.pasted = await replaceSelection(with: final, target: target, selection: highlight, slot: slot, job: job)
                 } else {
-                    rec.pasted = await MainActor.run {
-                        paster.lastResult = final
-                        let message = "No verified edit request. Use Copy last result for the suggestion."
-                        hud.show(message, seconds: 6)
-                        return message
-                    }
+                    let message = "No verified edit request. Use Copy last result for the suggestion."
+                    await keep(final, slot, message)
+                    rec.pasted = message
                 }
             } else {
                 let words = final.split(separator: " ").count
@@ -714,10 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         rec.claudeMs = ms(since: t0)
         append(rec)
-        await MainActor.run {
-            agentRequest = nil
-            agentBusy = false
-        }
+        await MainActor.run { agentRequest = nil }
     }
 
     @MainActor private func verifiedSelection(_ selection: Selection, target: Focus, readOnly: Bool = false) -> Bool {
@@ -731,20 +762,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return selection.unchanged(current)
     }
 
-    @MainActor private func replaceSelection(with text: String, target: Focus, selection: Selection, job: Claude.Job) async -> String {
-        hud.hide()
+    private func replaceSelection(with text: String, target: Focus, selection: Selection, slot: DeliveryOrder.Slot, job: Claude.Job) async -> String {
+        await MainActor.run { hud.hide() }
         let choice = await preview(job, text)
         guard !job.cancelled, choice != .cancel else { return "Cancelled" }
         if choice == .copy {
-            paster.lastResult = text
-            let message = paster.copyLast() ? "Copied" : Delivery.failed.rawValue
-            hud.show(message, seconds: 4)
-            return message
+            return await MainActor.run {
+                paster.lastResult = text
+                let message = paster.copyLast() ? "Copied" : Delivery.failed.rawValue
+                hud.show(message, seconds: 4)
+                return message
+            }
         }
-        let result = sendPaste(text, target.destinationPID) {
-            !job.cancelled && self.verifiedSelection(selection, target: target)
+        let result = await MainActor.run {
+            sendPaste(text, target.destinationPID, { self.verifiedSelection(selection, target: target) }, { job.commit() })
         }
-        hud.show(result == .attempted ? "Sent paste" : result.rawValue, seconds: 5)
+        if result == .attempted { await MainActor.run { hud.show("Sent paste", seconds: 5) } } else { await keep(text, slot, result.rawValue, seconds: 5) }
         return result.rawValue
     }
 
@@ -821,8 +854,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                launchAtLogin: SMAppService.mainApp.status == .enabled))
             }
         case ("POST", "/api/agent/cancel"):
-            let cancelled = Claude.cancelAgent()
-            return .json(["cancelled": cancelled])
+            let result = Claude.cancel()
+            return .json(["cancelled": result == .cancelled, "late": result == .tooLate])
         case ("PUT", "/api/config"):
             guard let s = try? JSONDecoder().decode(WebSettings.self, from: req.body) else { return .error(400, "bad JSON") }
             if let m = s.polishModel, !Self.models.contains(m) { return .error(400, "unknown polish model") }
@@ -919,7 +952,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cancelAgent() {
-        hud.show(Claude.cancelAgent() ? "Cancelled the Claude request" : "Claude isn't working on anything", seconds: 3)
+        switch Claude.cancel() {
+        case .cancelled: hud.show("Cancelled the Claude request", seconds: 3)
+        case .tooLate: hud.show("Too late to cancel. It was already sent or pasted.", seconds: 5)
+        case .nothing: hud.show("Claude isn't working on anything", seconds: 3)
+        }
     }
 
     private func rebuildMenu() {
