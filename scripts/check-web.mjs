@@ -407,6 +407,44 @@ for (const [text, heard, reason] of [
     assert.equal(p.$("#reps").rows[2].fields[1].value, right);
   }
 }
+for (const edited of [false, true]) {
+  // Two tabs: a card save that waits behind a slow save can't erase a fix the other tab saved meanwhile.
+  const b = await fixing(["Restart the cube."], { fixes: { base: "B" }, heard: "cube", should: "Kube" });
+  const a = openPage(b.server), row = () => a.$("#reps").rows[0].fields[1];
+  await settle();
+  const release = b.slow();
+  a.run('save({ outputMode: "compare" })');
+  await settle();
+  if (edited) { row().value = "draft"; a.$("#reps").fire("input"); }
+  a.$("#saveReps").fire("click");
+  b.server.slow = null; // only that first save is slow
+  await b.submit();
+  assert.deepEqual(b.server.config.replacements, { base: "B", cube: "Kube" });
+  await a.run("pollState()");
+  await release();
+  assert.deepEqual(b.server.config.replacements, { base: "B", cube: "Kube" });
+  assert.equal(row().value, edited ? "draft" : "B");
+}
+{
+  // The form and the card share one list: a draft made from an older version is refused in the form too, and
+  // after a fix the card goes on from the new version.
+  const p = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  const edit = text => { p.$("#reps").rows[0].fields[1].value = text; p.$("#reps").fire("input"); };
+  edit("draft");
+  p.server.config.replacements = { a: "1", other: "tab" };
+  await p.run("pollState()");
+  await p.press({ act: "saveCard" });
+  assert.deepEqual(p.server.config.replacements, { a: "1", other: "tab" });
+  assert.ok(p.notes().includes("changed somewhere else") && p.notes().includes("unsaved edits"), p.notes());
+  assert.equal(p.$("#reps").rows[0].fields[1].value, "draft");
+  const q = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  await q.submit();
+  q.$("#reps").rows[0].fields[1].value = "2";
+  q.$("#reps").fire("input");
+  q.$("#saveReps").fire("click");
+  await settle();
+  assert.deepEqual(q.server.config.replacements, { a: "2", cube: "Kube" });
+}
 {
   // New history waits while the form is open.
   const p = await fixing(["Restart the cube."], { heard: "cube", should: "Kube" });
