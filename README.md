@@ -43,7 +43,7 @@ the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned 
   Fix the file and reload before saving again. The menu link works once for one minute. History
   starts with the latest 2,000 entries. Loading older entries extends search and statistics.
 - To fix a word Ten4 keeps getting wrong, select it in the history on the settings page and press **Fix this word**.
-  You see which loaded dictations the fix would have changed before you save it, and you can undo it right after.
+  Before you save it you see an estimate of the loaded dictations it would have changed. You can undo it right after.
 
 Ten4 checks the original process, window and available field before touching the clipboard
 and again before sending paste to that process. If Accessibility lacks window data, a single

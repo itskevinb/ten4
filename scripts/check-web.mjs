@@ -51,6 +51,7 @@ function fakeServer(config, rows = []) {
     get revisions() { return { replacements: JSON.stringify(server.config.replacements), snippets: JSON.stringify(server.config.snippets) }; },
     async answer(path, opts) {
       if (path.startsWith("/api/history")) return [200, { rows, size: rows.length, before: 0, fileID: "" }];
+      if (path === "/api/state" && server.offline) return [500, { error: "offline" }];
       if (path === "/api/state") {
         const state = { config: server.config, revisions: server.revisions, mics: [], ready: true, status: "" };
         await server.hold;
@@ -61,6 +62,7 @@ function fakeServer(config, rows = []) {
       await server.slow;
       if (basedOn && Object.keys(basedOn).some(k => basedOn[k] !== server.revisions[k])) return [409, { error: "changed somewhere else" }];
       server.config = { ...server.config, ...changes };
+      if (server.lost) throw new Error("no answer");
       return [200, { ...server.config, config: server.config, revisions: server.revisions }];
     },
   };
@@ -222,8 +224,8 @@ async function fixing(texts, { fixes = {}, heard = "", should = "", at = 0 } = {
   const server = fakeServer({ replacements: fixes }, texts.map(t => typeof t === "string" ? spoken(t) : t));
   const page = openPage(server);
   await settle();
-  page.$("#saveReps").click = () => page.$("#saveReps").fire("click");
   page.server = server;
+  page.slow = () => { let go; server.slow = new Promise(r => { go = r; }); return async () => { server.slow = null; go(); await settle(); }; };
   page.type = (heard, should) => { [page.$("#fixHeard").value, page.$("#fixShould").value] = [heard, should]; page.$("#fixForm").fire("input"); };
   page.submit = async () => { if (!page.$("#fixSave").disabled) page.$("#fixForm").fire("submit"); await settle(); };
   page.press = async dataset => { page.$("#fixDialog").fire("click", { dataset }); await settle(); };
@@ -238,7 +240,8 @@ async function fixing(texts, { fixes = {}, heard = "", should = "", at = 0 } = {
   const fixes = { existing: "Keep", __proto__x: "1" };
   const p = await fixing(["Restart the cube now.", "The CUBE is up.", "Two cubes.", "Nothing here.", spoken("", { sttError: "too short" })],
     { fixes, heard: "cube", should: "Kube" });
-  assert.ok(p.notes().includes("Would have changed 2 of 4 loaded dictations"), p.notes());
+  assert.ok(p.notes().includes("would have changed 2 of 4 loaded dictations"), p.notes());
+  assert.ok(/estimate from saved text/i.test(p.notes()) && p.notes().includes("Terminal"), p.notes());
   assert.ok(p.$("#fixNotes").html.includes("The <del>CUBE</del> <ins>Kube</ins> is up."), p.$("#fixNotes").html);
   await p.submit();
   assert.deepEqual(p.server.config.replacements, { ...fixes, cube: "Kube" });
@@ -271,10 +274,7 @@ for (const [text, heard, should, reason, fixes] of [
   ["Restart the cube.", "cube", " ", "Type what it should have been"],
   ["Restart the cube.", "cube", "cube", "already"],
   ["Restart the Kube.", "kube", "Kube", "already"],
-  ["Call room 12 now.", "room 12", "Room B", "numbers"],
-  ["Well, cube it.", "well, cube", "Kube", "punctuation"],
-  ["The comma here.", "comma", "Kama", "punctuation"],
-  ["Please restart the old cube.", "please restart the old cube", "x", "four words"],
+  ["Restart the cube.", "cube", "👩\u200d💻", "invisible"],
   ["Restart the cube.", "cub", "Kube", "isn't in this dictation"],
   ["Use c++ here.", "c++", "C", "isn't in this dictation"],
   ["Restart the cube.", "Cube", "Kube", "already becomes “K8s”", { cube: "K8s" }],
@@ -288,10 +288,140 @@ for (const [text, heard, should, reason, fixes] of [
   await p.submit();
   assert.deepEqual(p.server.puts, []);
 }
+// What recognition may write differently can still be fixed, with a second click.
+for (const [text, heard, reason] of [
+  ["We sell B2B tools.", "B2B", "numbers and punctuation"],
+  ["Well, cube it.", "Well, cube", "numbers and punctuation"],
+  ["Use a comma here.", "comma", "numbers and punctuation"],
+  ["Paint the red green blue cube.", "the red green blue cube", "long phrase"],
+]) {
+  const p = await fixing([text], { heard, should: "Kube" });
+  assert.ok(p.notes().includes(reason) && p.notes().includes("may not match"), p.notes());
+  await p.submit();
+  assert.deepEqual(p.server.puts, [], heard);
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { [heard]: "Kube" });
+}
+{
+  // The fix is about the place that was selected, even where another fix wins or the word comes twice.
+  const at = (text, heard, nth, should, fixes) => {
+    const server = fakeServer({ replacements: fixes ?? {} }, [spoken(text)]), page = openPage(server);
+    return settle().then(() => {
+      page.run(`openFix(history[0], ${JSON.stringify({ heard, nth })})`);
+      page.$("#fixShould").value = should;
+      page.$("#fixForm").fire("input");
+      return { page, html: page.$("#fixNotes").html };
+    });
+  };
+  const fixes = { "claude code": "Claude Code" };
+  const covered = await at("Claude Code then code", "Code", 0, "Kode", fixes);
+  assert.ok(covered.html.includes("“claude code” already becomes"), covered.html);
+  assert.equal(covered.page.$("#fixSave").disabled, true);
+  assert.ok((await at("Claude Code then code", "code", 1, "Kode", fixes)).html.includes("then <del>code</del> <ins>Kode</ins>"));
+  const second = await at("use their work then their plan", "their", 1, "there");
+  assert.ok(second.html.includes("use their work then <del>their</del> <ins>there</ins> plan"), second.html);
+  second.page.$("#fixDialog").fire("click", { dataset: { act: "longer", i: "1" } });
+  assert.ok(second.page.$("#fixNotes").html.includes("then <del>their plan</del> <ins>there plan</ins>"), second.page.$("#fixNotes").html);
+}
+{
+  // Ordinary speech and every word of a spoken command need a second click, on their own or together.
+  for (const heard of ["skip", "skip it", "a lot of", "stop the music", "bullet points", "hey"]) {
+    const p = await fixing([heard + " Atlas"], { heard, should: "Kube" });
+    assert.ok(p.notes().includes("everyday speech"), heard + ": " + p.notes());
+    await p.submit();
+    assert.deepEqual(p.server.puts, [], heard);
+  }
+  const swift = name => readFileSync(new URL(`../Sources/Ten4/${name}.swift`, import.meta.url), "utf8");
+  const between = (text, from, to) => { const a = text.indexOf(from), b = text.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return text.slice(a, b); };
+  const patterns = [
+    ...between(swift("QuickCommands"), "private static let rules", "static func run").match(/#".*?"#/g), // the rest is labels and AppleScript
+    between(swift("HomeAssistant"), "private static let colors", "static func hasDecimal"),
+    between(swift("Selection"), "case bullets", "static func"),
+    between(swift("Wake"), "cancelRegex = ", "static func isCancel"),
+    between(swift("ScratchThat"), "[[", "contains"), between(swift("VoiceNote"), "starts(with:", ") ?"),
+    between(swift("Snippets"), "guard let verb", ".contains"), between(swift("BotMessage"), "guard let verb", ".contains"),
+  ].join("\n").replace(/\/\/.*/g, "");
+  const spokenWords = new Set([...patterns.matchAll(/"([^"\n]*)"/g)].flatMap(m => m[1].replace(/\\./g, " ").match(/[a-z]{2,}/g) ?? []));
+  assert.ok(spokenWords.has("skip") && spokenWords.has("bullet") && spokenWords.has("turquoise") && spokenWords.has("weather"), [...spokenWords].join(" "));
+  assert.deepEqual([...spokenWords].filter(w => !matcher.run(`isCommon(${JSON.stringify(w)})`)), []);
+}
+{
+  // While a save runs, the form is frozen and can't be closed.
+  const p = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  let release = p.slow();
+  await p.submit();
+  assert.equal(p.$("#fixFrame").disabled, true);
+  assert.ok(p.notes().includes("Saving…"), p.notes());
+  await p.press({ act: "close" });
+  assert.equal(p.$("#fixDialog").open, true);
+  let kept = false;
+  p.$("#fixDialog").fire("cancel", null, { preventDefault() { kept = true; } });
+  assert.ok(kept);
+  p.$("#fixDialog").close(); // a browser may close it anyway
+  assert.equal(p.$("#fixDialog").open, true);
+  // Ten4 saves it, but the page lost sight of Ten4 meanwhile.
+  p.server.offline = true;
+  await p.run("pollState()");
+  await release();
+  assert.ok(p.notes().includes("Saved."), p.notes());
+  assert.equal(p.$("#fixFrame").disabled, false);
+  p.server.offline = false;
+  await p.run("pollState()");
+  await p.press({ act: "undo" });
+  assert.deepEqual(p.server.config.replacements, { a: "1" });
+}
+{
+  // The answer got lost: say so, and say what the list has now.
+  const p = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  p.server.lost = true;
+  await p.submit();
+  assert.ok(p.notes().includes("isn't clear") && p.notes().includes("now has “cube” → “Kube”"), p.notes());
+  assert.ok(!p.notes().includes("Not saved"), p.notes());
+  p.server.lost = false;
+  await p.press({ act: "undo" });
+  assert.deepEqual(p.server.config.replacements, { a: "1" });
+  const q = await fixing(["Restart the cube."], { heard: "cube", should: "Kube" });
+  const answer = q.server.answer;
+  q.server.answer = async (path, opts) => { if (opts?.method === "PUT") throw new Error("no answer"); return answer(path, opts); };
+  await q.submit();
+  assert.ok(q.notes().includes("isn't clear") && q.notes().includes("now has no fix for “cube”"), q.notes());
+  q.server.answer = answer;
+  await q.submit();
+  assert.deepEqual(q.server.config.replacements, { cube: "Kube" });
+}
+{
+  // A card row that can't be saved stops the save, here and in the card, and the draft stays.
+  for (const [left, right, reason] of [["", "orphan", "“orphan” has no"], ["a", "2", "“a” is on the left twice"], ["cafe\u0301", "x", "twice"]]) {
+    const p = await fixing(["Restart the cube."], { fixes: { a: "1", "caf\u00e9": "2" }, heard: "cube", should: "Kube" });
+    p.$("#addRep").fire("click");
+    p.$("#addRep").fire("click"); // an empty row is fine
+    [p.$("#reps").rows[2].fields[0].value, p.$("#reps").rows[2].fields[1].value] = [left, right];
+    p.$("#fixForm").fire("input");
+    await p.press({ act: "saveCard" });
+    assert.ok(p.notes().includes(reason), p.notes());
+    assert.ok(p.$("#fixNotes").html.includes('data-act="card"'));
+    p.$("#saveReps").fire("click");
+    await settle();
+    assert.ok(p.toasts.at(-1).includes(reason), p.toasts.at(-1));
+    assert.deepEqual(p.server.puts, []);
+    assert.equal(p.$("#reps").rows[2].fields[1].value, right);
+  }
+}
+{
+  // New history waits while the form is open.
+  const p = await fixing(["Restart the cube."], { heard: "cube", should: "Kube" });
+  const rows = [spoken("New cube."), spoken("Restart the cube.")];
+  p.server.answer = (answer => (path, opts) => path.startsWith("/api/history") ? [200, { rows, size: 2, before: 0, fileID: "" }] : answer(path, opts))(p.server.answer);
+  await p.run("pollHistory()");
+  assert.equal(p.run("history.length"), 1);
+  await p.press({ act: "close" });
+  await p.run("pollHistory()");
+  assert.equal(p.run("history[0].localText"), "New cube.");
+}
 {
   // A common word needs a second click, and a longer phrase is offered.
   const p = await fixing(["Restart their now."], { heard: "their", should: "there" });
-  assert.ok(p.notes().includes("common word"), p.notes());
+  assert.ok(p.notes().includes("everyday speech"), p.notes());
   await p.submit();
   assert.deepEqual(p.server.puts, []);
   p.type("their", "they're"); // another fix starts over
@@ -301,18 +431,22 @@ for (const [text, heard, should, reason, fixes] of [
   assert.deepEqual([p.$("#fixHeard").value, p.$("#fixShould").value], ["Restart their", "Restart they're"]);
   p.type("their", "there");
   await p.submit();
+  p.type("their", "ther"); // typing takes the first click back, even when the same words return
+  p.type("their", "there");
+  await p.submit();
+  assert.deepEqual(p.server.puts, []);
   await p.submit();
   assert.deepEqual(p.server.config.replacements, { their: "there" });
 }
 {
-  // So does a word in more than three other dictations, right or wrong there.
-  const others = n => ["Ask atlas.", ...Array(n).fill("Atlas is here.")];
+  // So does a word the fix would change in more than three other dictations.
+  const others = n => ["Ask atlas.", ...Array(n).fill("The atlas is here."), ...Array(9).fill("Atlas is right.")];
   const few = await fixing(others(3), { heard: "atlas", should: "Atlas" });
-  assert.ok(few.notes().includes("changed 1 of 4"), few.notes()); // the others are right already
+  assert.ok(few.notes().includes("changed 4 of 13"), few.notes()); // the rest are right already
   await few.submit();
   assert.equal(few.server.puts.length, 1);
   const many = await fixing(others(4), { heard: "atlas", should: "Atlas" });
-  assert.ok(many.notes().includes("in 4 other"), many.notes());
+  assert.ok(many.notes().includes("change 4 other"), many.notes());
   await many.submit();
   assert.equal(many.server.puts.length, 0);
   await many.submit();
@@ -369,7 +503,7 @@ let complete, requests = 0;
 const ui = vm.createContext({
   $: id => ({ addEventListener(type, callback) { handlers[id + type] = callback; } }),
   api: () => { requests++; return new Promise(resolve => { complete = resolve; }); },
-  renderStats() {}, renderHistory() {},
+  renderStats() {}, renderHistory() {}, listInUse: () => false,
 });
 vm.runInContext(source.slice(source.indexOf("let state"), source.indexOf("function toast")) +
   source.slice(source.indexOf("let before ="), source.indexOf("// Events")), ui);

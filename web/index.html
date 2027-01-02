@@ -101,6 +101,7 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
 .more { display: block; margin: 12px auto 0; }
 .who span { display: inline-flex; gap: 12px; }
 dialog { width: min(520px, calc(100vw - 32px)); background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+dialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 dialog::backdrop { background: rgba(0,0,0,.4); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pair[hidden] { display: none; }
@@ -258,7 +259,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
   </section>
 </main>
 <dialog id="fixDialog" aria-labelledby="fixTitle">
-  <form id="fixForm" autocomplete="off">
+  <form id="fixForm" autocomplete="off"><fieldset id="fixFrame">
     <h2 id="fixTitle">Fix this word</h2>
     <div class="pair" id="fixFields">
       <div><label class="l" for="fixHeard">Heard</label><input type="text" id="fixHeard" maxlength="99" spellcheck="false"></div>
@@ -270,7 +271,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
       <button type="button" class="btn" id="fixClose" data-act="close">Cancel</button>
       <button type="submit" class="btn" id="fixSave">Save fix</button>
     </div>
-  </form>
+  </fieldset></form>
 </dialog>
 <div class="toast" id="toast"></div>
 
@@ -294,6 +295,7 @@ const session = code ? request("/api/session", { method: "POST" }, code).then(({
 const api = async (path, opts = {}) => request(path, opts, await session);
 
 let state = null, history = [], filter = "all", shown = 60, lastSig = 0, fileID = "";
+let shownRows = [];
 let saving = Promise.resolve();   // saves run one at a time so quick edits don't overwrite each other
 let saves = 0;                    // a state requested before a save finished is out of date
 
@@ -303,19 +305,22 @@ function toast(msg) {
 }
 
 // `patch` may be a function of the current config, evaluated when this save's turn comes.
-// An empty `msg` shows nothing: the caller reports the result, with save.error if it failed.
+// An empty `msg` shows nothing: the caller reports the result. save.error says what failed, and has no status
+// when the answer got lost.
+const notSaved = (e) => e.status === undefined ? "Ten4's answer got lost, so it isn't clear whether this was saved." : "Not saved: " + e.message;
 function save(patch, msg = "Saved") {
   const say = msg ? toast : () => {};
   saving = saving.then(async () => {
-    if (!state) { save.error = new Error("Ten4 isn't running"); say(save.error.message); return false; }
+    if (!state) { save.error = Object.assign(new Error("Ten4 isn't running"), { status: 0 }); say(save.error.message); return false; }
     try {
       const body = typeof patch === "function" ? patch(state.config) : patch;
       const c = await api("/api/config", { method: "PUT", body: JSON.stringify(body) });
       saves++;
-      if (state) { Object.assign(state, c); pollState.sig = null; }
-      renderSettings(); say(msg);
+      // Without a state there is nothing to show yet, but the save went through.
+      if (state) { Object.assign(state, c); pollState.sig = null; renderSettings(); }
+      say(msg);
       return c;
-    } catch (e) { save.error = e; say("Not saved: " + e.message); return false; }
+    } catch (e) { save.error = e; say(notSaved(e)); return false; }
   });
   return saving;
 }
@@ -375,9 +380,16 @@ const repRow = (f = "", r = "") => `<div class="rep"><input type="text" class="f
 // The line break after <textarea> is dropped by the browser, so one in the saved text survives.
 const snipRow = (n = "", t = "") => `<div class="snip"><input type="text" class="n" value="${esc(n)}" placeholder="name, like office address"><button class="x" title="Remove">×</button><textarea class="t" placeholder="text to paste">\n${esc(t)}</textarea></div>`;
 
+// A row that can't be saved stops the save. `at` is that row.
 function readReps(rows) {
-  const out = {};
-  for (const [f, r] of rows) if (f) setField(out, f, r);
+  const out = {}, names = new Set();
+  rows.forEach(([f, r], at) => {
+    if (!f && !r.trim()) return;
+    const name = f.normalize("NFC"); // Ten4 takes both ways to store "é" as the same word
+    if (!f || names.has(name)) throw Object.assign(new Error(f ? `“${f}” is on the left twice` : `“${r}” has no word on the left`), { at });
+    names.add(name);
+    setField(out, f, r);
+  });
   return out;
 }
 
@@ -415,23 +427,26 @@ function listEditor({ key, list, row, add, save: button, render, read, saved }) 
     $(list).insertAdjacentHTML("beforeend", render());
     $(`${list} ${row}:last-child input`).focus();
   });
-  $(button).addEventListener("click", () => {
-    if (!dirty) return;
+  // False when something couldn't be saved. The draft stays on screen.
+  const submit = async () => {
+    if (!dirty) return true;
     let out;
     try {
       out = read([...document.querySelectorAll(`${list} ${row}`)].map((r) => {
         const [name, text] = r.querySelectorAll("input, textarea");
         return [name.value.trim(), text.value];
       }));
-    } catch (e) { toast("Not saved: " + e.message); return; }
+    } catch (e) { save.error = Object.assign(e, { status: 0 }); toast(notSaved(e)); return false; }
     const submitted = edits, from = based;
-    save(() => ({ [key]: out, basedOn: { [key]: from.revision } }), saved).then((c) => {
-      if (!c) return; // the draft stays on screen
-      from.revision = c.revisions[key];
-      if (submitted === edits) { dirty = false; renderSettings(); }
-    });
-  });
+    const c = await save(() => ({ [key]: out, basedOn: { [key]: from.revision } }), saved);
+    if (!c) return false;
+    from.revision = c.revisions[key];
+    if (submitted === edits) { dirty = false; if (state) renderSettings(); }
+    return true;
+  };
+  $(button).addEventListener("click", submit);
   return {
+    submit,
     get dirty() { return dirty; },
     /// Saves a whole new list made from the version `basedOn`, without touching a draft in the card. A draft typed
     /// while this runs keeps its own older version, so Ten4 refuses it instead of losing this change.
@@ -509,7 +524,10 @@ function renderHistory() {
   const list = $("#list");
   if (!rows.length) { list.innerHTML = `<div class="empty">${history.length ? "Nothing matches." : "No dictations yet. Hold fn and talk."}</div>`; $("#more").hidden = true; return; }
 
-  list.innerHTML = rows.slice(0, shown).map((r) => {
+  const focus = document.activeElement, item = focus?.closest?.("#list .item"); // the same button gets the focus back
+  const held = item && { row: shownRows[[...list.children].indexOf(item)], button: [...item.querySelectorAll("button")].indexOf(focus) };
+  shownRows = rows.slice(0, shown);
+  list.innerHTML = shownRows.map((r) => {
     const when = new Date(r.date).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const agent = r.mode === "agent";
     const meta = `<div class="meta"><span class="tag ${agent ? "agent" : ""}">${agent ? "Agent" : "Dictation"}</span>
@@ -531,6 +549,7 @@ function renderHistory() {
       ${claude ? tx(!agent ? "Claude polish" : ownCommands.includes(r.outputMode) ? "Ten4" : "Claude replied", claude, r.claudeText) : ""}</div></div>`;
   }).join("");
   $("#more").hidden = rows.length <= shown;
+  if (held) (list.children[shownRows.indexOf(held.row)]?.querySelectorAll("button")[held.button] ?? $("#search")).focus({ preventScroll: true });
 }
 
 // Finds what Config.applyReplacements would: whole words in any case, the longest fix first, each on the original
@@ -565,23 +584,30 @@ function applyFixes(text, fixes) {
 
 // "Fix this word": turns a wrong word in the history into a word fix. `fixing` is the open form.
 let fixing = null;
-// Words people say all the time, and the ones spoken commands are made of.
-const commonWords = new Set(`a about after again all also always am an and another any anything are around as ask at away back bad be because been
-  before being best better between big both bring but by call came can can't change close come could couldn't day did didn't different
-  do does doesn't doing don't done down each else end enough even ever every everything few find first for found from get give go
-  goes going gone good got great had has have haven't he he's hear help her here here's hers him his home house how i i'd i'll i'm i've if in
-  insert into is isn't it it's its just keep kind knew know last later least left less let let's light lights like little long look
-  lot made make many may maybe me mean message might mine more morning most much music must my name need never new next nice night no not note
-  nothing now of off oh ok okay old on once one only open or other our ours out over own paste pause people place play please point put
-  quite read ready really rewrite right said same saw say scratch see seem self send set she she's should show so some someone something song soon
-  sorry start still stop such sure take talk tell than thank thanks that that's the their theirs them then there there's these they
-  they're thing things think this those though thought through time to today together told tomorrow tonight too try turn under
-  until up us use used very wait want was wasn't way we we'll we're we've week well went were what what's when where which while who
-  who's whole whose why will with without won't word words work would wouldn't write wrong yeah year yes yet you you'll you're you've your
-  yours`.split(/\s+/));
+// Words people say all the time, and the ones in Ten4's own spoken commands (check-web.mjs compares those).
+const commonWords = new Set(`a about actually add after again ahead all also always am an and another any anymore anything are aren't around as ask at away
+  back bad be because been before being best better between big both bring but by call came can can't cancel change claude close come
+  could couldn't day did didn't different do does doesn't doing don't done down each else end enough even ever every everything feel few find
+  first for found from get give go goes going gone good got great had hadn't has hasn't have haven't he he's hear help her here here's hers hey
+  hi him his home house how i i'd i'll i'm i've if in into is isn't it it's its just keep kind knew know last later least left less
+  let let's like little long look lot made many may maybe me mean meet might mine more morning most much must mustn't my name need never
+  nice night no nobody not nothing of off oh ok okay old on once one only open or other our ours out over own people
+  person place please point put quite read ready really remove right said same saw say see seem shall she she's should show since so some someone
+  something soon sorry start still such sure take talk than thank thanks that that's the their theirs them then there
+  there's these they they're thing things think this those though thought through to together told too
+  try under until up us use used very volume wait want was wasn't way we we'll we're we've week well went were weren't what what's
+  when where which while who who's whole whose why will with without won't word work would wouldn't write wrong yeah year yes yet yo you
+  you'll you're you've your yours
+  abort amber bit blue bot brighten bullet case change continue cool cooler cyan date daylight dim extra forecast forget full gold green half hundred
+  indigo insert it joke light lights lime lines lower magenta make message mind music never nevermind new next note now number orange paste pause
+  percent pink play playback playing points previous purple raise red resume rewrite scratch self set shut skip song spaces spotify
+  stop switch tell temperature time today tomorrow tonight track turn turquoise teal turn unpause upper uppercase violet warm warmer weather white yellow
+  zero two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen
+  twenty thirty forty fifty sixty seventy eighty ninety`.split(/\s+/));
 const isCommon = (w) => commonWords.has(w.toLowerCase().replaceAll("’", "'"));
-const spokenMark = /[.,!?;:…](?:\s|$)|\b(?:comma|full stop|question mark|exclamation (?:mark|point))\b|^period$/i;
-const rewritten = /\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|percent|comma|period|full stop|question mark|exclamation (?:mark|point))\b/i;
+// What Ten4 turns into digits and marks after word fixes run. Recognition can write those itself too, so a fix may match them.
+const rewritten = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|percent|comma|period|full stop|question mark|exclamation (?:mark|point))\b/i;
+const marks = /[\p{Nd}.,!?;:…]/u;
 // Word fixes run before filler words are taken out.
 const spoken = (r) => r.beforeFillers ?? r.localText;
 
@@ -612,6 +638,12 @@ function selectedWords(button) {
   return pickWords(p.textContent, from, from + r.toString().length);
 }
 
+// The list can't be rebuilt under an open form or a selection.
+function listInUse() {
+  const s = getSelection();
+  return !!fixing || !!s && !s.isCollapsed && $("#list").contains(s.anchorNode);
+}
+
 function openFix(row, picked) {
   if (!row) return;
   fixing = { row, picked, armed: null, failed: "", busy: false, done: null };
@@ -628,71 +660,69 @@ function checkFix() {
   const heard = tidy($("#fixHeard").value), should = tidy($("#fixShould").value);
   const c = { heard, should, problem: "", hint: "", warnings: [], actions: [], examples: [], count: "" };
   const refuse = (problem, ...actions) => Object.assign(c, { problem, actions });
-  const shown = (key) => refuse(`“${key}” already becomes “${list[key]}” in new dictations.`, { act: "change", key, label: "Show that fix" });
+  const shown = (key) => refuse(`“${key}” already becomes “${list[key]}” in new dictations.`, { act: "card", key, label: "Show that fix" });
   if (!state) return refuse("Ten4 isn't running.");
-  if (wordFixes.dirty) return refuse("The Word fixes card has unsaved edits. Save them first.", { act: "saveCard", label: "Save those edits" });
+  if (wordFixes.dirty) return refuse("The Word fixes card has unsaved edits. Save them first.",
+    { act: "saveCard", label: "Save those edits" }, { act: "card", label: "Go to the card" });
   const list = state.config.replacements;
   if (!heard) { c.hint = "Type the word Ten4 got wrong, or close this, select it in the dictation and press Fix this word."; return c; }
   const existing = Object.keys(list).find((k) => fold(k) === fold(heard));
   if (existing !== undefined) return shown(existing);
-  if (/\p{Nd}/u.test(heard)) return refuse("Ten4 writes numbers after word fixes run, so a fix can't match digits.");
-  if (spokenMark.test(heard)) return refuse("Ten4 writes spoken punctuation after word fixes run, so a fix can't include punctuation.");
-  const words = heard.match(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu) ?? [];
-  if (words.length > 4) return refuse("A fix can have at most four words. Choose a shorter phrase.");
+  if (Object.keys(list).length >= 200) return refuse("There are already 200 word fixes, the most Ten4 keeps. Remove one first.");
+  if ([heard, should].some((s) => s.length > 99 || /[\p{Cc}\p{Cf}]/u.test(s))) return refuse("Ten4 can't save 100 characters or more, or invisible characters like the ones in some emoji.");
 
-  const text = spoken(row), alone = { [heard]: "" }, here = fixMatches(text, alone);
-  if (!here.length) return refuse(fixMatches(row.localText, alone).length
-    ? "Ten4 took a filler word out of the middle of this phrase, so a fix wouldn't find it. Choose the words on one side."
-    : `“${heard}” isn't in this dictation as whole words. A fix has to start and end with a letter.`);
-  const next = { ...list, [heard]: should }, mine = (t) => fixMatches(t, next).filter((m) => m.key === heard);
-  const spots = mine(text);
-  if (!spots.length) return shown(fixMatches(text, next).find((m) => m.at < here[0].end && m.end > here[0].at).key);
-  if (Object.keys(next).length > 200) return refuse("There are already 200 word fixes, the most Ten4 keeps. Remove one first.");
-  const spot = (picked?.heard === heard && spots[picked.nth]) || spots[0];
+  // The place this is about: the selected one, or the first that the typed word would change.
+  const text = spoken(row), alone = { [heard]: "" }, here = fixMatches(text, alone), written = fixMatches(row.localText, alone).length;
+  const selected = picked?.heard === heard;
+  if (!here.length && !written) return refuse(`“${heard}” isn't in this dictation as whole words. A fix has to start and end with a letter or digit.`);
+  if (!here.length || (selected && here.length !== written)) return refuse("Ten4 took filler words out of this dictation, so it can't place this phrase. Choose other words next to it.");
+  const next = { ...list, [heard]: should }, wins = fixMatches(text, next);
+  const winner = (m) => wins.find((w) => w.at < m.end && w.end > m.at);
+  const free = here.filter((m) => winner(m).key === heard);
+  const spot = selected ? here[picked.nth] : free.find((m) => m.found !== should) ?? free[0] ?? here[0];
+  if (winner(spot).key !== heard) return shown(winner(spot).key);
 
   // A new fix only sees the words as heard, never what another fix wrote.
-  const sources = Object.keys(list).filter((k) => list[k] && fold(k) !== fold(list[k]) &&
-    [...text.matchAll(new RegExp(`(?<!${wordChar})${literal(list[k])}(?!${wordChar})`, "giv"))]
-      .some((m) => m.index < spot.end && m.index + m[0].length > spot.at));
-  for (const key of sources) {
+  for (const key of Object.keys(list)) {
+    if (!list[key] || fold(key) === fold(list[key])) continue;
+    const wrote = [...text.matchAll(new RegExp(`(?<!${wordChar})${literal(list[key])}(?!${wordChar})`, "giv"))];
+    if (!wrote.some((m) => m.index < spot.end && m.index + m[0].length > spot.at)) continue;
     c.warnings.push(`This may come from your fix “${key}” → “${list[key]}”. A new fix can't change what another one wrote.`);
     c.actions.push({ act: "remove", key, label: `Remove “${key}” → “${list[key]}”` });
   }
+  const words = heard.match(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu) ?? [], common = words.length > 0 && words.every(isCommon);
+  if (marks.test(heard) || rewritten.test(heard)) c.warnings.push("Ten4 writes some numbers and punctuation after word fixes run, so this may not match.");
+  if (words.length > 4) c.warnings.push("A long phrase has to be heard the same every time, so this may not match.");
+  if (common) c.warnings.push(`“${heard}” is everyday speech or part of a spoken command, so this fix could change more than you expect.`);
+  if (rewritten.test(should)) c.hint = `Ten4 writes some numbers and punctuation after word fixes run, so “${should}” may come out differently.`;
 
-  let total = 0, others = 0, changed = 0;
-  for (const r of history) {
-    const t = spoken(r);
-    if (!t) continue;
-    total++;
-    const found = fixMatches(t, alone).length ? mine(t) : [];
-    if (!found.length) continue;
-    if (r !== row) others++;
-    if (!should || applyFixes(t, next) === applyFixes(t, list)) continue;
-    changed++;
-    // Other dictations are the surprise, so they come first.
-    const example = { text: t, ...(found.find((m) => m.found !== should) ?? found[0]) };
-    if (r === row) c.own = example; else if (c.examples.length < 3) c.examples.push(example);
+  let total = 0, others = 0;
+  if (!should) c.hint = "Type what it should have been.";
+  else if (spot.found === should) c.problem = `This dictation already says “${should}” here.`;
+  else {
+    c.next = next;
+    c.examples.push({ text, ...spot, value: should });
+    for (const r of history) {
+      const t = spoken(r);
+      if (!t) continue;
+      total++;
+      if (r === row || !fixMatches(t, alone).length || applyFixes(t, next) === applyFixes(t, list)) continue;
+      others++;
+      const m = c.examples.length < 3 && fixMatches(t, next).find((m) => m.key === heard && m.found !== should);
+      if (m) c.examples.push({ text: t, ...m });
+    }
+    if (others > 3) c.warnings.push(`This fix would change ${others} other loaded dictations.`);
+    c.count = `Estimate from saved text: would have changed ${others + 1} of ${total} loaded dictation${total === 1 ? "" : "s"}, counting requests to Claude. Terminal dictations are not changed by word fixes.`;
   }
-  if (c.own && c.examples.length < 3) c.examples.push(c.own);
-
-  const common = words.length > 0 && words.length < 3 && words.every(isCommon);
-  if (common) c.warnings.push(words.length > 1 ? "These are common words, so this fix would change a lot of ordinary speech." : `“${heard}” is a common word, so this fix would change a lot of ordinary speech.`);
-  if (others > 3) c.warnings.push(`“${heard}” is in ${others} other loaded dictations.`);
   if ((common || others > 3) && words.length < 4) {
-    const neighbour = (m) => m && !/\p{N}/u.test(m[1]) ? m[1] : null;
-    const prev = neighbour(text.slice(0, spot.at).match(/([\p{L}\p{M}\p{N}'’]+) $/u)), after = neighbour(text.slice(spot.end).match(/^ ([\p{L}\p{M}\p{N}'’]+)/u));
     c.warnings.push("Fixing a longer phrase is safer.");
-    if (prev) c.actions.push({ act: "longer", heard: `${prev} ${heard}`, should: should && `${prev} ${should}`, label: `Use “${prev} ${heard}”` });
-    if (after) c.actions.push({ act: "longer", heard: `${heard} ${after}`, should: should && `${should} ${after}`, label: `Use “${heard} ${after}”` });
+    const longer = (phrase, becomes, start) => c.actions.push({ act: "longer", should: should && becomes, label: `Use “${phrase}”`,
+      picked: { heard: phrase, nth: fixMatches(text, { [phrase]: "" }).filter((m) => m.at < start).length } });
+    const before = text.slice(0, spot.at).match(/([\p{L}\p{M}'’]+) $/u)?.[1], after = text.slice(spot.end).match(/^ ([\p{L}\p{M}'’]+)/u)?.[1];
+    if (before) longer(`${before} ${spot.found}`, `${before} ${should}`, spot.at - before.length - 1);
+    if (after) longer(`${spot.found} ${after}`, `${should} ${after}`, spot.at);
   }
-
-  if (!should) { c.hint = "Type what it should have been."; return c; }
-  if (spots.every((m) => m.found === should)) { c.problem = `This dictation already says “${should}”.`; return c; }
-  c.next = next;
-  c.count = `Would have changed ${sources.length ? "up to " : ""}${changed} of ${total} loaded dictation${total === 1 ? "" : "s"}, counting requests to Claude.`;
-  if (rewritten.test(should)) c.hint = `Ten4 writes numbers and punctuation after word fixes run, so “${should}” may come out as digits or a mark.`;
-  // The second click counts only for the same fix, warnings and list.
-  c.sign = JSON.stringify([heard, should, c.warnings, state.revisions.replacements]);
+  c.sign = JSON.stringify([c.warnings, c.count, state.revisions.replacements]); // what the second click agrees to
   return c;
 }
 
@@ -705,58 +735,49 @@ function fixExample({ text, at, end, found, value }) {
 }
 
 function showFix() {
-  if (!fixing || fixing.busy) return;
-  const { done } = fixing, c = done ? null : checkFix();
-  fixing.check = c;
+  if (!fixing) return;
+  const { done, busy } = fixing, c = fixing.check = done ? null : busy ? fixing.check : checkFix();
+  const armed = !!c?.next && fixing.armed === c.sign;
   const line = (kind, text) => text ? `<p class="${kind}">${esc(text)}</p>` : "";
-  const notes = done ? line("", done.message) : [
+  const notes = (done ? line("", done.message) : [
     line("err", fixing.failed), line("err", c.problem), ...c.warnings.map((w) => line("warn", w)),
     c.actions.length ? `<div>${c.actions.map((a, i) => `<button type="button" class="btn" data-act="${a.act}" data-i="${i}">${esc(a.label)}</button>`).join("")}</div>` : "",
-    line("hint", c.hint), line("", c.count), ...(c.count ? c.examples.map(fixExample) : []),
-    fixing.armed && fixing.armed === c.sign ? line("warn", "Press Save anyway to save it.") : "",
-  ].join("");
+    line("hint", c.hint), line("", c.count), ...c.examples.map(fixExample),
+    armed && !busy ? line("warn", "Press Save anyway to save it.") : "",
+  ].join("")) + (busy ? line("", "Saving…") : "");
   if (notes !== fixing.notes) $("#fixNotes").innerHTML = fixing.notes = notes; // keeps the focus on a button in there
+  $("#fixFrame").disabled = busy;
   $("#fixFields").hidden = $("#fixSave").hidden = !!done;
-  $("#fixUndo").hidden = !done?.before;
-  $("#fixUndo").disabled = $("#fixClose").disabled = false;
+  $("#fixUndo").hidden = !done?.undo;
   $("#fixClose").textContent = done ? "Done" : "Cancel";
-  $("#fixSave").disabled = !!done || !c.next;
-  $("#fixSave").textContent = c?.sign && fixing.armed === c.sign ? "Save anyway" : "Save fix";
+  $("#fixSave").disabled = !c?.next;
+  $("#fixSave").textContent = armed ? "Save anyway" : "Save fix";
 }
 
-// Saves the list, and only if it is still the version this form looked at.
-async function changeFixes(all, basedOn) {
-  const me = fixing;
-  me.busy = true;
-  me.failed = "";
-  $("#fixSave").disabled = $("#fixUndo").disabled = true;
-  const c = await wordFixes.replace(all, basedOn), error = c ? null : save.error;
-  if (error) await pollState();
-  me.busy = false;
-  return { c, outdated: error?.status === 409, error };
-}
-function finishFix(me, done) {
-  if (fixing !== me) { toast(done.message); return; } // closed meanwhile
-  me.done = done;
+// Saves the whole list, and only if it is still the version this was made from. `key` is the fix that comes or goes.
+// Undo is the same with the earlier list, and can't be undone itself.
+async function changeFixes(all, basedOn, key, message, undoing = null) {
+  const before = state?.config.replacements;
+  Object.assign(fixing, { busy: true, failed: "" });
   showFix();
-  $("#fixClose").focus();
-}
-
-async function saveFixes(all, message) {
-  const me = fixing, before = state.config.replacements;
-  const { c, outdated, error } = await changeFixes(all, state.revisions.replacements);
-  if (c) { finishFix(me, { message, before, basedOn: c.revisions.replacements }); return; }
-  me.failed = outdated ? "Not saved: the word fixes were changed somewhere else. Check this one against the new list and save again." : "Not saved: " + error.message;
-  if (fixing === me) showFix(); else toast(me.failed);
-}
-
-async function undoFix() {
-  const me = fixing, { before, basedOn } = me.done;
-  if (wordFixes.dirty) { finishFix(me, { message: "The Word fixes card has unsaved edits, so nothing was undone." }); return; }
-  const { c, outdated, error } = await changeFixes(before, basedOn);
-  finishFix(me, c ? { message: "Undone. The word fixes are as they were." }
-    : outdated ? { message: "The word fixes have changed since, so nothing was undone." }
-    : { ...me.done, message: "Not undone: " + error.message });
+  const c = await wordFixes.replace(all, basedOn), error = save.error;
+  if (!c) await pollState();
+  fixing.busy = false;
+  const stay = (why) => { if (undoing) fixing.done = { message: why, undo: undoing }; else fixing.failed = why; };
+  if (c) fixing.done = { message, undo: undoing ? null : { all: before, basedOn: c.revisions.replacements, key } };
+  else if (error.status === 409 && undoing) fixing.done = { message: "The word fixes have changed since, so nothing was undone." };
+  else if (error.status === 409) stay("Not saved: the word fixes were changed somewhere else. Check this one against the new list and save again.");
+  else if (error.status !== undefined) stay(undoing ? "Not undone: " + error.message : notSaved(error));
+  else {
+    const list = state?.config.replacements, same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+    const why = notSaved(error) + " " + (!list ? "The list can't be read right now."
+      : Object.hasOwn(list, key) ? `The list now has “${key}” → “${list[key]}”.` : `The list now has no fix for “${key}”.`);
+    if (list && same(list, all)) fixing.done = { message: why, undo: undoing ? null : { all: before, basedOn: state.revisions.replacements, key } };
+    else stay(why);
+  }
+  if (!$("#fixDialog").open) $("#fixDialog").showModal();
+  showFix();
+  $(fixing.done ? "#fixClose" : "#fixShould").focus();
 }
 
 async function pollState() {
@@ -790,6 +811,7 @@ async function pollHistory(older = false) {
       rows.push(...page.rows);
       cursor = page.before;
     } while (!older && cursor && (append ? cursor > lastSig : rows.length < 2000));
+    if (!older && listInUse()) return; // the next poll asks for these again
     if (older) history.push(...rows);
     else {
       history = append ? rows.concat(history) : rows;
@@ -800,7 +822,6 @@ async function pollHistory(older = false) {
     $("#older").hidden = !before;
     renderStats();
     renderHistory();
-    showFix();
   } catch {} finally { polling = false; }
 }
 
@@ -864,7 +885,7 @@ $("#list").addEventListener("click", async (e) => {
 // The button keeps the selection it is about to read.
 $("#list").addEventListener("mousedown", (e) => { if (e.target.dataset.fix != null) e.preventDefault(); });
 $("#list").addEventListener("click", (e) => { if (e.target.dataset.fix != null) openFix(history[+e.target.dataset.fix], selectedWords(e.target)); });
-$("#fixForm").addEventListener("input", () => { if (fixing) { fixing.failed = ""; showFix(); } });
+$("#fixForm").addEventListener("input", () => { if (fixing) { fixing.failed = ""; fixing.armed = null; showFix(); } });
 $("#fixForm").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!fixing || fixing.busy || fixing.done) return;
@@ -872,41 +893,56 @@ $("#fixForm").addEventListener("submit", (e) => {
   const c = fixing.check;
   if (!c.next) return;
   if (c.warnings.length && fixing.armed !== c.sign) { fixing.armed = c.sign; showFix(); return; }
-  saveFixes(c.next, `Saved. “${c.heard}” becomes “${c.should}” in new dictations.`);
+  changeFixes(c.next, state.revisions.replacements, c.heard, `Saved. “${c.heard}” becomes “${c.should}” in new dictations.`);
 });
 // A double-click or a held Enter key is not a second click.
 $("#fixSave").addEventListener("click", (e) => { if (e.detail > 1) e.preventDefault(); });
 $("#fixDialog").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); });
-$("#fixDialog").addEventListener("click", (e) => {
+$("#fixDialog").addEventListener("click", async (e) => {
   const act = e.target.dataset.act, a = fixing?.check?.actions[e.target.dataset.i];
-  if (!act || !fixing || (fixing.busy && act !== "close")) return;
+  if (!act || !fixing || fixing.busy) return;
   if (act === "close") $("#fixDialog").close();
-  if (act === "undo" && fixing.done?.before) undoFix();
+  if (act === "undo" && fixing.done?.undo) {
+    const { undo } = fixing.done;
+    if (wordFixes.dirty) { fixing.done = { message: "The Word fixes card has unsaved edits, so nothing was undone." }; showFix(); }
+    else changeFixes(undo.all, undo.basedOn, undo.key, "Undone. The word fixes are as they were.", undo);
+  }
   if (act === "saveCard") {
-    const me = fixing;
-    $("#saveReps").click();
-    saving.then((ok) => { if (!ok && fixing === me) { me.failed = "Not saved: " + save.error.message; showFix(); } });
+    Object.assign(fixing, { busy: true, failed: "" });
+    showFix();
+    const ok = await wordFixes.submit();
+    fixing.busy = false;
+    fixing.failed = ok ? "" : notSaved(save.error);
+    fixing.badRow = ok ? undefined : save.error.at;
+    showFix();
+    $("#fixShould").focus();
   }
   if (act === "longer") {
-    $("#fixHeard").value = a.heard; $("#fixShould").value = a.should;
+    fixing.picked = a.picked;
+    fixing.armed = null;
+    $("#fixHeard").value = a.picked.heard; $("#fixShould").value = a.should;
     showFix();
     $("#fixShould").focus();
   }
   if (act === "remove") {
-    const all = { ...state.config.replacements }, was = all[a.key];
+    const all = { ...state.config.replacements };
     delete all[a.key];
-    saveFixes(all, `Removed the fix “${a.key}” → “${was}”.`);
+    changeFixes(all, state.revisions.replacements, a.key, `Removed the fix “${a.key}” → “${state.config.replacements[a.key]}”.`);
   }
-  if (act === "change") {
-    fixing.goTo = [...document.querySelectorAll("#reps .rep")].find((r) => r.querySelector(".f").value === a.key)?.querySelector(".r");
+  if (act === "card") {
+    const rows = [...document.querySelectorAll("#reps .rep")];
+    fixing.goTo = (a.key === undefined ? rows[fixing.badRow ?? 0] : rows.find((r) => r.querySelector(".f").value === a.key))?.querySelector("input");
     $("#fixDialog").close();
   }
 });
+$("#fixDialog").addEventListener("cancel", (e) => { if (fixing?.busy) e.preventDefault(); });
 $("#fixDialog").addEventListener("close", () => {
-  if (!fixing) return;
-  const back = fixing.goTo ?? $(`[data-fix="${history.indexOf(fixing.row)}"]`);
+  if (!fixing || $("#fixDialog").open) return; // reopened below or in changeFixes
+  if (fixing.busy) { $("#fixDialog").showModal(); return; } // browsers let repeated Escapes close it
+  const back = fixing.goTo ?? $(`[data-fix="${history.indexOf(fixing.row)}"]`) ?? $("#search");
   fixing = null;
-  back?.focus();
+  getSelection()?.removeAllRanges(); // the history can update again
+  back.focus();
 });
 
 $("#cancelAgent").addEventListener("click", async () => {
