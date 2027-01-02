@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FluidAudio
 
@@ -117,6 +118,27 @@ struct Config: Codable {
     var removeFillers: Bool = true
     /// Whole words, any case; stretched spellings ("ummm") match too.
     var fillerWords: [String] = Fillers.defaults
+    /// "Insert the office address" → saved text, pasted as is.
+    var snippets: [String: String] = [:]
+    /// Set when config.json has a snippet that can't be used. Then none is inserted until the file is fixed. Not saved.
+    var badSnippets: Bool?
+    /// Folder of an Obsidian vault for "note to self". Empty = off.
+    var notesVault: String = ""
+    /// Spoken name → Orca bot name. Empty = off.
+    var bots: [String: String] = [:]
+    /// The Orca CLI. Empty = look in the usual places.
+    var orcaPath: String = ""
+    /// Answer "what's this error?" with a picture of the front window.
+    var screenQuestions = false
+    /// Apps never pictured, by bundle identifier.
+    var screenBlockedApps: [String] = [
+        "com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password", "com.agilebits.onepassword7",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.hicknhacksoftware.MacPass", "com.lastpass.LastPass",
+        "com.lastpass.lastpassmacdesktop", "me.proton.pass.electron", "com.nordsec.nordpass", "in.sinew.Enpass-Desktop",
+        "com.keepersecurity.passwordmanager",
+    ]
+    /// Fix grammar in local dictation with Apple's on-device model.
+    var onDeviceCleanup = false
 
     init() {}
 
@@ -148,6 +170,13 @@ struct Config: Codable {
         removeFillers = try c.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? d.removeFillers
         // A null entry is skipped rather than failing the whole file.
         fillerWords = try c.decodeIfPresent([String?].self, forKey: .fillerWords).map { $0.compactMap { $0 } } ?? d.fillerWords
+        snippets = try c.decodeIfPresent([String: String].self, forKey: .snippets) ?? d.snippets
+        notesVault = try c.decodeIfPresent(String.self, forKey: .notesVault) ?? d.notesVault
+        bots = try c.decodeIfPresent([String: String].self, forKey: .bots) ?? d.bots
+        orcaPath = try c.decodeIfPresent(String.self, forKey: .orcaPath) ?? d.orcaPath
+        screenQuestions = try c.decodeIfPresent(Bool.self, forKey: .screenQuestions) ?? d.screenQuestions
+        screenBlockedApps = try c.decodeIfPresent([String].self, forKey: .screenBlockedApps) ?? d.screenBlockedApps
+        onDeviceCleanup = try c.decodeIfPresent(Bool.self, forKey: .onDeviceCleanup) ?? d.onDeviceCleanup
     }
 
     static let supportDir: URL = {
@@ -160,7 +189,7 @@ struct Config: Codable {
 
     static var fileURL: URL { supportDir.appendingPathComponent("config.json") }
 
-    static func load() -> Config { (try? ConfigFile(fileURL).read()) ?? Config() }
+    static func load() -> Config { (try? ConfigFile(fileURL).read(strict: false)) ?? Config() }
 
     func encoded() throws -> Data {
         let enc = JSONEncoder()
@@ -193,9 +222,11 @@ struct Config: Codable {
 final class ConfigFile {
     private let url: URL
     private var original: Data?
+    enum Problem: Error { case snippets }
     init(_ url: URL) { self.url = url }
 
-    func read() throws -> Config {
+    /// Unusable snippets fail a strict read. Otherwise the other settings load, and saves are refused until the file is fixed.
+    func read(strict: Bool = true) throws -> Config {
         let bytes: Data
         do { bytes = try Data(contentsOf: url) }
         catch CocoaError.fileReadNoSuchFile {
@@ -205,8 +236,11 @@ final class ConfigFile {
             original = data
             return fresh
         }
-        let config = try JSONDecoder().decode(Config.self, from: bytes)
-        original = bytes
+        var config = try JSONDecoder().decode(Config.self, from: bytes)
+        let bad = Snippet.repeatsName(bytes) || Snippet.problem(in: config) != nil
+        if strict && bad { throw Problem.snippets }
+        if bad { config.badSnippets = true }
+        original = bad ? nil : bytes
         return config
     }
 
@@ -219,12 +253,25 @@ final class ConfigFile {
 }
 
 extension Config {
+    /// Changes whenever the list does, wherever that happened.
+    var revisions: [String: String] {
+        ["replacements": replacements, "snippets": snippets].mapValues { list in
+            let parts = list.sorted { $0.key < $1.key }.flatMap { [$0.key, $0.value] }
+            let data = (try? JSONEncoder().encode(parts)) ?? Data()
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
     var forWeb: Config {
         var copy = self
         copy.profiles = [:]
         copy.homeAssistantURL = ""
         copy.homeAssistantTokenFile = ""
         copy.claudePath = ""
+        copy.notesVault = ""
+        copy.bots = [:]
+        copy.orcaPath = ""
+        copy.screenBlockedApps = []
         return copy
     }
 }

@@ -59,6 +59,7 @@ enum Claude {
 
     static func agent(_ job: Job, _ request: String, selection: String? = nil, app: String?, config: Config, deep: Bool,
                       transport: Transport? = nil, progress: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try job.check()
         let cap = config.maxColorTempKelvin > 0
             ? "Lights are never set cooler than \(config.maxColorTempKelvin) K (the proxy caps it). " : ""
         let homeAssistant = config.homeAssistantURL.trimmingCharacters(in: .whitespaces).isEmpty ? "" : """
@@ -172,37 +173,61 @@ enum Claude {
     /// Mutable fields are protected by agentLock.
     final class Job: @unchecked Sendable {
         fileprivate var stopped = false
+        fileprivate var committed = false
         fileprivate weak var process: Process?
         fileprivate var cancelWait: (() -> Void)?
+        fileprivate var slot: DeliveryOrder.Slot?
         var cancelled: Bool { agentLock.withLock { stopped } }
         func onCancel(_ callback: @escaping () -> Void) {
             agentLock.withLock { cancelWait = callback }
             if cancelled { callback() }
         }
+        /// A stop gives up this place in the delivery order at once, so the next paste doesn't wait for a stopped request.
+        func hold(_ slot: DeliveryOrder.Slot) {
+            agentLock.withLock { self.slot = slot }
+            if cancelled { slot.finish() }
+        }
+        /// The last look before something that can't be taken back. False = cancelled, so don't. After true, a cancel is too late.
+        func commit() -> Bool {
+            agentLock.withLock {
+                if !stopped { committed = true }
+                return !stopped
+            }
+        }
         func check() throws {
             if cancelled { throw Ten4Error.claude("cancelled") }
         }
     }
-    private static var active: Job?
+    private static var active: [Job] = []
     private static var quitting = false
     static func begin() -> Job {
         let job = Job()
-        agentLock.withLock { active = job }
+        agentLock.withLock { active.append(job) }
         return job
     }
-    static func end(_ job: Job) { agentLock.withLock { if active === job { active = nil } } }
+    static func end(_ job: Job) { agentLock.withLock { active.removeAll { $0 === job } } }
+
+    enum Cancel { case nothing, cancelled, tooLate }
+
+    /// Stops everything that can still be stopped. A stopped request no longer counts, even while it winds down.
+    static func cancel() -> Cancel {
+        agentLock.lock()
+        let jobs = active.filter { !$0.committed }
+        let result: Cancel = active.isEmpty ? .nothing : jobs.isEmpty ? .tooLate : .cancelled
+        jobs.forEach { $0.stopped = true }
+        active.removeAll { $0.stopped }
+        let work = jobs.map { ($0.process, $0.cancelWait, $0.slot) }
+        agentLock.unlock()
+        for (process, cancelWait, slot) in work {
+            slot?.finish()
+            cancelWait?()
+            if let process, process.isRunning { stop(process) }
+        }
+        return result
+    }
 
     @discardableResult
-    static func cancelAgent() -> Bool {
-        agentLock.lock()
-        guard let job = active else { agentLock.unlock(); return false }
-        job.stopped = true
-        let process = job.process, cancelWait = job.cancelWait
-        agentLock.unlock()
-        cancelWait?()
-        if let process, process.isRunning { stop(process) }
-        return true
-    }
+    static func cancelAgent() -> Bool { cancel() == .cancelled }
 
     /// Every `claude` this app has running (polish and agent), so quitting can stop them all.
     private static var running: [ObjectIdentifier: Process] = [:]
@@ -210,7 +235,7 @@ enum Claude {
     static func stopAll() {
         agentLock.lock()
         quitting = true
-        active?.stopped = true
+        active.forEach { $0.stopped = true }
         let procs = Array(running.values)
         agentLock.unlock()
         for proc in procs where proc.isRunning { stop(proc, immediate: true) }
@@ -359,9 +384,10 @@ enum Claude {
 
     /// Strips anything that could move `claude` off the claude.ai subscription onto API billing
     /// or another provider. CLAUDE_CODE_OAUTH_TOKEN is a subscription login, so it can stay.
-    private static func childEnvironment() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment.filter { key, _ in
-            !(key.hasPrefix("ANTHROPIC_") || key.hasPrefix("CLAUDE_CODE_USE_") || key.hasPrefix("AWS_BEARER_TOKEN"))
+    /// ORCA_ variables would make a child act as the Orca session Ten4 happened to be started from.
+    static func childEnvironment(_ inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var env = inherited.filter { key, _ in
+            !["ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_BEARER_TOKEN", "ORCA_"].contains { key.hasPrefix($0) }
         }
         let home = NSHomeDirectory()
         // Apps launched from Finder get a bare PATH; the agent's Bash tool needs the usual one.

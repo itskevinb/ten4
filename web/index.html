@@ -63,9 +63,13 @@ select:focus, input[type=text]:focus { border-color: var(--accent); }
 .chip button, .x { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 5px; opacity: .7; }
 .chip button:hover, .x:hover { opacity: 1; }
 .rep { display: grid; grid-template-columns: 1fr 16px 1fr 24px; gap: 6px; align-items: center; margin-bottom: 6px; }
+.snip { display: grid; grid-template-columns: 1fr 24px; gap: 6px; align-items: center; margin-bottom: 10px; }
+.snip textarea { grid-column: 1 / -1; min-height: 64px; resize: vertical; font: inherit; color: var(--fg); background: var(--input); border: 1px solid transparent; border-radius: 9px; padding: 8px 10px; }
+.snip textarea:focus { border-color: var(--accent); outline: none; }
 .rep .arrow { color: var(--muted); text-align: center; }
 .btn { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 9px; padding: 6px 12px; cursor: pointer; }
-.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn:hover:enabled { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .5; cursor: default; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
 @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
@@ -187,9 +191,20 @@ del { background: var(--del); color: var(--del-fg); border-radius: 3px; padding:
       <div class="hint" style="margin:-6px 0 10px">Applied to every local transcript, free. Case-insensitive.</div>
       <div id="reps"></div>
       <div class="row" style="margin-top:8px">
-        <button class="btn" id="addRep">Add fix</button>
+        <button class="btn" id="addRep" disabled>Add fix</button>
         <span class="spacer"></span>
-        <button class="btn" id="saveReps">Save</button>
+        <button class="btn" id="saveReps" disabled>Save</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Snippets</h2>
+      <div class="hint" style="margin:-6px 0 10px">Hold left ⌃⌥ and say “insert” or “paste” and the name, like “insert the office address”. Saved on this Mac without encryption, so no passwords. Up to 100, and 400 KB in all.</div>
+      <div id="snips"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="addSnip" disabled>Add snippet</button>
+        <span class="spacer"></span>
+        <button class="btn" id="saveSnips" disabled>Save</button>
       </div>
     </section>
 
@@ -254,13 +269,12 @@ const session = code ? request("/api/session", { method: "POST" }, code).then(({
 const api = async (path, opts = {}) => request(path, opts, await session);
 
 let state = null, history = [], filter = "all", shown = 60, lastSig = 0, fileID = "";
-let editGeneration = 0;
-let repsDirty = false;            // unsaved edits in the word-fixes editor
 let saving = Promise.resolve();   // saves run one at a time so quick edits don't overwrite each other
+let saves = 0;                    // a state requested before a save finished is out of date
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 1600);
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), Math.max(1600, msg.length * 60));
 }
 
 // `patch` may be a function of the current config, evaluated when this save's turn comes.
@@ -270,9 +284,10 @@ function save(patch, msg = "Saved") {
     try {
       const body = typeof patch === "function" ? patch(state.config) : patch;
       const c = await api("/api/config", { method: "PUT", body: JSON.stringify(body) });
-      if (state) { state.config = c; pollState.sig = null; }
+      saves++;
+      if (state) { Object.assign(state, c); pollState.sig = null; }
       renderSettings(); toast(msg);
-      return true;
+      return c;
     } catch (e) { toast("Not saved: " + e.message); return false; }
   });
   return saving;
@@ -311,10 +326,8 @@ function renderSettings() {
 
   if (document.activeElement !== $("#preferredMic")) renderMics(c);
 
-  if (!repsDirty) {
-    const reps = Object.entries(c.replacements);
-    $("#reps").innerHTML = (reps.length ? reps : [["", ""]]).map(([f, r]) => repRow(f, r)).join("");
-  }
+  wordFixes.render();
+  snippets.render();
   $("#fillers").innerHTML = c.fillerWords.map((w, i) => `<span class="chip">${esc(w)}<button data-i="${i}" title="Remove">×</button></span>`).join("");
   $("#vocab").innerHTML = c.vocabulary.map((w, i) => `<span class="chip">${esc(w)}<button data-i="${i}" title="Remove">×</button></span>`).join("");
 }
@@ -330,6 +343,80 @@ function renderMics(c) {
 }
 
 const repRow = (f = "", r = "") => `<div class="rep"><input type="text" class="f" value="${esc(f)}" placeholder="heard"><span class="arrow">→</span><input type="text" class="r" value="${esc(r)}" placeholder="becomes"><button class="x" title="Remove">×</button></div>`;
+
+// The line break after <textarea> is dropped by the browser, so one in the saved text survives.
+const snipRow = (n = "", t = "") => `<div class="snip"><input type="text" class="n" value="${esc(n)}" placeholder="name, like office address"><button class="x" title="Remove">×</button><textarea class="t" placeholder="text to paste">\n${esc(t)}</textarea></div>`;
+
+function readReps(rows) {
+  const out = {};
+  for (const [f, r] of rows) if (f) setField(out, f, r);
+  return out;
+}
+
+// A name like __proto__ stays a name.
+const setField = (out, name, value) => Object.defineProperty(out, name, { value, enumerable: true, configurable: true, writable: true });
+
+// Ten4 checks names again: it knows which ones would sound the same.
+function readSnips(rows) {
+  const out = {};
+  let size = 0;
+  for (const [typed, text] of rows) {
+    const name = typed.normalize("NFC"); // "é" can be stored in two ways
+    if (!name && !text) continue;
+    if (!name) throw new Error("a snippet has no name");
+    if (!text) throw new Error(`“${name}” has no text`);
+    if (Object.hasOwn(out, name)) throw new Error(`two snippets are called “${name}”`);
+    size += new TextEncoder().encode(name + text).length;
+    setField(out, name, text);
+  }
+  if (size > 400000) throw new Error(`the snippets are ${Math.ceil(size / 1000)} KB together and can be 400 KB at most`);
+  return out;
+}
+
+// A card with a list of pairs. A save replaces the whole list, so editing waits until the saved one is on screen,
+// and the save says which version it started from. Ten4 refuses it if the list has changed since.
+function listEditor({ key, list, row, add, save: button, render, read, saved }) {
+  // `based` belongs to the rows on screen: fresh rows get a new one, and only saves of these rows move it on.
+  let edits = 0, dirty = false, based = null;
+  const edited = () => { edits++; dirty = true; };
+  $(list).addEventListener("input", edited);
+  $(list).addEventListener("click", (e) => { if (e.target.classList.contains("x")) { edited(); e.target.closest(row).remove(); } });
+  $(add).addEventListener("click", () => {
+    if (based === null) return;
+    edited();
+    $(list).insertAdjacentHTML("beforeend", render());
+    $(`${list} ${row}:last-child input`).focus();
+  });
+  $(button).addEventListener("click", () => {
+    if (!dirty) return;
+    let out;
+    try {
+      out = read([...document.querySelectorAll(`${list} ${row}`)].map((r) => {
+        const [name, text] = r.querySelectorAll("input, textarea");
+        return [name.value.trim(), text.value];
+      }));
+    } catch (e) { toast("Not saved: " + e.message); return; }
+    const submitted = edits, from = based;
+    save(() => ({ [key]: out, basedOn: { [key]: from.revision } }), saved).then((c) => {
+      if (!c) return; // the draft stays on screen
+      from.revision = c.revisions[key];
+      if (submitted === edits) { dirty = false; renderSettings(); }
+    });
+  });
+  return {
+    render() {
+      if (dirty) return;
+      const pairs = Object.entries(state.config[key]);
+      $(list).innerHTML = (pairs.length ? pairs : [["", ""]]).map(([a, b]) => render(a, b)).join("");
+      based = { revision: state.revisions[key] };
+      $(add).disabled = $(button).disabled = false;
+    },
+  };
+}
+const wordFixes = listEditor({ key: "replacements", list: "#reps", row: ".rep", add: "#addRep", save: "#saveReps",
+                               render: repRow, read: readReps, saved: "Word fixes saved" });
+const snippets = listEditor({ key: "snippets", list: "#snips", row: ".snip", add: "#addSnip", save: "#saveSnips",
+                              render: snipRow, read: readSnips, saved: "Snippets saved" });
 
 function renderStatus() {
   const p = $("#status");
@@ -380,6 +467,9 @@ function renderStats() {
   $("#sChanged").textContent = compared.length ? `${compared.filter((r) => r.claudeText !== r.localText).length}/${compared.length}` : "–";
 }
 
+// Commands Ten4 answers itself.
+const ownCommands = ["snippet", "note", "bot message", "scratch"];
+
 function renderHistory() {
   const q = $("#search").value.trim().toLowerCase();
   const rows = history.filter((r) => (filter === "all" || r.mode === filter) &&
@@ -405,14 +495,16 @@ function renderHistory() {
     const tx = (who, html, raw) => `<div class="tx"><div class="who">${who}${raw != null ? `<button class="copy" data-copy="${esc(raw)}">Copy</button>` : ""}</div>${html}</div>`;
     return `<div class="item">${meta}<div class="texts ${claude ? "" : "single"}">
       ${tx(agent ? "You asked" : "Local", `<p>${local}</p>`, r.localText)}
-      ${claude ? tx(agent ? "Claude replied" : "Claude polish", claude, r.claudeText) : ""}</div></div>`;
+      ${claude ? tx(!agent ? "Claude polish" : ownCommands.includes(r.outputMode) ? "Ten4" : "Claude replied", claude, r.claudeText) : ""}</div></div>`;
   }).join("");
   $("#more").hidden = rows.length <= shown;
 }
 
 async function pollState() {
   try {
+    const started = saves;
     const s = await api("/api/state");
+    if (started !== saves) return;
     const sig = JSON.stringify([s.config, s.mics, s.activeMic]);
     state = s;
     if (sig !== pollState.sig) { pollState.sig = sig; renderSettings(); }
@@ -483,19 +575,6 @@ $("#fillerInput").addEventListener("keydown", (e) => {
     .then((ok) => { if (ok && input.value.trim() === w) input.value = ""; });
 });
 
-$("#reps").addEventListener("input", () => { editGeneration++; repsDirty = true; });
-$("#addRep").addEventListener("click", () => { editGeneration++; repsDirty = true; $("#reps").insertAdjacentHTML("beforeend", repRow()); $("#reps .rep:last-child .f").focus(); });
-$("#reps").addEventListener("click", (e) => { if (e.target.classList.contains("x")) { editGeneration++; repsDirty = true; e.target.closest(".rep").remove(); } });
-$("#saveReps").addEventListener("click", () => {
-  const out = {};
-  document.querySelectorAll("#reps .rep").forEach((row) => {
-    const f = row.querySelector(".f").value.trim(), r = row.querySelector(".r").value;
-    if (f) out[f] = r;
-  });
-  const submitted = editGeneration;
-  save({ replacements: out }, "Word fixes saved").then((ok) => { if (ok && submitted === editGeneration) { repsDirty = false; renderSettings(); } });
-});
-
 $("#vocab").addEventListener("click", (e) => {
   const i = e.target.dataset.i; if (i == null || !state) return;
   const word = state.config.vocabulary[+i];
@@ -523,7 +602,7 @@ $("#list").addEventListener("click", async (e) => {
 });
 
 $("#cancelAgent").addEventListener("click", async () => {
-  try { const r = await api("/api/agent/cancel", { method: "POST", body: "{}" }); toast(r.cancelled ? "Cancelled" : "Nothing to cancel"); }
+  try { const r = await api("/api/agent/cancel", { method: "POST", body: "{}" }); toast(r.cancelled ? "Cancelled" : r.late ? "Too late to cancel" : "Nothing to cancel"); }
   catch (e) { toast("Cancel failed: " + e.message); }
   pollState();
 });

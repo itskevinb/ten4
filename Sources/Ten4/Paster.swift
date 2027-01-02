@@ -14,16 +14,19 @@ struct ClipboardLease<Value> {
 }
 
 enum Delivery: String {
-    static func send(validate: () -> Bool, owned: () -> Bool, inject: () -> Bool) -> Delivery {
+    /// `commit` is asked last, right before the key is posted.
+    static func send(validate: () -> Bool, owned: () -> Bool, commit: () -> Bool = { true }, inject: () -> Bool) -> Delivery {
         let matches = validate()
         guard owned() else { return .failed }
         guard matches else { return .withheld }
+        guard commit() else { return .cancelled }
         return inject() ? .attempted : .failed
     }
 
     case attempted
     case withheld = "Cannot verify destination. Use Copy last result in the menu."
     case unreadable = "Cannot preserve all clipboard formats. Use Copy last result when ready."
+    case cancelled = "Cancelled. Use Copy last result in the menu."
     case failed = "Paste failed. Use Copy last result in the menu."
 }
 
@@ -67,7 +70,7 @@ final class Paster {
         return true
     }
 
-    func paste(_ text: String, pid: pid_t?, validate: () -> Bool) -> Delivery {
+    func paste(_ text: String, pid: pid_t?, validate: () -> Bool, commit: () -> Bool = { true }) -> Delivery {
         lastResult = text
         guard let pid, pid > 0, validate() else { return .withheld }
         let pb = board
@@ -91,12 +94,12 @@ final class Paster {
         let ours = pb.changeCount
         guard pb.string(forType: marker) == token, pb.changeCount == ours else { return .failed }
         lease.own(ours, original: original)
-        let result = Delivery.send(validate: validate, owned: { pb.changeCount == ours }) {
+        let result = Delivery.send(validate: validate, owned: { pb.changeCount == ours }, commit: commit) {
             post(pid)
         }
         switch result {
         case .failed, .unreadable: restore(); return result
-        case .withheld: restore(); return .withheld
+        case .withheld, .cancelled: restore(); return result
         case .attempted: break
         }
         revision += 1
