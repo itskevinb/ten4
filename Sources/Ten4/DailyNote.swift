@@ -5,6 +5,7 @@ enum NoteProblem: String, Error {
     case vaultPath = "notesVault in config.json has to be a full path, like ~/Documents/Notes."
     case noVault = "The notes folder isn't there."
     case notVault = "The notes folder has no .obsidian folder, so it doesn't look like an Obsidian vault."
+    case off = "Daily notes is turned off in Obsidian's core plugins."
     case settings = "Ten4 can't read Obsidian's daily note settings."
     case folder = "Obsidian's daily notes folder is missing or outside the vault."
     case format = "Ten4 doesn't support Obsidian's daily note date format."
@@ -52,6 +53,11 @@ struct DailyNote {
         func settings<T: Decodable>(_ name: String, _ type: T.Type) throws -> T? {
             guard let data = try vault.read(".obsidian/" + name) else { return nil }
             do { return try JSONDecoder().decode(type, from: data) } catch { throw NoteProblem.settings }
+        }
+        // {"daily-notes": false}, or in older versions a list of what is on. Anything else counts as on.
+        if let data = try vault.read(".obsidian/core-plugins.json"), let plugins = try? JSONSerialization.jsonObject(with: data),
+           (plugins as? [String: Any])?["daily-notes"] as? Bool == false || (plugins as? [String])?.contains("daily-notes") == false {
+            throw NoteProblem.off
         }
         let daily = try settings("daily-notes.json", Settings.self)
         var folder = daily?.folder ?? ""

@@ -191,6 +191,23 @@ final class VoiceNoteTests: XCTestCase {
         }
     }
 
+    func testDailyNotesTurnedOffInObsidian() async throws {
+        for (plugins, off) in [(#"{"daily-notes":false,"graph":true}"#, true), (#"["graph","templates"]"#, true), ("[]", true),
+                               (#"{"daily-notes":true}"#, false), (#"["graph","daily-notes"]"#, false), (#"{"graph":false}"#, false),
+                               (#"{"daily-notes":"?"}"#, false), ("[1]", false), ("null", false), ("not json", false), ("", false)] {
+            let v = try Vault()
+            try v.write(".obsidian/core-plugins.json", plugins)
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result.problem, off ? .off : nil, plugins)
+            XCTAssertEqual(v.text(), off ? nil : Self.line, plugins)
+            XCTAssertEqual(v.pending.isEmpty, !off, plugins)
+            // Turned on again.
+            try v.write(".obsidian/core-plugins.json", #"{"daily-notes":true}"#)
+            await v.notes.retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), Self.line, plugins)
+        }
+    }
+
     /// An odd template only matters while today's note is missing.
     func testAddsOnceTheNoteExists() async throws {
         let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
