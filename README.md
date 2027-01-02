@@ -122,8 +122,12 @@ Ten4 knows common terminals. For any other, choose the **Terminal** profile in t
 
 Save up to 100 snippets, 10,000 characters each and 400 KB in all. A name can't start with “snippet”.
 They are stored unencrypted in `config.json`, so keep passwords out of them. History records that a
-snippet was used, not its text. If `config.json` has a snippet that can't be used, such as an empty one or
-two with the same name, no snippet is inserted and settings can't be saved until you fix the file and reload it.
+snippet was used, not its text.
+
+Edit snippets on the settings page rather than in `config.json`. If a name is repeated exactly in the file, only
+one of the two is kept, without a warning. Ten4 does notice a snippet that is empty or too long, and names that
+differ but sound the same, such as “OK” and “ok”. Then no snippet is inserted and settings can't be saved until
+you fix the file and reload it.
 
 “Note to self, …”, “scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
 and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
