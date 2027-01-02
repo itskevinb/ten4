@@ -120,6 +120,8 @@ struct Config: Codable {
     var fillerWords: [String] = Fillers.defaults
     /// "Insert the office address" → saved text, pasted as is.
     var snippets: [String: String] = [:]
+    /// Set when config.json has a snippet that can't be used. Then none is inserted until the file is fixed. Not saved.
+    var badSnippets: Bool?
     /// Folder of an Obsidian vault for "note to self". Empty = off.
     var notesVault: String = ""
     /// Spoken name → Orca bot name. Empty = off.
@@ -220,12 +222,10 @@ struct Config: Codable {
 final class ConfigFile {
     private let url: URL
     private var original: Data?
-    /// The last read kept snippets that can't be used.
-    private(set) var badSnippets = false
     enum Problem: Error { case snippets }
     init(_ url: URL) { self.url = url }
 
-    /// Unusable snippets fail a strict read. Otherwise they stay in the config, where each is refused when it is asked for.
+    /// Unusable snippets fail a strict read. Otherwise the other settings load, and saves are refused until the file is fixed.
     func read(strict: Bool = true) throws -> Config {
         let bytes: Data
         do { bytes = try Data(contentsOf: url) }
@@ -236,13 +236,11 @@ final class ConfigFile {
             original = data
             return fresh
         }
-        let config = try JSONDecoder().decode(Config.self, from: bytes)
-        let repeated = Snippet.repeatsName(bytes)
-        let bad = repeated || Snippet.problem(in: config) != nil
+        var config = try JSONDecoder().decode(Config.self, from: bytes)
+        let bad = Snippet.repeatsName(bytes) || Snippet.problem(in: config) != nil
         if strict && bad { throw Problem.snippets }
-        badSnippets = bad
-        // Only one of two repeated names was read, so saving would lose the other.
-        original = repeated ? nil : bytes
+        if bad { config.badSnippets = true }
+        original = bad ? nil : bytes
         return config
     }
 

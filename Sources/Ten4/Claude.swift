@@ -203,12 +203,13 @@ enum Claude {
 
     enum Cancel { case nothing, cancelled, tooLate }
 
-    /// Stops everything that can still be stopped.
+    /// Stops everything that can still be stopped. A stopped request no longer counts, even while it winds down.
     static func cancel() -> Cancel {
         agentLock.lock()
         let jobs = active.filter { !$0.committed }
         let result: Cancel = active.isEmpty ? .nothing : jobs.isEmpty ? .tooLate : .cancelled
         jobs.forEach { $0.stopped = true }
+        active.removeAll { $0.stopped }
         let work = jobs.map { ($0.process, $0.cancelWait) }
         agentLock.unlock()
         for (process, cancelWait) in work {

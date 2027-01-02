@@ -22,7 +22,11 @@ struct Snippet: VoiceCommand {
             end -= 1
             found = saved(spoken, end, config)
         }
-        guard let first = found.first else { return unknown(spoken, end, config) }
+        let missing = found.isEmpty ? unknown(spoken, end) : nil
+        if config.badSnippets == true, let name = found.first?.key ?? missing?.name {
+            return Snippet(name: name, text: nil, problem: "Snippets are off because config.json has one that can't be used. Fix it there, then choose Reload config in the menu.")
+        }
+        guard let first = found.first else { return missing }
         if found.count > 1 { return Snippet(name: first.key, text: nil, problem: "More than one snippet is called “\(first.key)”. Rename one in Ten4's settings.") }
         if let problem = textProblem(first.value) { return Snippet(name: first.key, text: nil, problem: "The snippet “\(first.key)” \(problem).") }
         return Snippet(name: first.key, text: first.value)
@@ -44,9 +48,9 @@ struct Snippet: VoiceCommand {
     }
 
     /// "Insert snippet X" says that there is no X. "Paste the snippet into a document" is an ordinary request.
-    private static func unknown(_ spoken: SpokenWords, _ end: Int, _ config: Config) -> Snippet? {
+    private static func unknown(_ spoken: SpokenWords, _ end: Int) -> Snippet? {
         let first = start(spoken.words, 1)
-        guard !config.snippets.isEmpty, first < end, spoken.words[first] == "snippet" else { return nil }
+        guard first < end, spoken.words[first] == "snippet" else { return nil }
         let name = spoken.words[min(start(spoken.words, first + 1), end)..<end]
         guard !name.isEmpty else { return Snippet(name: "", text: nil, problem: "Say which snippet to insert.", exact: false) }
         guard name.count <= 4, everyday.isDisjoint(with: name) else { return nil }
@@ -68,22 +72,30 @@ struct Snippet: VoiceCommand {
 
     func run(_ context: CommandContext) async -> CommandReply {
         guard let text else { return CommandReply(message: problem, failed: true) }
-        if let reason = await Self.risk(text, context) {
+        let held = { (reason: String) in
+            CommandReply(message: "“\(name)” has line breaks or control characters, and \(reason). Use Copy last result.", failed: true)
+        }
+        if let reason = Self.risk(text, context) {
             await context.hold(text)
-            return CommandReply(message: "“\(name)” has line breaks or control characters, and \(reason). Use Copy last result.", failed: true)
+            return held(reason)
         }
         let delivery = await context.paste(text)
+        if delivery != .attempted, Self.canRun(text), await context.webTerminal() { return held("this field may be a terminal that runs them as commands") }
         return CommandReply(message: delivery == .attempted ? nil : delivery.rawValue, failed: delivery != .attempted, delivery: delivery)
     }
 
-    /// Why text with line breaks or control characters can't be pasted here. In a shell they act as key presses.
-    private static func risk(_ text: String, _ context: CommandContext) async -> String? {
-        guard text.unicodeScalars.contains(where: CharacterSet.newlines.union(.controlCharacters).contains) else { return nil }
+    /// Line breaks and control characters act as key presses in a shell.
+    static func canRun(_ text: String) -> Bool {
+        text.unicodeScalars.contains(where: CharacterSet.newlines.union(.controlCharacters).contains)
+    }
+
+    /// Why such text can't be pasted here. Whether the field is a web terminal is only asked when it is about to be pasted.
+    private static func risk(_ text: String, _ context: CommandContext) -> String? {
+        guard canRun(text) else { return nil }
         let apps = [context.target.bundleID, context.target.helperBundleID].compactMap { $0?.lowercased() }
         let profiles = context.config.profiles.filter { apps.contains($0.key.lowercased()) }.compactMap { Profile(rawValue: $0.value) }
         let shell = apps.contains { app in terminals.contains { app == $0 || app.hasPrefix($0 + ".") } }
         if shell || profiles.contains(where: { [.terminal, .technical].contains($0) }) { return "this app can run them as commands" }
-        if await context.webTerminal() { return "a terminal could run them as commands" }
         return context.target.control == nil ? "Ten4 can't tell which field has the cursor" : nil
     }
 
