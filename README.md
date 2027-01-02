@@ -130,12 +130,14 @@ differ but sound the same, such as “OK” and “ok”. Then no snippet is ins
 you fix the file and reload it.
 
 “Tell Atlas the build passed” (or “ask”, or “message”) hands a message to an [Orca](https://www.onorca.dev) bot.
-List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`,
-with an extra entry for each way a name is misheard. A preview shows the bot and the whole message, and nothing
-is sent until you press Send. The bot answers in its own chat in Orca. Only listed names count: one that is a letter
-or two off stops with “Did you mean Atlas?”, and words like “me” and “everyone” are never bot names. If Ten4
-cannot confirm that a message arrived, check the bot’s chat before sending again. `orcaPath` is only needed if
-the `orca` command is not in `~/.local/bin` or `/Applications/Orca.app`.
+List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`.
+A name that is often misheard can be listed a second time under what was heard, as “at last” is here. A preview
+shows the bot and the whole message, and nothing is sent until you press Send. The bot answers in its own chat in
+Orca. Only listed names count. One that is a letter or two off, or only partly heard, stops with “Did you mean
+Atlas?”, and words like “me” and “everyone” are never bot names. Like every other request, a message stays in
+Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that a message arrived, check the bot’s
+chat before sending again. `orcaPath` is only needed if the `orca` command is not in `~/.local/bin` or
+`/Applications/Orca.app`.
 
 “Note to self, …” and “scratch that” are recognized but not set up yet. They say so
 and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
