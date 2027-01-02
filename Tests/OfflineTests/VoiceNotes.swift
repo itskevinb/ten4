@@ -672,11 +672,12 @@ final class VoiceNoteCommandTests: XCTestCase {
     }
 
     func testNoteTextAfterEachWording() {
-        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request), config: pipeline().cfg)?.text }
+        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request, config: pipeline().cfg), config: pipeline().cfg)?.text }
         for start in ["Note to self,", "Note 2 self,", "note too self", "Note to myself:", "note to my self,", "A note to self,",
                       "Note for myself,", "note four self,", "Make a note to self,", "please make a note for myself:", "Um, note to self,",
                       "Note self,", "No to self.", "Note to self -", "Note to self –", "Okay, can you make a quick note, um, to self,",
-                      "I need to note to myself", "Note to sell,", "note toself:"] {
+                      "I need to note to myself", "Note to sell,", "note toself:", "Actually, one more note to self,", "Mhm, here’s a note to self,",
+                      "Okay, note to sell,", "Note to self comma", "Note to self, comma,"] {
             XCTAssertEqual(text(start + " call Zoë to self-check"), "call Zoë to self-check", start)
         }
         XCTAssertEqual(text("Note to self, note to self"), "note to self")
@@ -693,11 +694,14 @@ final class VoiceNoteCommandTests: XCTestCase {
         XCTAssertEqual(text("Note to self - service the car"), "service the car")
         XCTAssertEqual(text("Note to self service the car"), "service the car")
         XCTAssertEqual(text("Note to self, driving lesson"), "driving lesson")
+        XCTAssertEqual(text("Note to my self-order more cable"), "order more cable")
+        XCTAssertNil(VoiceNote.match(SpokenWords("Add a note to my self-review"), config: pipeline().cfg))
     }
 
     /// It may well have been a private note, so neither Claude nor the vault gets it.
     func testPerhapsMisheardAsks() async {
-        for request in ["Note to sell the old desk", "note to cell call back", "note to itself call back", "note toself", "notes itself call back"] {
+        for request in ["Note to sell the old desk", "note to cell call back", "note to itself call back", "note toself", "notes itself call back",
+                        "note to self driving lesson on Monday", "Okay, note to self employed contractors about taxes"] {
             let p = pipeline()
             records = []
             await p.ask(request)
@@ -735,12 +739,17 @@ final class VoiceNoteCommandTests: XCTestCase {
 
     func testNothingSaid() async {
         let p = pipeline()
-        for request in ["Note to self.", "note to self, \u{7}"] {
+        for request in ["Note to self.", "note to self, \u{7}", "Make a note to self, please.", "note to self, um", "note to self comma"] {
             await p.ask(request)
             XCTAssertTrue(p.screen.messages.last?.hasPrefix("There was nothing to save") == true, request)
         }
         XCTAssertEqual(vault.pending, "")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.url("Journal").path), [])
+
+        // Only an empty note is refused. A real one keeps every word.
+        await p.ask("note to self, please call back")
+        XCTAssertEqual(p.screen.messages.last, "Noted.")
+        XCTAssertTrue(vault.text(stamp(Date()).file)?.hasSuffix(" please call back\n") == true)
     }
 
     // MARK: Stop

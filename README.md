@@ -135,7 +135,7 @@ vault. Turn it on with one line in `config.json`, then choose Reload config in t
 
 “Okay, make a quick note to self” and similar openings work too. Wordings that could mean something else, such as
 “note for myself” or a misheard “not to self”, need a comma, colon or full stop behind them, which recognition writes at a pause.
-For “note to sell …” without one, Ten4 asks whether you meant a note and sends nothing to Claude.
+For “note to sell …” or “note to self employed …” without one, Ten4 asks whether you meant a note and sends nothing to Claude.
 
 Ten4 uses the vault's own daily note folder, date format and template, and Obsidian doesn't have to be open. Its
 Daily notes core plugin has to be on. Ten4 only adds to the end and never changes text that is already there. A note

@@ -29,25 +29,32 @@ struct VoiceNote: VoiceCommand {
             return false
         }
         var marked: Bool { spoken.mark(after: count).map(",:.".contains) == true }
-        if take(atStart) { return VoiceNote(text: marked ? spoken.after(count) : nil) }
+        // "Note to self comma call back" leaves a comma in front.
+        var note: VoiceNote { VoiceNote(text: String(spoken.after(count).drop { $0 == "," || $0.isWhitespace })) }
+        if take(atStart) { return marked ? note : VoiceNote(text: nil) }
         while take(leadIns) {}
+        let led = count > 0
         if take(plain) {
-            let joined = spoken.hyphen(after: count) ? compounds : spoken.mark(after: count)?.isWhitespace == true ? neverStarts : []
-            if count < words.count, joined.contains(words[count]) { return nil }
-            return VoiceNote(text: spoken.after(count))
+            let hyphen = spoken.hyphen(after: count)
+            // "Add a note to my self-review".
+            if led, hyphen, words[count - 2] == "my" { return nil }
+            let joined = hyphen ? compounds : spoken.mark(after: count)?.isWhitespace == true ? neverStarts : []
+            if count < words.count, joined.contains(words[count]) { return hyphen ? nil : VoiceNote(text: nil) }
+            return note
         }
-        return take(misheard) && marked ? VoiceNote(text: spoken.after(count)) : nil
+        return take(misheard + atStart) && marked ? note : nil
     }
 
     private static let leadIns = ["okay", "ok", "so", "and", "also", "oh", "well", "alright", "all right", "hey", "just", "a", "another", "new",
                                   "quick", "can you", "could you", "let me", "i want to", "i need to", "make", "take", "add", "leave", "write",
-                                  "create", "save", "put"]
+                                  "create", "save", "put", "actually", "right", "yeah", "yes", "then", "but", "1 more", "this is", "here's",
+                                  "let's", "i'd like to", "i have to", "me", "mhm", "claude"]
     // Number words are digits here, so "two" is "2".
     private static let plain = phrases(["note", "notes"], ["to", "too", "2"], ["self", "myself", "my self"])
     /// These could also start an ordinary request, so they need a comma, colon or full stop behind them.
     private static let misheard = phrases(["no", "not", "node", "noted", "know", "now"], ["to", "too", "2"], ["self"])
         + phrases(["note", "notes"], ["for", "4"], ["self", "myself", "my self"]) + ["note self"]
-    /// The same, but without a mark Ten4 asks what was meant.
+    /// The same, but at the very start and without a mark, Ten4 asks what was meant.
     private static let atStart = ["note to sell", "note to cell", "note to itself", "note toself", "notes itself"]
 
     private static func phrases(_ notes: [String], _ to: [String], _ selves: [String]) -> [String] {
@@ -57,7 +64,7 @@ struct VoiceNote: VoiceCommand {
     /// "Note to self-service users" is about self-service. Any other hyphen may just be how a note was heard:
     /// "note to self-order more cable".
     private static let compounds = neverStarts.union(["service", "serve", "storage", "checkout", "care", "improvement"])
-    /// No note starts with these, so "note to self employed people" needs no hyphen.
+    /// Notes rarely start with these, so Ten4 asks about "note to self employed people".
     private static let neverStarts: Set<String> = ["employed", "employment", "esteem", "defense", "defence", "driving", "hosted",
                                                    "assessment", "taught"]
 
@@ -73,7 +80,8 @@ struct VoiceNote: VoiceCommand {
             await context.hold(context.request)
             return CommandReply(message: "Did you mean “note to self”? Nothing was saved or sent. Your words are in Copy last result.", failed: true)
         }
-        guard !text.isEmpty else {
+        // "Make a note to self, please" has no note in it either.
+        guard !SpokenWords.withoutFillers(text).isEmpty else {
             return CommandReply(message: "There was nothing to save. Say “note to self” and the note in one go.", failed: true)
         }
         // Saving it is a promise to add it, now or later, so this is the last moment to cancel.
