@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var snapshot = Selection.snapshot
     var webTerminal: (ElementID?) -> Bool = { $0?.maybeWebTerminal == true }
+    var windowPicture = WindowPicture()
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -448,6 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
+            if cfg.screenQuestions, ScreenQuestion.needsPicture(request, highlight) {
+                await keep(request, slot, "To ask about the screen, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
+                return
+            }
             let started = await MainActor.run { () -> Claude.Job? in
                 if agentBusy { showBusy(); return nil }
                 if request.isEmpty { hud.show("Say “Hey Claude” and the request in one go", seconds: 3); return nil }
@@ -502,6 +507,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
             } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
                 return
+            } else if cfg.screenQuestions, ScreenQuestion.needsPicture(text, highlight) {
+                await runScreenQuestion(text, app: commandApp, target: target, highlight: highlight, cfg: cfg, rec: rec, slot: slot, job: job)
             } else {
                 await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             }
@@ -782,6 +789,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         await MainActor.run { if !job.cancelled { agentRequest = nil } } // after a stop it may name the next request
     }
 
+    /// One picture of the window in front, one answer. Claude gets no tools, and nothing is tried twice.
+    private func runScreenQuestion(_ request: String, app: String?, target: Focus, highlight: Highlight, cfg: Config, rec: Record,
+                                   slot: DeliveryOrder.Slot, job: Claude.Job) async {
+        var rec = rec
+        rec.outputMode = "screen question"
+        let hud = feedback(job), name = app ?? target.bundleID ?? "the app", t0 = Date()
+        var unread = false
+        if case .unsupported = highlight { unread = Selection.scope(request) != .none }
+        let notice = (unread ? "Could not read selected text. " : "") + "Taking a picture of \(name)’s front window…"
+        await MainActor.run {
+            if !job.cancelled { agentRequest = request }
+            refreshChrome()
+        }
+        do {
+            let picture = try await windowPicture.take(job, target: target, name: name, blocked: cfg.screenBlockedApps,
+                                                       focus: { self.currentFocus() }, announce: { hud.show(notice) })
+            await MainActor.run { hud.show("Claude · Sending a picture of \(name): “\(request)”\nWorking…") }
+            let answer = try await Claude.look(job, request, picture: picture, config: cfg, transport: transport)
+            rec.claudeText = answer
+            rec.agentTier = "quick"
+            let words = answer.split(separator: " ").count
+            await MainActor.run { hud.show(answer, seconds: max(6, Double(words) / 3)) }
+        } catch {
+            rec.claudeError = error.localizedDescription
+            await keep(request, slot, error.localizedDescription, seconds: 10, job: job)
+        }
+        if job.cancelled { (rec.claudeError, rec.claudeText) = ("cancelled", nil) }
+        rec.claudeMs = ms(since: t0)
+        append(rec)
+        await MainActor.run { if !job.cancelled { agentRequest = nil } }
+    }
+
     @MainActor private func verifiedSelection(_ selection: Selection, target: Focus, readOnly: Bool = false) -> Bool {
         let now = currentFocus()
         guard target.confirmedWindow(now), let control = now.control,
@@ -1060,6 +1099,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.submenu = choices
             menu.addItem(item)
         }
+        let screen = add(menu, "Screen questions (send a window picture)", #selector(toggleScreenQuestions))
+        screen.state = config.screenQuestions ? .on : .off
         add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
         add(menu, "Delete history…", #selector(deleteHistory))
@@ -1099,6 +1140,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func pickSpeechModel(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let m = SpeechModel(rawValue: raw) else { return }
         setSpeechModel(m)
+    }
+
+    /// Turning it on is the only time Ten4 asks macOS for Screen Recording.
+    @objc func toggleScreenQuestions() {
+        var next = config
+        next.screenQuestions.toggle()
+        guard save(next) else { return }
+        rebuildMenu()
+        guard next.screenQuestions else { return }
+        hud.show(windowPicture.request()
+            ? "Screen questions are on. Hold left ⌃⌥ and ask “what’s this error?” to send Claude a picture of the front window."
+            : "Screen questions are on, but need Screen Recording for Ten4 in System Settings → Privacy & Security. Reopen Ten4 after allowing it.",
+                 seconds: 10)
     }
 
     @objc private func copyLast() {
