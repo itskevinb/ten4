@@ -628,7 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A stopped request leaves Copy last result alone: newer text may be there by now.
         let keepHeld = { @MainActor in if !job.cancelled, let text = held.text { self.paster.lastResult = text } }
         let context = CommandContext(
-            request: request, config: cfg, target: target, job: job,
+            request: request, said: released, config: cfg, target: target, job: job,
             hold: { text in
                 await slot.wait()
                 await MainActor.run { held.text = text; keepHeld() }

@@ -21,6 +21,8 @@ extension VoiceCommand {
 struct CommandContext {
     /// The request, with word fixes and number formatting.
     let request: String
+    /// When the key was released. Recognition can finish on the next day.
+    let said: Date
     let config: Config
     let target: Focus
     /// Cancelled by "Hey Claude, stop", the menu and the settings page. Call `commit()` right before something
