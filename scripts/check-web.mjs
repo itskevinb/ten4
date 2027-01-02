@@ -207,15 +207,17 @@ for (const [fixes, text, expected] of [
   [{}, "as is", "as is"],
 ]) assert.equal(matcher.run(`applyFixes(${JSON.stringify(text)}, ${JSON.stringify(fixes)})`), expected, text);
 
-// A selection becomes whole words without the punctuation around them, and which of several it is.
+// A selection becomes whole words without the punctuation around them, and which of several it is (-1 is none of them).
 for (const [text, part, expected] of [
   ["The cube, now.", "ub", { heard: "cube", nth: 0 }],
   ["The cube, now.", " cube, ", { heard: "cube", nth: 0 }],
   ["A caf\u00e9 cube", "af", { heard: "caf\u00e9", nth: 0 }],
-  ["cloud  code here", "oud  co", { heard: "cloud code", nth: 0 }],
+  ["cloud  code here", "oud  co", { heard: "cloud code", nth: -1 }],
   ["one, two", ", ", null],
 ]) assert.equal(JSON.stringify(matcher.run(`pickWords(${JSON.stringify(text)}, ${text.indexOf(part)}, ${text.indexOf(part) + part.length})`)), JSON.stringify(expected));
 assert.equal(matcher.run('pickWords("cube or Cube", 8, 12).nth'), 1);
+for (const [text, from, nth] of [["go go go", 0, 0], ["go go go", 3, -1], ["go go go go", 3, -1], ["go go go go", 6, 1]])
+  assert.equal(matcher.run(`pickWords("${text}", ${from}, ${from + 5}).nth`), nth, text + " from " + from);
 
 // Fix this word.
 const spoken = (localText, more) => ({ mode: "dictate", date: "2026-01-02T03:04:05Z", outputMode: "local", app: "Editor", audioSeconds: 1, sttMs: 9, localText, ...more });
@@ -322,6 +324,31 @@ for (const [text, heard, reason] of [
   assert.ok(second.html.includes("use their work then <del>their</del> <ins>there</ins> plan"), second.html);
   second.page.$("#fixDialog").fire("click", { dataset: { act: "longer", i: "1" } });
   assert.ok(second.page.$("#fixNotes").html.includes("then <del>their plan</del> <ins>there plan</ins>"), second.page.$("#fixNotes").html);
+}
+{
+  // Repeated words can be selected where no fix would match them. Another place is never taken instead.
+  const pick = async (text, from, to, should, fixes) => {
+    const p = await fixing([text], { fixes });
+    p.run(`openFix(history[0], pickWords(history[0].localText, ${from}, ${to}))`);
+    p.$("#fixShould").value = should;
+    p.$("#fixForm").fire("input");
+    return p;
+  };
+  const refused = p => {
+    assert.ok(p.notes().includes("can't place this phrase"), p.notes());
+    assert.equal(p.$("#fixSave").disabled, true);
+    assert.ok(!p.$("#fixNotes").html.includes("<del>"), p.$("#fixNotes").html);
+  };
+  refused(await pick("go go go", 3, 8, "move"));
+  refused(await pick("go go go go", 3, 8, "move"));
+  refused(await pick("the go go go go", 10, 15, "move", { "the go": "Hugo" })); // that fix moves the places of this one
+  refused(await pick(spoken("go go go", { beforeFillers: "go um go go" }), 0, 5, "move"));
+  const last = await pick("go go go", 6, 8, "move");
+  await last.press({ act: "longer", i: "0" });
+  assert.equal(last.$("#fixHeard").value, "go go");
+  refused(last);
+  const first = await pick("go go go", 0, 5, "move");
+  assert.ok(first.$("#fixNotes").html.includes("<del>go go</del> <ins>move</ins> go"), first.$("#fixNotes").html);
 }
 {
   // Ordinary speech and every word of a spoken command need a second click, on their own or together.

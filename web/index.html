@@ -611,6 +611,9 @@ const marks = /[\p{Nd}.,!?;:…]/u;
 // Word fixes run before filler words are taken out.
 const spoken = (r) => r.beforeFillers ?? r.localText;
 
+// Which of the places a fix for `phrase` would match is at `start`. Repeats can overlap ("go go go"), so -1 is none.
+const placeOf = (text, phrase, start) => fixMatches(text, { [phrase]: "" }).findIndex((m) => m.at === start);
+
 // The whole words a selection touches, without the punctuation around them.
 function pickWords(text, from, to) {
   const around = /[\s.,!?;:…"“”„«»()[\]{}]/;
@@ -622,7 +625,7 @@ function pickWords(text, from, to) {
     if (m.index < to && m.index + m[0].length > from) { start = Math.min(start, m.index); end = Math.max(end, m.index + m[0].length); }
   }
   const heard = text.slice(start, end).replace(/\s+/g, " ");
-  return { heard, nth: fixMatches(text, { [heard]: "" }).filter((m) => m.at < start).length };
+  return { heard, nth: placeOf(text, heard, start) };
 }
 
 function selectedWords(button) {
@@ -675,12 +678,16 @@ function checkFix() {
   const text = spoken(row), alone = { [heard]: "" }, here = fixMatches(text, alone), written = fixMatches(row.localText, alone).length;
   const selected = picked?.heard === heard;
   if (!here.length && !written) return refuse(`“${heard}” isn't in this dictation as whole words. A fix has to start and end with a letter or digit.`);
-  if (!here.length || (selected && here.length !== written)) return refuse("Ten4 took filler words out of this dictation, so it can't place this phrase. Choose other words next to it.");
+  const repeats = new Set(fold(heard).split(" ")).size < heard.split(" ").length; // their places can differ without the filler words
+  if (!here.length || (selected && (here.length !== written || (row.beforeFillers != null && repeats)))) return refuse("Ten4 took filler words out of this dictation, so it can't place this phrase. Choose other words next to it.");
+  const unplaced = () => refuse("Ten4 can't place this phrase. Choose other words next to it.");
+  if (selected && picked.nth < 0) return unplaced();
   const next = { ...list, [heard]: should }, wins = fixMatches(text, next);
   const winner = (m) => wins.find((w) => w.at < m.end && w.end > m.at);
   const free = here.filter((m) => winner(m).key === heard);
   const spot = selected ? here[picked.nth] : free.find((m) => m.found !== should) ?? free[0] ?? here[0];
   if (winner(spot).key !== heard) return shown(winner(spot).key);
+  if (selected && winner(spot).at !== spot.at) return unplaced();
 
   // A new fix only sees the words as heard, never what another fix wrote.
   for (const key of Object.keys(list)) {
@@ -717,7 +724,7 @@ function checkFix() {
   if ((common || others > 3) && words.length < 4) {
     c.warnings.push("Fixing a longer phrase is safer.");
     const longer = (phrase, becomes, start) => c.actions.push({ act: "longer", should: should && becomes, label: `Use “${phrase}”`,
-      picked: { heard: phrase, nth: fixMatches(text, { [phrase]: "" }).filter((m) => m.at < start).length } });
+      picked: { heard: phrase, nth: placeOf(text, phrase, start) } });
     const before = text.slice(0, spot.at).match(/([\p{L}\p{M}'’]+) $/u)?.[1], after = text.slice(spot.end).match(/^ ([\p{L}\p{M}'’]+)/u)?.[1];
     if (before) longer(`${before} ${spot.found}`, `${before} ${should}`, spot.at - before.length - 1);
     if (after) longer(`${spot.found} ${after}`, `${should} ${after}`, spot.at);
