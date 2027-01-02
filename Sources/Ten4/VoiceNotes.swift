@@ -84,7 +84,9 @@ final class VoiceNotes: @unchecked Sendable {
     /// once it has noticed, so the line is looked for after a moment, not at once.
     var settle: () -> Void = { Thread.sleep(forTimeInterval: 1) }
     /// How long to wait for a program that is holding the daily note.
-    var patience: TimeInterval = 5
+    var patience: TimeInterval = 3
+    /// How long to wait for an answer. A vault that hangs then keeps the queue, but nobody waits for it.
+    var limit: TimeInterval = 5
     var ready: (URL) -> Bool = { url in
         let state = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
         guard state?.isUbiquitousItem == true, let status = state?.ubiquitousItemDownloadingStatus, status != .current else { return true }
@@ -108,9 +110,10 @@ final class VoiceNotes: @unchecked Sendable {
     func add(_ text: String, said: Date, zone: TimeZone = .current, vault: String) async -> Result {
         let note = PendingNote(text: Self.clean(text), said: said, offset: zone.secondsFromGMT(for: said))
         do { try pending.change { $0.append(note) } } catch { return Result(saved: false) }
-        return await withCheckedContinuation { done in
-            queue.async { done.resume(returning: self.flush(vault, new: note.id)) }
-        }
+        let (answers, answer) = AsyncStream.makeStream(of: Result.self)
+        queue.async { answer.yield(self.flush(vault, new: note.id)) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit) { answer.yield(Result(problem: .slow)) }
+        return await answers.first { _ in true } ?? Result(problem: .slow)
     }
 
     func retry(vault: String) async {

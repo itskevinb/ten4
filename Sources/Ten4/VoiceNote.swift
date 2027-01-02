@@ -86,6 +86,7 @@ struct VoiceNote: VoiceCommand {
     static func message(_ result: VoiceNotes.Result) -> String {
         func count(_ n: Int) -> String { n == 1 ? "1 earlier note" : "\(n) earlier notes" }
         guard result.saved else { return "Ten4 couldn't save the note, so nothing was added. Your words are in Copy last result." }
+        if result.problem == .slow { return "Note kept and still being added. \(NoteProblem.slow.rawValue)" }
         if let problem = result.problem {
             return "Note kept, but not added yet. \(problem.rawValue) Ten4 tries again with your next note and when it starts."
         }

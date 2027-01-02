@@ -422,6 +422,38 @@ final class VoiceNoteTests: XCTestCase {
     }
 
     /// iCloud keeps only a stand-in on this Mac until the file is downloaded.
+    /// The saved note is enough to go on. The queue adds it whenever the vault answers, also if the hang began at launch.
+    func testHangingVaultKeepsNobodyWaiting() async throws {
+        for atLaunch in [false, true] {
+            let v = try Vault(), gate = DispatchSemaphore(value: 0), stuck = expectation(description: "stuck")
+            nonisolated(unsafe) var calls = 0
+            v.notes.limit = 0.3
+            v.notes.ready = { _ in calls += 1; if calls == 1 { stuck.fulfill(); gate.wait() }; return true }
+            var retry: Task<Void, Never>?
+            if atLaunch {
+                v.notes.ready = { _ in false }
+                await v.say("zero")
+                v.notes.ready = { _ in calls += 1; if calls == 1 { stuck.fulfill(); gate.wait() }; return true }
+                retry = Task { await v.notes.retry(vault: v.root.path) }
+                await fulfillment(of: [stuck], timeout: 5)
+            }
+            let start = Date()
+            for text in ["one", "two"] {
+                let result = await v.say(text)
+                XCTAssertEqual(result, VoiceNotes.Result(problem: .slow))
+                XCTAssertTrue(v.pending.contains(text))
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+            if !atLaunch { await fulfillment(of: [stuck], timeout: 5) }
+            XCTAssertNil(v.text())
+            gate.signal()
+            await retry?.value
+            await v.notes.retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), (atLaunch ? "- 14:05 zero\n" : "") + "- 14:05 one\n- 14:05 two\n")
+            XCTAssertEqual(v.pending, "")
+        }
+    }
+
     func testNotDownloaded() async throws {
         for missing in [Self.today, ".obsidian/daily-notes.json", "T.md"] {
             let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
@@ -735,6 +767,23 @@ final class VoiceNoteCommandTests: XCTestCase {
         await p.ask("pause the music")
         XCTAssertEqual(p.messages.count, 1)
         XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Claude is still working") })
+    }
+
+    func testEverythingElseWorksWhileTheVaultHangs() async throws {
+        let p = pipeline(), gate = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var calls = 0
+        vault.notes.limit = 0.3
+        vault.notes.ready = { _ in calls += 1; if calls == 1 { gate.wait() }; return true }
+        await p.ask("note to self, order more cable")
+        XCTAssertEqual(p.screen.messages.last, "Note kept and still being added. The notes folder is slow to answer.")
+        XCTAssertEqual(Claude.cancel(), .nothing)
+        await p.run("some text")
+        await p.ask("what time is it in Paris")
+        XCTAssertEqual(p.sent, ["some text"])
+        XCTAssertEqual(p.messages.count, 1)
+        gate.signal()
+        await vault.notes.retry(vault: vault.root.path)
+        XCTAssertEqual(vault.pending, "")
     }
 
     func testUnsavedNoteIsHeldForCopy() async throws {

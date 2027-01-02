@@ -15,6 +15,7 @@ enum NoteProblem: String, Error {
     case notText = "The daily note or its template isn't plain UTF-8 text."
     case notDownloaded = "A file it needs isn't downloaded from iCloud yet."
     case noAccess = "Ten4 isn't allowed to use the notes folder."
+    case slow = "The notes folder is slow to answer."
     case busy = "Another program is holding the daily note."
     case replaced = "Something else keeps changing the daily note."
     case failed = "The daily note couldn't be read or written."
