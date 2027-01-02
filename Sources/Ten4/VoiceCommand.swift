@@ -7,6 +7,8 @@ protocol VoiceCommand {
     static var kind: String { get }
     /// True when it pastes, so it waits its turn behind earlier dictations.
     static var pastes: Bool { get }
+    /// True when the next request needn't wait for it once it can't be cancelled any more, although it still finishes up.
+    static var freesAsk: Bool { get }
     /// False when only an error can come of it, such as an unknown name. An exact match in the corrected text then wins.
     var exact: Bool { get }
     func run(_ context: CommandContext) async -> CommandReply
@@ -14,6 +16,7 @@ protocol VoiceCommand {
 
 extension VoiceCommand {
     static var pastes: Bool { false }
+    static var freesAsk: Bool { false }
     var exact: Bool { true }
 }
 

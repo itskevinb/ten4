@@ -3,6 +3,7 @@ import Foundation
 /// "Note to self, order more cable" adds "- 14:05 order more cable" to the end of today's Obsidian note.
 struct VoiceNote: VoiceCommand {
     static let kind = "note"
+    static let freesAsk = true // kept already, and a retry adds it if this try can't
     /// The note, as spoken. Empty when only "note to self" was said, nil when it may have been heard wrong.
     let text: String?
     var exact: Bool { text != nil }
