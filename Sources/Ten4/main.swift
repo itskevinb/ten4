@@ -622,13 +622,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var rec = rec
         rec.outputMode = type(of: command).kind
         // A command that doesn't paste must not hold up the dictations after it, even while it waits for an answer.
-        if !type(of: command).pastes { slot.finish() }
+        if !type(of: command).pastes {
+            slot.finish()
+            // Nor the next request, once it can't be cancelled. Until it ends, a stop still answers that it is too late.
+            job.onCommit { [weak job] in DispatchQueue.main.async { self.jobs.removeAll { $0 === job } } }
+        }
         final class Held { var text: String? }
         let held = Held(), hud = feedback(job)
         // A stopped request leaves Copy last result alone: newer text may be there by now.
         let keepHeld = { @MainActor in if !job.cancelled, let text = held.text { self.paster.lastResult = text } }
         let context = CommandContext(
-            request: request, config: cfg, target: target, job: job,
+            request: request, said: released, config: cfg, target: target, job: job,
             hold: { text in
                 await slot.wait()
                 await MainActor.run { held.text = text; keepHeld() }
