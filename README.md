@@ -129,7 +129,20 @@ one of the two is kept, without a warning. Ten4 does notice a snippet that is em
 differ but sound the same, such as “OK” and “ok”. Then no snippet is inserted and settings can't be saved until
 you fix the file and reload it.
 
-“Note to self, …”, “scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
+“Note to self, order more cable” adds `- 14:05 order more cable` to the end of today's daily note in an Obsidian
+vault. “Make a note to self” and “note for myself” work too. Turn it on with one line in `config.json`, then choose
+Reload config in the menu: `"notesVault": "~/Documents/Notes"`. An empty value turns it off.
+
+Ten4 uses the vault's own daily note folder, date format and template, and Obsidian doesn't have to be open. It
+only adds to the end and never changes text that is already there. A note belongs to the day you said it. If the
+vault, the daily note or its iCloud download isn't available, the note waits in `pending-notes.jsonl` in Ten4's private
+folder, unencrypted, and Ten4 tries again with your next note and when it starts. A note can be cancelled until it
+is saved there. History keeps your words, as for other requests.
+
+If today's note doesn't exist yet, the template may use `{{title}}`, `{{date}}`, `{{time}}` and formats such as
+`{{date:dddd, MMMM D, YYYY}}`. With other template fields, open today's note in Obsidian first.
+
+“Scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
 and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
 turn one into something else. These commands need the Ask gesture, with or without “Hey Claude” in front.
 With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictation types all of them as text.
