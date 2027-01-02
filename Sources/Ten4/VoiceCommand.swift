@@ -146,12 +146,12 @@ struct SpokenWords {
     }
 
     /// The text after the first `count` words, without the punctuation that joined them, formatted as a dictation.
-    /// A sign that belongs to the next word stays: "-12 degrees", ".5 inches", ".env is missing".
+    /// A sign that belongs to the next word stays: "-12 degrees", "-$10", ".5 inches", ".env is missing".
     func after(_ count: Int) -> String {
         var rest = text[...]
         if count > 0, count <= ends.count {
             rest = text[ends[count - 1]...]
-            let joint = #"^(?:[\s,.:;!?–—-]*?(?<=\s)(?=-?\.?\p{N}|\.\p{L})|[\s,.:;!?–—-]*)"#
+            let joint = #"^(?:[\s,.:;!?–—-]*?(?<=\s)(?=-?\.?\p{N}|-\p{Sc}|\.\p{L})|[\s,.:;!?–—-]*)"#
             if let found = rest.range(of: joint, options: .regularExpression) { rest = rest[found.upperBound...] }
         }
         let said = rest.trimmingCharacters(in: .whitespacesAndNewlines)

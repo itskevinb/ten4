@@ -709,7 +709,7 @@ final class CommandSafetyTests: XCTestCase {
         XCTAssertEqual(SpokenWords("um").words, [])
         // A sign that belongs to the next word stays. What only joins the two parts goes.
         for (text, rest) in [(" -12 degrees", "-12 degrees"), (", -12 degrees", "-12 degrees"), (" .5 inches", ".5 inches"), (": .env is missing", ".env is missing"),
-                             (" -.5 degrees", "-.5 degrees"), (" - 12 bags", "12 bags"), (" -- call", "call"), (" – 12 bags", "12 bags"), ("... call", "call"),
+                             (" -.5 degrees", "-.5 degrees"), (": -$10", "-$10"), (" -€2.50 today", "-€2.50 today"), (" - $10", "$10"), (" - 12 bags", "12 bags"), (" -- call", "call"), (" – 12 bags", "12 bags"), ("... call", "call"),
                              (". Call", "Call"), (" - call", "call"), (" -call", "call"), ("-12", "12"), (", 12 bags", "12 bags")] {
             XCTAssertEqual(SpokenWords("note to self" + text).after(3), rest, text)
             XCTAssertEqual(VoiceNote.match(SpokenWords("note to self" + text, config: Config()))?.text, rest, text)
