@@ -715,6 +715,28 @@ final class VoiceNoteCommandTests: XCTestCase {
         XCTAssertEqual(vault.pending, "")
     }
 
+    /// Nothing can cancel the note any more, so the next request needn't wait for it.
+    func testAskIsFreeWhileANoteIsAdded() async throws {
+        let p = pipeline(), gate = DispatchSemaphore(value: 0), saved = expectation(description: "saved")
+        vault.notes.settle = { saved.fulfill(); gate.wait() }
+        let note = Task { await p.ask("note to self, order more cable") }
+        await fulfillment(of: [saved], timeout: 5)
+        XCTAssertEqual(Claude.cancel(), .tooLate)
+        await p.run("Hey Claude, tell me a story")
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertEqual(Claude.cancel(), .tooLate)
+        gate.signal()
+        await note.value
+        XCTAssertEqual(p.screen.messages.last, "Noted.")
+        XCTAssertEqual(Claude.cancel(), .nothing)
+
+        // Anything else still blocks the next request until it ends.
+        p.app.performQuick = { _ in await p.run("Hey Claude, tell me a story"); return "Paused" }
+        await p.ask("pause the music")
+        XCTAssertEqual(p.messages.count, 1)
+        XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Claude is still working") })
+    }
+
     func testUnsavedNoteIsHeldForCopy() async throws {
         try FileManager.default.createDirectory(at: vault.pendingFile, withIntermediateDirectories: true)
         let p = pipeline()
