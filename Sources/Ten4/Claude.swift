@@ -86,6 +86,8 @@ enum Claude {
         Pause, resume, skip and back are `pause`, `play`, `next track` and `previous track`, wrapped the same way. \
         If an osascript call fails or times out, say so in your reply instead of retrying. \
         A voice request to play, pause or skip music is the user asking for playback right now. \
+        Never capture the screen or a window by any means. For that the user can turn on Screen questions in Ten4's menu and \
+        ask “what's on my screen?”. \
         \(homeAssistant)
         """
         let quick = """
@@ -106,8 +108,9 @@ enum Claude {
         """
         let system = restricted ? selectionRules : (deep ? common : common + quick) + (selection == nil ? "" : selectionRules)
         let model = deep ? config.agentModel : config.quickModel
-        var args = ["-p", "--permission-mode", config.agentPermissionMode, "--output-format", "stream-json",
-                    "--verbose", "--append-system-prompt", system]
+        // Programs started here could use Ten4's own Screen Recording permission. The tool list ends at the next option.
+        var args = ["-p", "--permission-mode", config.agentPermissionMode, "--disallowedTools", "Bash(*screencapture*)",
+                    "--output-format", "stream-json", "--verbose", "--append-system-prompt", system]
         if restricted { args = selectionArguments(system) }
         if let model { args += ["--model", model] }
         var message = request
@@ -172,7 +175,7 @@ enum Claude {
             }
             let answer = try reply(out).trimmingCharacters(in: .whitespacesAndNewlines)
             try job.check()
-            guard !answer.isEmpty, !answer.uppercased().hasPrefix(escalate) else { throw ScreenQuestion.Problem.answer }
+            guard !answer.isEmpty else { throw ScreenQuestion.Problem.answer }
             return answer
         } catch {
             try job.check()
