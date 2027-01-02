@@ -54,6 +54,23 @@ struct ElementID: Equatable {
         return result
     }
 
+    /// True too when Accessibility can't say, for example after a timeout.
+    var maybeWebTerminal: Bool {
+        var classes: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &classes)
+        return Self.maybeWebTerminal(error, classes)
+    }
+
+    /// xterm.js, the terminal in VS Code and most web apps, marks its input field with this class.
+    /// Chromium and WebKit pass class names on to Accessibility. Other fields don't have the attribute.
+    static func maybeWebTerminal(_ error: AXError, _ classes: CFTypeRef?) -> Bool {
+        switch error {
+        case .success: return (classes as? [String])?.contains("xterm-helper-textarea") == true
+        case .attributeUnsupported, .noValue: return false
+        default: return true
+        }
+    }
+
     static func identify(_ value: AnyObject) -> Self? {
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let child = value as! AXUIElement

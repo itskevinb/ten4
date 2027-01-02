@@ -14,7 +14,7 @@ enum Wake {
     }
 
     private static let cancelRegex = try! NSRegularExpression(
-        pattern: #"^(?:stop|cancel|never ?mind|forget it|abort)\b[\s.!?,:;-]*(?:that|it|this)?[\s.!?,:;-]*$"#, options: .caseInsensitive)
+        pattern: #"^(?:stop|cancel|never ?mind|forget it|abort)\b[\s.!?,:;-]*(?:that|it|this)?[\s.!?,:;-]*(?:please)?[\s.!?,:;-]*$"#, options: .caseInsensitive)
 
     static func isCancel(_ request: String) -> Bool {
         cancelRegex.firstMatch(in: request, range: NSRange(location: 0, length: (request as NSString).length)) != nil

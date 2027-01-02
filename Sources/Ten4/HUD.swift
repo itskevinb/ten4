@@ -8,6 +8,14 @@ extension Feedback {
     func show(_ text: String) { show(text, seconds: nil) }
 }
 
+/// What an Ask request shows. Once it is stopped, it has nothing more to say.
+struct JobFeedback: Feedback {
+    let screen: Feedback
+    let job: Claude.Job?
+    func show(_ text: String, seconds: TimeInterval?) { if job?.cancelled != true { screen.show(text, seconds: seconds) } }
+    func hide() { if job?.cancelled != true { screen.hide() } }
+}
+
 /// Small floating pill at the bottom of the screen. Never takes focus.
 /// All panel access is dispatched to the main thread.
 final class HUD: Feedback, @unchecked Sendable {

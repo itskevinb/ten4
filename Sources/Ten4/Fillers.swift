@@ -122,11 +122,13 @@ enum Fillers {
         return p
     }
 
-    private static func boundaryBefore(_ s: [UInt16], _ i: Int) -> Bool {
+    /// `units` is false where a number in front doesn't make it a unit.
+    private static func boundaryBefore(_ s: [UInt16], _ i: Int, units: Bool) -> Bool {
         guard i > 0 else { return true }
         let p = s[i - 1]
         if isWord(p) || notBefore.contains(p) { return false }
         if p == dot, i > 1, isWord(s[i - 2]) { return false }            // "file.um"
+        guard units else { return true }
         if isBlank(p), i > 1, isDigit(s[i - 2]) { return false }         // "5 mm"
         if isBlank(p), i + 1 < s.count, s[i] == 109, s[i+1] == 109 {
             var j = i - 1
@@ -146,8 +148,8 @@ enum Fillers {
     }
 
     /// The end of the filler word starting at i, or nil.
-    private static func filler(_ s: [UInt16], at i: Int, _ words: [Word]) -> Int? {
-        guard i < s.count, boundaryBefore(s, i) else { return nil }
+    private static func filler(_ s: [UInt16], at i: Int, _ words: [Word], units: Bool = true) -> Int? {
+        guard i < s.count, boundaryBefore(s, i, units: units) else { return nil }
         for w in words {
             // Stutters ("u-", "u-u-") first, then the word itself from the last stutter back to the start.
             var starts = [i]
@@ -302,6 +304,51 @@ enum Fillers {
         while a < b, isBlank(out[a]) { a += 1 }
         while b > a, isBlank(out[b - 1]) { b -= 1 }
         return String(decoding: out[a..<b], as: UTF16.self)
+    }
+
+    // MARK: Openings (only here: Windows has no voice commands)
+
+    /// The text as it is, then every way to leave out one filler, two and so on among the first four, then the first five,
+    /// the first six and so on. The commas and dots around a filler go with it, and everything else is exactly as it was.
+    /// Only looks at the start, where a command is.
+    static func openings(_ text: String) -> [String] {
+        let words = compiled(defaults), s = Array(text.utf16)
+        let pause = { (u: UInt16) in isSpace(u) || [comma, dot, dash, 0x2013, 0x2014, 0x2026].contains(u) }
+        var found = [Range<Int>](), i = 0
+        while i < min(s.count, 300) {
+            guard let end = filler(s, at: i, words, units: false) else { i += 1; continue }
+            if isAcronym(s, i, end) || isMillimetres(s, i, end) { i = end; continue }
+            var next = end
+            while next < s.count, pause(s[next]) {
+                // A sign that belongs to the next word stays: "-5", ".env".
+                if [dot, dash].contains(s[next]), next + 1 < s.count, !pause(s[next + 1]) { break }
+                next += 1
+            }
+            found.append(i..<next)
+            i = next
+        }
+        let few = found.prefix(4)
+        let choices = (0..<1 << few.count).sorted { ($0.nonzeroBitCount, $0) < ($1.nonzeroBitCount, $1) }
+            .map { choice in few.indices.filter { choice >> $0 & 1 == 1 }.map { few[$0] } }
+            + found.indices.dropFirst(4).map { Array(found[...$0]) }
+        return choices.map { out in
+            var kept = [UInt16](), last = 0
+            for range in out {
+                kept += s[last..<range.lowerBound]
+                while let u = kept.last, pause(u) { kept.removeLast() }
+                kept.append(space)
+                last = range.upperBound
+            }
+            return String(decoding: kept + s[last...], as: UTF16.self)
+        }
+    }
+
+    /// "Mm" right after a number, as in "5 mm" or "five  Mm".
+    private static func isMillimetres(_ s: [UInt16], _ a: Int, _ b: Int) -> Bool {
+        guard s[a..<b].map(lower) == [109, 109] else { return false }
+        let before = s[..<a].reversed().drop(while: isBlank)
+        guard before.count < a, let last = before.first else { return false }
+        return isDigit(last) || SpokenNumbers.isMeasurementWord(String(decoding: before.prefix(while: isLetter).reversed().map(lower), as: UTF16.self))
     }
 }
 

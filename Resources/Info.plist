@@ -13,15 +13,19 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.5.0</string>
+	<string>0.6.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Ten4 lets Claude control apps like Spotify when you ask it to by voice.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Ten4 adds your spoken notes to your Obsidian vault if it is in your Documents folder.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Ten4 adds your spoken notes to your Obsidian vault if it is in iCloud Drive or a similar service.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ten4 listens while you hold the dictation key and transcribes on this Mac.</string>
 	<key>NSSupportsAutomaticTermination</key>

@@ -17,6 +17,11 @@ enum SpokenNumbers {
         ones.contains(word) || tens.contains(word) || word == "hundred" || word == "thousand"
     }
 
+    /// "two" → "2", "thirty" → "30". Takes one lowercase word, and "one" counts here.
+    static func digits(_ word: String) -> String? {
+        (ones.firstIndex(of: word) ?? tens.firstIndex(of: word).map { ($0 + 2) * 10 }).map(String.init)
+    }
+
     private static func convert(_ text: String) -> String {
         let ns = text as NSString
         let tokens = wordPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
