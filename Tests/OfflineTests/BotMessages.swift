@@ -182,17 +182,24 @@ final class BotMessageTests: XCTestCase {
     /// Only the first word of a longer name was heard, and no listed name fits.
     func testPartOfANameStops() {
         let pair = ["Atlas One": "Atlas One", "Atlas Two": "Atlas Two"], prime = ["Atlas Prime": "Atlas Prime"]
+        let rooms = ["Back Room 1": "Back Room 1", "Back Room 2": "Back Room 2"]
         for (text, bots, meant) in [("tell Atlas hello", prime, "Atlas Prime"), ("tell Atlas hello", pair, "Atlas One or Atlas Two"), ("tell Atlas", prime, "Atlas Prime"),
                                     ("tell Atlas won hello", pair, "Atlas One or Atlas Two"), ("tell Atlas to pause the music", pair, "Atlas One or Atlas Two"),
                                     ("tell bot Atlas to pause the music", ["Atlas Two": "Atlas Two"], "Atlas Two"),
                                     ("tell Atlas three it works", pair, "Atlas One or Atlas Two"), ("tell Atlas 21 build ready", pair, "Atlas One or Atlas Two"),
                                     ("tell Atlas, two people called", ["Atlas Two": "Atlas Two"], "Atlas Two"),
                                     ("tell Atlas twenty-two people came", ["Atlas Twenty": "Atlas Twenty"], "Atlas Twenty"),
-                                    ("tell blue ski hello", ["Blue Sky": "Blue Sky"], "Blue Sky")] {
+                                    ("tell blue ski hello", ["Blue Sky": "Blue Sky"], "Blue Sky"),
+                                    ("tell Atlas-3, the build passed", pair, "Atlas One or Atlas Two"), ("tell bot Atlas-three hello", pair, "Atlas One or Atlas Two"),
+                                    // Everyday words too, when only the last word is missing or wrong.
+                                    ("tell Back Room three, the link is down", rooms, "Back Room 1 or Back Room 2"), ("tell Back Room the link is down", rooms, "Back Room 1 or Back Room 2"),
+                                    ("tell Back Room-3 the link is down", rooms, "Back Room 1 or Back Room 2")] {
             XCTAssertNil(match(text, bots)?.bot, text)
             XCTAssertEqual(match(text, bots)?.problem, "Did you mean \(meant)? Nothing sent.", text)
         }
         for text in ["tell Atlas' owner hello", "ask Atlas-trained staff", "tell Atlas's owner hello"] { XCTAssertNil(match(text, prime), text) }
+        XCTAssertNil(match("ask Atlas-3-style bots about it", pair))
+        for text in ["tell back office to call", "ask Back Room-based staff", "tell Back Room' owner hello"] { XCTAssertNil(match(text, rooms), text) }
     }
 
     /// "Bot" on its own names nobody.
@@ -208,10 +215,22 @@ final class BotMessageTests: XCTestCase {
         for text in ["tell Atlas-related people the build passed", "message Atlas-based teams", "ask Atlas-2-style bots", "Tell Atlas-like stories",
                      "ask Atlas-trained staff for help", "tell atlas-themed artists to join us"] { XCTAssertNil(match(text, bots), text) }
         for (text, bot, message) in [("tell Atlas - related news is in", "Atlas", "related news is in"),
-                                     ("tell Atlas-two it works", "Atlas-2", "it works")] {
+                                     ("tell Atlas-the back room keeps dropping out", "Atlas", "the back room keeps dropping out"),
+                                     ("ask Atlas-how are you", "Atlas", "how are you"),
+                                     ("tell Atlas-two it works", "Atlas-2", "it works"),
+                                     // A longer name doesn't take the first half of a hyphenated word.
+                                     ("tell Atlas two-factor authentication failed", "Atlas", "two-factor authentication failed"),
+                                     ("tell Atlas 2-day shipping works", "Atlas", "2-day shipping works"),
+                                     ("tell Atlas-two-factor authentication failed", "Atlas", "two-factor authentication failed")] {
             XCTAssertEqual(match(text, bots)?.bot, bot, text)
             XCTAssertEqual(match(text, bots)?.message, message, text)
         }
+        let prime = ["Atlas": "Atlas", "Atlas Prime": "Atlas Prime"]
+        XCTAssertEqual(match("tell Atlas prime-time television is back", prime)?.bot, "Atlas")
+        XCTAssertEqual(match("tell Atlas prime-time television is back", prime)?.message, "prime-time television is back")
+        for text in ["tell Atlas Prime-related staff to wait", "ask Atlas Prime-trained staff"] { XCTAssertNil(match(text, prime), text) }
+        // With nothing shorter listed, the rest is the message.
+        XCTAssertEqual(match("tell Atlas Two-the code changed", ["Atlas Two": "Atlas Two"])?.message, "the code changed")
     }
 
     /// The words as recognized and the corrected ones are both tried, and an exact name beats a guess.
@@ -231,7 +250,7 @@ final class BotMessageTests: XCTestCase {
     /// From what was said to the preview, the program and Copy last result.
     func testSignsInFrontOfTheMessage() async {
         for (said, message) in [("-12 degrees by tomorrow", "-12 degrees by tomorrow"), (".5 inches fell", ".5 inches fell"), (".env is missing", ".env is missing"),
-                                ("- call back", "call back")] {
+                                ("-$10 is the change", "-$10 is the change"), ("- call back", "call back")] {
             for decision in [Decision.apply, .cancel] {
                 log = Log()
                 answer(.exited(0, Data(receipt.utf8)))

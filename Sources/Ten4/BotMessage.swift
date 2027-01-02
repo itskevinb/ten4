@@ -38,21 +38,38 @@ struct BotMessage: VoiceCommand {
             for name in meant.map({ say($0, names) }) where !choices.contains(name) { choices.append(name) }
             return stop("Did you mean \(choices.prefix(3).joined(separator: " or "))?")
         }
-        /// "Tell Atlas-related people" and "tell Atlas' owner" aren't addressed to Atlas.
-        func ordinary(_ end: Int) -> Bool { spoken.hyphen(after: end) || ["' ", "’ "].contains(where: spoken.after(end).hasPrefix) }
+        /// "Tell Atlas-related people", "ask Atlas-2-style bots" and "tell Atlas' owner" aren't addressed to Atlas.
+        /// Anything else after a hyphen is a message: the preview still asks.
+        func ordinary(_ end: Int) -> Bool {
+            var next = end
+            while spoken.hyphen(after: next) {
+                if compounds.contains(spoken.words[next]) { return true }
+                next += 1
+            }
+            return ["' ", "’ "].contains(where: spoken.after(end).hasPrefix)
+        }
         // What the first word, the first two words and so on amount to. A number can take several: "twenty two".
         let readings = spoken.nameEnds(from: start).prefix((names.map(\.words.count).max() ?? 0) + 4).map { (end: $0, words: spoken.key(start..<$0)) }
         let heard = readings.map(\.words)
 
         // The longest name wins: "Atlas Two" before "Atlas".
-        guard let (found, end) = names.compactMap({ name in readings.last { $0.words == name.words }.map { (name, $0.end) } }).max(by: { $0.1 < $1.1 }) else {
+        let fits = names.compactMap { name in readings.last { $0.words == name.words }.map { (name: name, end: $0.end) } }
+        guard let shortest = fits.map(\.end).min(), let longest = fits.map(\.end).max() else {
             if let name = near(heard, names) { return ask([name]) }
-            // "Atlas won", with only an Atlas One and an Atlas Two.
-            guard let first = readings.first, first.words.count == 1, !everyday.union(small).contains(first.words[0]), !isNumber(first.words[0]), !ordinary(first.end) else { return nil }
-            let partial = names.filter { $0.words.starts(with: first.words) }
+            // Only part of a name: "Atlas won" with an Atlas One and an Atlas Two. One everyday word isn't enough,
+            // but all words except the last are: "Back Room three" with a Back Room 1 and a Back Room 2.
+            let parts = readings.filter { !ordinary($0.end) }.map(\.words)
+            let partial = names.filter { name in
+                parts.contains { part in
+                    guard part.count == 1 else { return part.count > 1 && part == Array(name.words.dropLast()) }
+                    return part[0] == name.words[0] && !everyday.union(small).contains(part[0]) && !isNumber(part[0])
+                }
+            }
             return partial.isEmpty ? nil : ask(partial)
         }
-        if ordinary(end) { return nil }
+        if ordinary(longest) { return nil }
+        // "Atlas two-factor" is for Atlas, not Atlas Two: a longer name can't end inside a hyphenated word.
+        let (found, end) = fits.filter { $0.end == shortest || !spoken.hyphen(after: $0.end) }.max { $0.end < $1.end }!
         let message = spoken.after(end)
         let longer = names.filter { $0.words.count > found.words.count && $0.words.starts(with: found.words) }
         // "Atlas Prim" is a slip for "Atlas Prime", not a message to Atlas.
@@ -154,6 +171,12 @@ struct BotMessage: VoiceCommand {
         story stories tale tales joke jokes lie lies truth time times question questions permission help advice directions
         history board boards box format queue thread threads body text texts group chat bot received siri alexa google cortana
         """))
+
+    /// What makes "Atlas-related" one word.
+    private static let compounds = list("""
+        related based style styled like type typed specific only wide level owned run made powered led driven managed hosted trained themed
+        free friendly compatible enabled side facing user users owner owners team teams fan fans loving heavy inspired
+        """)
 
     /// The first word of an entry such as "at last" says nothing on its own: "ask at the desk".
     private static let small = list("at by as so no yes up down off")
