@@ -102,7 +102,9 @@ final class ScreenQuestionTests: XCTestCase {
             w.subrole = { [unowned self] _ in read("subrole"); return subrole }
             w.frame = { [unowned self] _ in read("frame"); return frame }
             w.windows = { [unowned self] in read("windows"); return windows }
-            w.capture = { [unowned self] window, attached, ready in
+            // macOS may get to it only after a stopped question and its test are over.
+            w.capture = { [weak self] window, attached, ready in
+                guard let self else { return nil }
                 read("list")
                 self.attached.append(attached)
                 guard await ready() else { return nil }
