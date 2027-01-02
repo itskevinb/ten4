@@ -137,6 +137,37 @@ With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictat
 “Hey Claude, stop”, the menu and the settings page can cancel an Ask request from the moment you release
 the keys, and you can ask again right away. If its text or message was already sent, Ten4 says that it is too late.
 
+### Screen questions
+
+Off until you turn on **Screen questions (send a window picture)** in the menu. macOS then asks for the Screen Recording
+permission, which Ten4 needs for nothing else. Reopen Ten4 after allowing it.
+
+With it on, hold left ⌃⌥ and ask one of these about the window in front. Ten4 sends Claude one picture of that window
+with your question:
+
+- “what's this error?”, “what does this error mean?”, “explain this error” or “how do I fix this error?”, also with
+  warning, alert, dialog or pop-up
+- “why won't this compile?”, “why isn't this building?”, also with running or loading
+- “what's on my screen?”, “what am I looking at?” or “what's wrong in this window?”
+
+Any other wording works as before and never takes a picture. Neither does dictation with fn. “Hey Claude, what's this
+error?” with fn only shows a reminder, unless it can use highlighted text. If “this error” refers to text you highlighted,
+Ten4 sends that text and no picture. A request never holds both.
+
+The panel names the app before the picture is taken. Ten4 sends nothing, and says why, if the window, app or field changed,
+if more than one window fits, if a password field has the cursor, if any app has secure keyboard input on (as Terminal
+can), if the app is in `screenBlockedApps`, or if it can't tell. Some apps don't say which field has the cursor; those
+are refused too. Your question stays in Copy last result.
+
+**What it cannot catch:** a password or other secret shown as plain text on a web page, in a terminal or in any other
+window that isn't blocked, including a password manager inside a browser. Look at the window before you ask. A dialog
+attached to the window is part of the picture.
+
+The picture is made smaller if its long edge is over 1,568 pixels. Ten4 keeps it in memory only and passes it to
+`claude -p` through standard input, with no tools, no connectors and no saved session, on the account the CLI is signed
+into. It is not in history, which does keep your question and Claude's answer. “Hey Claude, stop” works at every step,
+but it can't take back a picture that was already sent.
+
 ### Returning to a prior build
 
 Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
@@ -175,6 +206,8 @@ API billing.
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
+| `screenQuestions` | `false` | answer “what's this error?” with a picture of the front window. The menu turns it on and asks for the permission |
+| `screenBlockedApps` | common password managers and Keychain Access | bundle identifiers of apps never pictured; each also covers the identifiers under it |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |
