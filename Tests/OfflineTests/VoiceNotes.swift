@@ -597,10 +597,11 @@ final class VoiceNoteCommandTests: XCTestCase {
     }
 
     func testNoteTextAfterEachWording() {
-        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request))?.text }
+        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request), config: pipeline().cfg)?.text }
         for start in ["Note to self,", "Note 2 self,", "note too self", "Note to myself:", "note to my self,", "A note to self,",
                       "Note for myself,", "note four self,", "Make a note to self,", "please make a note for myself:", "Um, note to self,",
-                      "Note self,", "No to self.", "Note to self -", "Note to self –"] {
+                      "Note self,", "No to self.", "Note to self -", "Note to self –", "Okay, can you make a quick note, um, to self,",
+                      "I need to note to myself", "Note to sell,", "note toself:"] {
             XCTAssertEqual(text(start + " call Zoë to self-check"), "call Zoë to self-check", start)
         }
         XCTAssertEqual(text("Note to self, note to self"), "note to self")
@@ -608,13 +609,53 @@ final class VoiceNoteCommandTests: XCTestCase {
 
     /// A hyphen alone doesn't decide: recognition can write one into a real note, and that must not go to Claude.
     func testHyphenatedSelf() {
-        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request))?.text }
+        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request), config: pipeline().cfg)?.text }
         for request in ["Note to self-service users: sign in", "note to self-employed people, file early", "Make a note to self-storage customers"] {
             XCTAssertNil(text(request), request)
         }
         XCTAssertEqual(text("Note to self-order more cable"), "order more cable")
         XCTAssertEqual(text("Note to self, service the car"), "service the car")
         XCTAssertEqual(text("Note to self - service the car"), "service the car")
+        XCTAssertEqual(text("Note to self service the car"), "service the car")
+        XCTAssertEqual(text("Note to self, driving lesson"), "driving lesson")
+    }
+
+    /// It may well have been a private note, so neither Claude nor the vault gets it.
+    func testPerhapsMisheardAsks() async {
+        for request in ["Note to sell the old desk", "note to cell call back", "note to itself call back", "note toself", "notes itself call back"] {
+            let p = pipeline()
+            records = []
+            await p.ask(request)
+            XCTAssertTrue(p.screen.messages.last?.hasPrefix("Did you mean “note to self”?") == true, request)
+            XCTAssertEqual(p.app.paster.lastResult, request)
+            XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty, request)
+            XCTAssertEqual(records.map(\.outputMode), ["note"], request)
+        }
+        XCTAssertEqual(vault.pending, "")
+        // A word fix that settles it is believed.
+        let p = pipeline()
+        p.cfg.replacements = ["note to sell": "note to self"]
+        await p.ask("note to sell call back")
+        XCTAssertEqual(p.screen.messages.last, "Noted.")
+    }
+
+    /// Without a vault, Claude gets everything but the plain wording, as before voice notes.
+    func testOnlyThePlainWordingCountsWithoutAVault() async {
+        for request in ["make a note to self, call back", "okay, note to self, call back", "note to myself, call back", "note for myself, call back",
+                        "not to self, call back", "note self, call back", "note to sell the car", "no to self checkout"] {
+            let p = pipeline()
+            p.cfg.notesVault = ""
+            await p.ask(request)
+            XCTAssertEqual(p.messages.count, 1, request)
+            XCTAssertNil(p.app.paster.lastResult, request)
+        }
+        for request in ["Um, note to self, call back", "note to self-service users"] {
+            let p = pipeline()
+            p.cfg.notesVault = ""
+            await p.ask(request)
+            XCTAssertTrue(p.messages.isEmpty, request)
+            XCTAssertTrue(p.screen.messages.last?.contains("not set up yet") == true, request)
+        }
     }
 
     func testNothingSaid() async {
@@ -649,7 +690,7 @@ final class VoiceNoteCommandTests: XCTestCase {
         let p = pipeline(), job = Claude.begin()
         defer { Claude.end(job) }
         XCTAssertEqual(Claude.cancel(), .cancelled)
-        let note = try XCTUnwrap(VoiceNote.match(SpokenWords("note to self, order more cable")))
+        let note = try XCTUnwrap(VoiceNote.match(SpokenWords("note to self, order more cable"), config: p.cfg))
         let reply = await note.run(CommandContext(
             request: "note to self, order more cable", said: Date(), config: p.cfg, target: p.target, job: job,
             hold: { _ in XCTFail("held") }, copy: { _ in false }, confirm: { _, _, _ in .cancel }, paste: { _ in .withheld }, webTerminal: { false }))

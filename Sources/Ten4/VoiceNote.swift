@@ -3,42 +3,63 @@ import Foundation
 /// "Note to self, order more cable" adds "- 14:05 order more cable" to the end of today's Obsidian note.
 struct VoiceNote: VoiceCommand {
     static let kind = "note"
-    /// The note, as spoken. Empty when only "note to self" was said.
-    let text: String
+    /// The note, as spoken. Empty when only "note to self" was said, nil when it may have been heard wrong.
+    let text: String?
+    var exact: Bool { text != nil }
 
-    static func match(_ spoken: SpokenWords) -> VoiceNote? {
-        guard let count = opening(spoken.words) else { return nil }
-        if spoken.hyphen(after: count), compounds.contains(spoken.words[count]) { return nil }
-        return VoiceNote(text: spoken.after(count))
+    /// Too wide puts a request in the owner's own notes, where it shows. Too narrow sends a private note to Claude.
+    static func match(_ spoken: SpokenWords, config: Config) -> VoiceNote? {
+        let words = spoken.words
+        // Without a vault, only the plain wording says that notes aren't set up. The rest stays with Claude.
+        guard !config.notesVault.isEmpty else {
+            return words.starts(with: ["note", "to", "self"]) ? VoiceNote(text: spoken.after(3)) : nil
+        }
+        var count = 0
+        // Goes past one of these phrases, and past any "um" in it.
+        func take(_ phrases: [String]) -> Bool {
+            for phrase in phrases {
+                var end = count
+                let said = phrase.split(separator: " ").allSatisfy { word in
+                    while end < words.count, SpokenWords.withoutFillers(words[end]).isEmpty { end += 1 }
+                    defer { end += 1 }
+                    return end < words.count && words[end] == word
+                }
+                if said { count = end; return true }
+            }
+            return false
+        }
+        var marked: Bool { spoken.mark(after: count).map(",:.".contains) == true }
+        if take(atStart) { return VoiceNote(text: marked ? spoken.after(count) : nil) }
+        while take(leadIns) {}
+        if take(plain) {
+            let joined = spoken.hyphen(after: count) ? compounds : spoken.mark(after: count)?.isWhitespace == true ? neverStarts : []
+            if count < words.count, joined.contains(words[count]) { return nil }
+            return VoiceNote(text: spoken.after(count))
+        }
+        return take(misheard) && marked ? VoiceNote(text: spoken.after(count)) : nil
+    }
+
+    private static let leadIns = ["okay", "ok", "so", "and", "also", "oh", "well", "alright", "all right", "hey", "just", "a", "another", "new",
+                                  "quick", "can you", "could you", "let me", "i want to", "i need to", "make", "take", "add", "leave", "write",
+                                  "create", "save", "put"]
+    // Number words are digits here, so "two" is "2".
+    private static let plain = phrases(["note", "notes"], ["to", "too", "2"], ["self", "myself", "my self"])
+    /// These could also start an ordinary request, so they need a comma, colon or full stop behind them.
+    private static let misheard = phrases(["no", "not", "node", "noted", "know", "now"], ["to", "too", "2"], ["self"])
+        + phrases(["note", "notes"], ["for", "4"], ["self", "myself", "my self"]) + ["note self"]
+    /// The same, but without a mark Ten4 asks what was meant.
+    private static let atStart = ["note to sell", "note to cell", "note to itself", "note toself", "notes itself"]
+
+    private static func phrases(_ notes: [String], _ to: [String], _ selves: [String]) -> [String] {
+        notes.flatMap { note in to.flatMap { to in selves.map { "\(note) \(to) \($0)" } } }
     }
 
     /// "Note to self-service users" is about self-service. Any other hyphen may just be how a note was heard:
     /// "note to self-order more cable".
-    private static let compounds: Set<String> = ["service", "serve", "employed", "employment", "storage", "checkout", "care",
-                                                 "assessment", "improvement", "driving", "esteem", "defense", "defence", "hosted"]
-
-    /// How many words "note to self" takes up, also as "make a note to self" or "note for myself", and when it
-    /// is heard a little wrong. Too wide puts a request in the owner's own notes, where it shows. Too narrow
-    /// sends a private note to Claude.
-    private static func opening(_ words: [String]) -> Int? {
-        var rest = words[...]
-        func take(_ options: [String]) -> Bool {
-            guard let word = rest.first, options.contains(word) else { return false }
-            rest = rest.dropFirst()
-            return true
-        }
-        let please = take(["please"]), verb = take(["make", "take", "add", "leave", "write"]), article = take(["a"])
-        let plain = !(please || verb || article)
-        let note = take(["note"]), notes = !note && plain && take(["notes"])
-        guard note || notes || plain && take(["noted", "node", "not", "no"]) else { return nil }
-        // Number words are digits here, so "two" is "2".
-        let to = take(["to", "too", "2"]), other = !to && (note || notes) && take(["for", "4"])
-        // "Not to myself, to the team" and "note myself as absent" are ordinary requests.
-        guard to || other || note && plain else { return nil }
-        if (note || notes) && (to || other) && take(["myself"]) { return words.count - rest.count }
-        if note && plain && to { _ = take(["my"]) }
-        return take(["self"]) ? words.count - rest.count : nil
-    }
+    private static let compounds = neverStarts.union(["service", "serve", "storage", "checkout", "care", "improvement"])
+    /// No note starts with these, so "note to self employed people" needs no hyphen.
+    private static let neverStarts: Set<String> = ["employed", "employment", "esteem", "defense", "defence", "driving", "hosted",
+                                                   "assessment", "taught"]
 
     /// For notes still waiting from an earlier run.
     static func launched(_ config: Config) {
@@ -48,7 +69,10 @@ struct VoiceNote: VoiceCommand {
 
     func run(_ context: CommandContext) async -> CommandReply {
         guard !context.config.notesVault.isEmpty else { return await .notSetUp("Voice notes are", context) }
-        let text = VoiceNotes.clean(text)
+        guard let text = text.map(VoiceNotes.clean) else {
+            await context.hold(context.request)
+            return CommandReply(message: "Did you mean “note to self”? Nothing was saved or sent. Your words are in Copy last result.", failed: true)
+        }
         guard !text.isEmpty else {
             return CommandReply(message: "There was nothing to save. Say “note to self” and the note in one go.", failed: true)
         }

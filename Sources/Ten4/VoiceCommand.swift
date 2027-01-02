@@ -72,7 +72,7 @@ enum VoiceCommands {
 
     /// Each command's wording lives in its own file.
     private static func first(_ words: SpokenWords, _ config: Config) -> (any VoiceCommand)? {
-        ScratchThat.match(words) ?? VoiceNote.match(words)
+        ScratchThat.match(words) ?? VoiceNote.match(words, config: config)
             ?? BotMessage.match(words, config: config) ?? Snippet.match(words, config: config)
     }
 
@@ -153,6 +153,12 @@ struct SpokenWords {
         if count > 0, count <= ends.count { rest = text[ends[count - 1]...].drop { $0.isWhitespace || ",.:;!?-–—".contains($0) } }
         let said = rest.trimmingCharacters(in: .whitespacesAndNewlines)
         return config.map { Dictation.text($0.applyReplacements(said), fillers: nil) } ?? said
+    }
+
+    /// What is written directly behind the first `count` words, such as a space or a comma.
+    func mark(after count: Int) -> Character? {
+        guard count > 0, count <= ends.count, ends[count - 1] < text.endIndex else { return nil }
+        return text[ends[count - 1]]
     }
 
     /// The word after the first `count` is joined on with a hyphen, as in "note to self-service users".
