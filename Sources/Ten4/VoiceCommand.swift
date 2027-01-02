@@ -21,6 +21,8 @@ extension VoiceCommand {
 struct CommandContext {
     /// The request, with word fixes and number formatting.
     let request: String
+    /// When the key was released. Recognition can finish on the next day.
+    let said: Date
     let config: Config
     let target: Focus
     /// Cancelled by "Hey Claude, stop", the menu and the settings page. Call `commit()` right before something
@@ -70,7 +72,7 @@ enum VoiceCommands {
 
     /// Each command's wording lives in its own file.
     private static func first(_ words: SpokenWords, _ config: Config) -> (any VoiceCommand)? {
-        ScratchThat.match(words) ?? VoiceNote.match(words)
+        ScratchThat.match(words) ?? VoiceNote.match(words, config: config)
             ?? BotMessage.match(words, config: config) ?? Snippet.match(words, config: config)
     }
 
@@ -170,6 +172,12 @@ struct SpokenWords {
             if gap.contains(where: ",:;.!?…".contains) || (spaced && gap.last?.isWhitespace == false) { break }
         }
         return found
+    }
+
+    /// What is written directly behind the first `count` words, such as a space or a comma.
+    func mark(after count: Int) -> Character? {
+        guard count > 0, count <= ends.count, ends[count - 1] < text.endIndex else { return nil }
+        return text[ends[count - 1]]
     }
 
     /// The word after the first `count` is joined on with a hyphen, as in "note to self-service users".

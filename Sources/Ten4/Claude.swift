@@ -177,6 +177,7 @@ enum Claude {
         fileprivate weak var process: Process?
         fileprivate var cancelWait: (() -> Void)?
         fileprivate var slot: DeliveryOrder.Slot?
+        private var committing: (() -> Void)?
         var cancelled: Bool { agentLock.withLock { stopped } }
         func onCancel(_ callback: @escaping () -> Void) {
             agentLock.withLock { cancelWait = callback }
@@ -189,11 +190,16 @@ enum Claude {
         }
         /// The last look before something that can't be taken back. False = cancelled, so don't. After true, a cancel is too late.
         func commit() -> Bool {
-            agentLock.withLock {
+            let (go, callback) = agentLock.withLock {
                 if !stopped { committed = true }
-                return !stopped
+                defer { committing = nil }
+                return (!stopped, committing)
             }
+            if go { callback?() }
+            return go
         }
+        /// Called once, when a cancel becomes too late.
+        func onCommit(_ callback: @escaping () -> Void) { agentLock.withLock { committing = callback } }
         func check() throws {
             if cancelled { throw Ten4Error.claude("cancelled") }
         }

@@ -131,6 +131,24 @@ one of the two is kept, without a warning. Ten4 does notice a snippet that is em
 differ but sound the same, such as “OK” and “ok”. Then no snippet is inserted and settings can't be saved until
 you fix the file and reload it.
 
+“Note to self, order more cable” adds `- 14:05 order more cable` to the end of today's daily note in an Obsidian
+vault. Turn it on with one line in `config.json`, then choose Reload config in the menu:
+`"notesVault": "~/Documents/Notes"`. An empty value turns it off.
+
+“Okay, make a quick note to self” and similar openings work too. Wordings that could mean something else, such as
+“note for myself” or a misheard “not to self”, need a comma, colon or full stop behind them, which recognition writes at a pause.
+For “note to sell …” or “note to self employed …” without one, Ten4 asks whether you meant a note and sends nothing to Claude.
+
+Ten4 uses the vault's own daily note folder, date format and template, and Obsidian doesn't have to be open. Its
+Daily notes core plugin has to be on. Ten4 only adds to the end and never changes text that is already there. A note
+belongs to the day you said it. If the vault, the daily note or its iCloud download isn't available, the note waits in
+`pending-notes.jsonl` in Ten4's private folder, unencrypted, and Ten4 tries again with your next note and when it starts.
+A note can be cancelled until it is saved there. From then on you can ask something else while it is being added.
+History keeps your words, as for other requests.
+
+If today's note doesn't exist yet, the template may use `{{title}}`, `{{date}}`, `{{time}}` and formats such as
+`{{date:dddd, MMMM D, YYYY}}`. With other template fields, open today's note in Obsidian first.
+
 “Tell Atlas the build passed” (or “ask”, or “message”) hands a message to an [Orca](https://www.onorca.dev) bot.
 List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`.
 A name that is often misheard can be listed a second time under what was heard, as “at last” is here. A preview
@@ -141,8 +159,8 @@ Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that
 chat before sending again. `orcaPath` is only needed if the `orca` command is not in `~/.local/bin` or
 `/Applications/Orca.app`.
 
-“Note to self, …” and “scratch that” are recognized but not set up yet. They say so
-and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
+“Scratch that” is recognized but not set up yet. It says so and keeps your words in Copy last result.
+A recognized command never goes to Claude, and word fixes can't
 turn one into something else. These commands need the Ask gesture, with or without “Hey Claude” in front.
 With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictation types all of them as text.
 
@@ -187,6 +205,7 @@ API billing.
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
+| `notesVault` | `""` | folder of an Obsidian vault for “note to self”, e.g. `~/Documents/Notes`; empty = off |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |

@@ -11,6 +11,13 @@ final class CommandTests: XCTestCase {
         return p
     }
 
+    /// With a vault, so every wording of a note counts.
+    private func noting() -> Pipeline {
+        let p = pipeline()
+        p.cfg.notesVault = "/nonexistent/vault"
+        return p
+    }
+
     private func rows(_ file: String) throws -> [[String]] {
         try String(contentsOfFile: "test-phrases/" + file, encoding: .utf8).split(separator: "\n").map { $0.components(separatedBy: "\t") }
     }
@@ -23,14 +30,14 @@ final class CommandTests: XCTestCase {
 
     func testCommandPhrases() throws {
         for row in try rows("commands.tsv") {
-            XCTAssertEqual(kind(row[0], pipeline().cfg) ?? "-", row[1], row[0])
+            XCTAssertEqual(kind(row[0], noting().cfg) ?? "-", row[1], row[0])
         }
     }
 
     func testSelectionPhrasesAreNotCommands() throws {
         let phrases = try rows("selection.tsv")
         XCTAssertGreaterThan(phrases.count, 200)
-        for row in phrases { XCTAssertNil(kind(row[0], pipeline().cfg), row[0]) }
+        for row in phrases { XCTAssertNil(kind(row[0], noting().cfg), row[0]) }
     }
 
     /// Every existing request still does with the Ask gesture what it did before the commands.
@@ -56,7 +63,7 @@ final class CommandTests: XCTestCase {
 
     func testDictationTypesCommands() async throws {
         for row in try rows("commands.tsv") where row[1] != "-" {
-            let p = pipeline()
+            let p = noting()
             p.app.confirm = { _, _, _ in XCTFail(row[0]); return .cancel }
             await p.run(row[0])
             XCTAssertEqual(p.sent, [Dictation.text(row[0], fillers: p.cfg.fillerWords)])
@@ -67,7 +74,7 @@ final class CommandTests: XCTestCase {
     func testWakePhraseGivesReminder() async throws {
         for row in try rows("commands.tsv") where row[1] != "-" {
             for lost in [false, true] {
-                let p = pipeline()
+                let p = noting()
                 if lost { p.app.currentFocus = { Focus(pid: 9) } }
                 await p.run("Hey Claude, " + row[0], .selected(p.item))
                 XCTAssertTrue(p.screen.messages.last?.contains("⌃⌥") == true, row[0])
@@ -75,7 +82,7 @@ final class CommandTests: XCTestCase {
                 XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty && p.withheld.isEmpty, row[0])
             }
         }
-        let p = pipeline()
+        let p = noting()
         p.cfg.disableWake = true
         await p.run("Hey Claude, scratch that")
         XCTAssertEqual(p.sent, ["Hey Claude, scratch that"])
@@ -83,9 +90,9 @@ final class CommandTests: XCTestCase {
 
     /// Nothing that matches reaches Claude, Spotify or a window, whether or not the feature is set up.
     func testUnfinishedCommandsStop() async {
-        for (request, configured) in [("note to self, order cable", false), ("note to self, pause the music", true),
+        for (request, configured) in [("note to self, order cable", false), ("note to self, pause the music", false),
                                       ("scratch that", true),
-                                      ("Hey Claude, note to self, order cable", true)] {
+                                      ("Hey Claude, note to self, order cable", false)] {
             for lost in [false, true] {
                 let p = pipeline()
                 if !configured { p.cfg = Config() } else { p.cfg.notesVault = "/nonexistent/vault" }
@@ -120,8 +127,8 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(bot("tell Atlas it works")?.bot, "Atlas")
         XCTAssertEqual(bot("tell bot Atlas hi")?.bot, "Atlas")
         XCTAssertNil(bot("tell bot Nobody hi")?.bot)
-        XCTAssertEqual(VoiceNote.match(SpokenWords("Note to self: call Zoë at 4:30."))?.text, "call Zoë at 4:30.")
-        XCTAssertEqual(VoiceNote.match(SpokenWords("note to self"))?.text, "")
+        XCTAssertEqual(VoiceNote.match(SpokenWords("Note to self: call Zoë at 4:30."), config: cfg)?.text, "call Zoë at 4:30.")
+        XCTAssertEqual(VoiceNote.match(SpokenWords("note to self"), config: cfg)?.text, "")
         XCTAssertEqual(SpokenWords("Don’t STOP, café!").words, ["don't", "stop", "cafe"])
         XCTAssertEqual(SpokenWords("").words, [])
     }

@@ -712,7 +712,11 @@ final class CommandSafetyTests: XCTestCase {
                              (" -.5 degrees", "-.5 degrees"), (": -$10", "-$10"), (" -€2.50 today", "-€2.50 today"), (" - $10", "$10"), (" - 12 bags", "12 bags"), (" -- call", "call"), (" – 12 bags", "12 bags"), ("... call", "call"),
                              (". Call", "Call"), (" - call", "call"), (" -call", "call"), ("-12", "12"), (", 12 bags", "12 bags")] {
             XCTAssertEqual(SpokenWords("note to self" + text).after(3), rest, text)
-            XCTAssertEqual(VoiceNote.match(SpokenWords("note to self" + text, config: Config()))?.text, rest, text)
+            for vault in ["", "/nonexistent/vault"] {
+                var cfg = Config()
+                cfg.notesVault = vault
+                XCTAssertEqual(VoiceNote.match(SpokenWords("note to self" + text, config: cfg), config: cfg)?.text, rest, text)
+            }
         }
         XCTAssertEqual(SpokenWords("um").after(1), "")
         XCTAssertFalse(SpokenWords("").hyphen(after: 1))
