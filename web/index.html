@@ -349,9 +349,12 @@ const snipRow = (n = "", t = "") => `<div class="snip"><input type="text" class=
 
 function readReps(rows) {
   const out = {};
-  for (const [f, r] of rows) if (f) out[f] = r;
+  for (const [f, r] of rows) if (f) setField(out, f, r);
   return out;
 }
+
+// A name like __proto__ stays a name.
+const setField = (out, name, value) => Object.defineProperty(out, name, { value, enumerable: true, configurable: true, writable: true });
 
 // Ten4 checks names again: it knows which ones would sound the same.
 function readSnips(rows) {
@@ -364,7 +367,7 @@ function readSnips(rows) {
     if (!text) throw new Error(`“${name}” has no text`);
     if (Object.hasOwn(out, name)) throw new Error(`two snippets are called “${name}”`);
     size += new TextEncoder().encode(name + text).length;
-    Object.defineProperty(out, name, { value: text, enumerable: true }); // a name like __proto__ stays a name
+    setField(out, name, text);
   }
   if (size > 400000) throw new Error(`the snippets are ${Math.ceil(size / 1000)} KB together and can be 400 KB at most`);
   return out;
@@ -373,6 +376,7 @@ function readSnips(rows) {
 // A card with a list of pairs. A save replaces the whole list, so editing waits until the saved one is on screen,
 // and the save says which version it started from. Ten4 refuses it if the list has changed since.
 function listEditor({ key, list, row, add, save: button, render, read, saved }) {
+  // `based` belongs to the rows on screen: fresh rows get a new one, and only saves of these rows move it on.
   let edits = 0, dirty = false, based = null;
   const edited = () => { edits++; dirty = true; };
   $(list).addEventListener("input", edited);
@@ -384,7 +388,7 @@ function listEditor({ key, list, row, add, save: button, render, read, saved }) 
     $(`${list} ${row}:last-child input`).focus();
   });
   $(button).addEventListener("click", () => {
-    if (based === null) return;
+    if (!dirty) return;
     let out;
     try {
       out = read([...document.querySelectorAll(`${list} ${row}`)].map((r) => {
@@ -392,10 +396,10 @@ function listEditor({ key, list, row, add, save: button, render, read, saved }) 
         return [name.value.trim(), text.value];
       }));
     } catch (e) { toast("Not saved: " + e.message); return; }
-    const submitted = edits;
-    save(() => ({ [key]: out, basedOn: { [key]: based } }), saved).then((c) => {
+    const submitted = edits, from = based;
+    save(() => ({ [key]: out, basedOn: { [key]: from.revision } }), saved).then((c) => {
       if (!c) return; // the draft stays on screen
-      based = c.revisions[key];
+      from.revision = c.revisions[key];
       if (submitted === edits) { dirty = false; renderSettings(); }
     });
   });
@@ -404,7 +408,7 @@ function listEditor({ key, list, row, add, save: button, render, read, saved }) 
       if (dirty) return;
       const pairs = Object.entries(state.config[key]);
       $(list).innerHTML = (pairs.length ? pairs : [["", ""]]).map(([a, b]) => render(a, b)).join("");
-      based = state.revisions[key];
+      based = { revision: state.revisions[key] };
       $(add).disabled = $(button).disabled = false;
     },
   };

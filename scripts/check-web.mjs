@@ -46,7 +46,7 @@ function openPage(server) {
 function fakeServer(config) {
   const server = {
     config: { fillerWords: [], vocabulary: [], replacements: {}, snippets: {}, preferredMic: "", speechModel: "parakeet-v2", ...config },
-    puts: [], hold: null,
+    puts: [], hold: null, slow: null,
     get revisions() { return { replacements: JSON.stringify(server.config.replacements), snippets: JSON.stringify(server.config.snippets) }; },
     async answer(path, opts) {
       if (path.startsWith("/api/history")) return [200, { rows: [], size: 0, before: 0, fileID: "" }];
@@ -57,6 +57,7 @@ function fakeServer(config) {
       }
       const { basedOn, ...changes } = JSON.parse(opts.body);
       server.puts.push(changes);
+      await server.slow;
       if (basedOn && Object.keys(basedOn).some(k => basedOn[k] !== server.revisions[k])) return [409, { error: "changed somewhere else" }];
       server.config = { ...server.config, ...changes };
       return [200, { ...server.config, config: server.config, revisions: server.revisions }];
@@ -126,6 +127,37 @@ for (const { key, list, add, save } of lists) {
   release();
   await stale;
   assert.equal(one.$(list).rows.at(-1).fields[1].value, "text 4");
+  shared.hold = null;
+
+  // Without edits there is nothing to save.
+  shared.puts.length = 0;
+  one.$(save).fire("click");
+  await settle();
+  assert.deepEqual(shared.puts, [], key + ": saved without edits");
+
+  // A list waiting its turn to be saved keeps the version its rows came from, or the one its own last save made.
+  for (const own of [false, true]) {
+    const queued = fakeServer({ [key]: { a: "1" } }), tab = openPage(queued);
+    await settle();
+    const edit = text => { tab.$(list).rows[0].fields[1].value = text; tab.$(list).fire("input"); tab.$(save).fire("click"); };
+    queued.slow = new Promise(resolve => { release = resolve; });
+    if (own) edit("2"); else tab.run("save({ sounds: true })");
+    await settle();
+    edit("3");
+    if (!own) queued.config = { ...queued.config, [key]: { a: "1", remote: "new" } }; // another tab saves
+    release();
+    await settle();
+    assert.deepEqual(queued.config[key], own ? { a: "3" } : { a: "1", remote: "new" }, key + ": queued save");
+    assert.equal(tab.$(list).rows[0].fields[1].value, "3");
+  }
+
+  // A name JavaScript treats as special is a name like any other.
+  const special = fakeServer({ [key]: JSON.parse('{"__proto__":"x","a":"1"}') }), tab = openPage(special);
+  await settle();
+  tab.$(list).fire("input");
+  tab.$(save).fire("click");
+  await settle();
+  assert.equal(JSON.stringify(special.config[key]), '{"__proto__":"x","a":"1"}', key + ": special name lost");
 }
 
 const snips = fakeServer({ snippets: { "office address": "\n1 Example Street\nSampletown", 'a"b': "</textarea><b>" } });
