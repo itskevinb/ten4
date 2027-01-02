@@ -44,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var snapshot = Selection.snapshot
     var webTerminal: (ElementID?) -> Bool = { $0?.maybeWebTerminal == true }
     var windowPicture = WindowPicture()
+    /// The settings as they are now, not as they were when a recording started.
+    lazy var liveConfig = { [unowned self] in self.config }
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -795,16 +797,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var rec = rec
         rec.outputMode = "screen question"
         let hud = feedback(job), name = app ?? target.bundleID ?? "the app", t0 = Date()
-        var unread = false
-        if case .unsupported = highlight { unread = Selection.scope(request) != .none }
-        let notice = (unread ? "Could not read selected text. " : "") + "Taking a picture of \(name)’s front window…"
+        let remark: String
+        switch highlight {
+        case .selected: remark = "The highlighted text is not used. "
+        case .unsupported where Selection.scope(request) != .none: remark = "Could not read selected text. "
+        default: remark = ""
+        }
+        let notice = remark + "Taking a picture of \(name)’s front window…"
         await MainActor.run {
             if !job.cancelled { agentRequest = request }
             refreshChrome()
         }
+        let now = { @MainActor () throws -> (focus: Focus, blocked: [String]) in
+            let live = self.liveConfig()
+            guard live.screenQuestions else { throw ScreenQuestion.Problem.off }
+            // Another tab of the same window looks the same to Accessibility, but takes a click or a key.
+            guard target.inputAtStart.map({ $0 == self.hotkeys.lastInput }) ?? true else { throw ScreenQuestion.Problem.moved }
+            return (self.currentFocus(), live.screenBlockedApps)
+        }
         do {
-            let picture = try await windowPicture.take(job, target: target, name: name, blocked: cfg.screenBlockedApps,
-                                                       focus: { self.currentFocus() }, announce: { hud.show(notice) })
+            let picture = try await windowPicture.take(job, target: target, name: name, now: now, announce: { hud.show(notice) })
             await MainActor.run { hud.show("Claude · Sending a picture of \(name): “\(request)”\nWorking…") }
             let answer = try await Claude.look(job, request, picture: picture, config: cfg, transport: transport)
             rec.claudeText = answer
@@ -812,8 +824,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let words = answer.split(separator: " ").count
             await MainActor.run { hud.show(answer, seconds: max(6, Double(words) / 3)) }
         } catch {
-            rec.claudeError = error.localizedDescription
-            await keep(request, slot, error.localizedDescription, seconds: 10, job: job)
+            let message = error.localizedDescription
+            rec.claudeError = message
+            if (error as? ScreenQuestion.Problem)?.late == true {
+                // Like any failed request: Copy last result may hold newer words by now.
+                await MainActor.run { hud.show(message, seconds: 10) }
+            } else { await keep(request, slot, message, seconds: 10, job: job) }
         }
         if job.cancelled { (rec.claudeError, rec.claudeText) = ("cancelled", nil) }
         rec.claudeMs = ms(since: t0)
@@ -1150,8 +1166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildMenu()
         guard next.screenQuestions else { return }
         hud.show(windowPicture.request()
-            ? "Screen questions are on. Hold left ⌃⌥ and ask “what’s this error?” to send Claude a picture of the front window."
-            : "Screen questions are on, but need Screen Recording for Ten4 in System Settings → Privacy & Security. Reopen Ten4 after allowing it.",
+            ? "Screen questions are on. Hold left ⌃⌥ and ask “what’s this error?” to send Claude a picture of the front window. "
+                + "Only the questions listed in the README send one."
+            : "Screen questions are on, but need “Screen & System Audio Recording” for Ten4 in System Settings → Privacy & Security. "
+                + "Reopen Ten4 after allowing it. Only the questions listed in the README send a picture.",
                  seconds: 10)
     }
 

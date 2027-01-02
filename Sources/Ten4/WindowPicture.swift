@@ -24,10 +24,15 @@ struct WindowPicture {
     var request: () -> Bool = { CGRequestScreenCaptureAccess() }
     var secureInput: () -> Bool = { IsSecureEventInputEnabled() }
     var secureField: (ElementID) -> Bool? = { field in
-        var subrole: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(field.element, kAXSubroleAttribute as CFString, &subrole)
-        return secure(error, subrole)
+        func read(_ name: String) -> (AXError, CFTypeRef?) {
+            var value: CFTypeRef?
+            let error = AXUIElementCopyAttributeValue(field.element, name as CFString, &value)
+            return (error, value)
+        }
+        return secure(role: read(kAXRoleAttribute), subrole: read(kAXSubroleAttribute))
     }
+    /// What kind of window it is. nil if Accessibility can't say.
+    var subrole: (ElementID) -> String? = { $0.attribute(kAXSubroleAttribute) as? String }
     var frame: (ElementID) -> CGRect? = { window in
         var origin = CGPoint.zero, size = CGSize.zero
         guard let position = window.attribute(kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
@@ -45,17 +50,22 @@ struct WindowPicture {
             return Window(id: id, pid: pid, frame: frame)
         }
     }
-    /// The second argument is the last look, right before the picture is taken. No picture if it says no.
-    var capture: (Window, @escaping () async -> Bool) async throws -> CGImage? = Self.shoot
+    /// The second argument says whether windows attached to this one are in the picture. The third is the last look,
+    /// right before the picture is taken. No picture if it says no.
+    var capture: (Window, Bool, @escaping () async -> Bool) async throws -> CGImage? = Self.shoot
     var timeout: TimeInterval = 10
 
-    /// True for a password field. nil if Accessibility can't say, for example after a timeout.
-    static func secure(_ error: AXError, _ subrole: CFTypeRef?) -> Bool? {
-        switch error {
-        case .success: return (subrole as? String).map { $0 == kAXSecureTextFieldSubrole }
-        case .attributeUnsupported, .noValue: return false
-        default: return nil
+    /// True for a password field. nil if Accessibility can't say, for example after a timeout or for a field of unknown kind.
+    static func secure(role: (AXError, CFTypeRef?), subrole: (AXError, CFTypeRef?)) -> Bool? {
+        func known(_ value: (AXError, CFTypeRef?)) -> String? {
+            guard value.0 == .success, let name = value.1 as? String, name != kAXUnknownRole,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return name
         }
+        if known(subrole) == kAXSecureTextFieldSubrole { return true }
+        // Most fields have no subrole. Their role has to say what they are.
+        let plain = subrole.0 == .attributeUnsupported || subrole.0 == .noValue
+        return known(role) != nil && (plain || known(subrole) != nil) ? false : nil
     }
 
     // MARK: Checks
@@ -64,12 +74,14 @@ struct WindowPicture {
     private func find(_ target: Focus, name: String, blocked: [String], now: Focus) throws -> Window {
         guard let element = target.window else { throw Problem.window }
         guard target.confirmedWindow(now) else { throw Problem.moved }
-        let apps = [target.bundleID, target.helperBundleID].compactMap { $0?.lowercased() }
-        let list = blocked.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        let apps = [target.bundleID, target.helperBundleID].compactMap { $0?.lowercased() }, title = Self.entry(name)
         // An entry also covers the identifiers under it, such as an app's helpers.
-        guard !apps.contains(where: { app in list.contains { app == $0 || app.hasPrefix($0 + ".") } }) else { throw Problem.blocked(name) }
+        let listed = blocked.map(Self.entry).contains { entry in
+            !entry.isEmpty && (entry == title || apps.contains { $0 == entry || $0.hasPrefix(entry + ".") })
+        }
+        guard !listed else { throw Problem.blocked(name) }
         guard !secureInput() else { throw Problem.secureInput }
-        guard let control = target.control, let secure = secureField(control) else { throw Problem.field }
+        guard let control = target.control, let secure = secureField(control) else { throw Problem.field(name) }
         guard !secure else { throw Problem.password }
         guard let frame = frame(element), let pid = target.pid else { throw Problem.window }
         let found = windows().filter { $0.fits(frame, pid) }
@@ -77,27 +89,38 @@ struct WindowPicture {
         return found[0]
     }
 
+    /// "com.example.*" and "com.example." → "com.example". App names can hold invisible marks.
+    private static func entry(_ text: String) -> String {
+        var text = String(text.unicodeScalars.filter { $0.properties.generalCategory != .format })
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while let last = text.last, "*.".contains(last) { text.removeLast() }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The picture as JPEG. Checks everything before it is announced, right before it is taken, and before it is used.
-    func take(_ job: Claude.Job, target: Focus, name: String, blocked: [String], focus: @escaping @MainActor () -> Focus,
+    /// `now` gives the focus and the blocked apps of that moment, or throws if there must be no picture any more.
+    func take(_ job: Claude.Job, target: Focus, name: String, now: @escaping @MainActor () throws -> (focus: Focus, blocked: [String]),
               announce: @escaping @MainActor () -> Void) async throws -> Data {
         let check = { @MainActor @Sendable () throws -> Window in
             try job.check()
-            let window = try find(target, name: name, blocked: blocked, now: focus())
+            let live = try now(), window = try find(target, name: name, blocked: live.blocked, now: live.focus)
             try job.check()
             return window
         }
-        let window = try await MainActor.run {
+        let (window, attached) = try await MainActor.run {
             guard allowed() else { throw Problem.permission }
             let window = try check()
+            let attached = target.window.flatMap(subrole) == kAXStandardWindowSubrole
             announce()
-            return window
+            return (window, attached)
         }
         let image: CGImage?
         do {
             image = try await Self.first(job, within: timeout) { waiting in
-                try await capture(window) {
+                try await capture(window, attached) {
                     guard waiting() else { return false }
-                    return await (try? check()) == window
+                    let same = await (try? check()) == window
+                    return same && waiting()
                 }
             }
         } catch let problem as Problem { throw problem } catch {
@@ -127,22 +150,28 @@ struct WindowPicture {
 
     // MARK: Taking the picture
 
-    private static func shoot(_ window: Window, ready: @escaping () async -> Bool) async throws -> CGImage? {
+    private static func shoot(_ window: Window, attached: Bool, ready: @escaping () async -> Bool) async throws -> CGImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let found = content.windows.filter { $0.windowID == window.id && $0.owningApplication?.processID == window.pid }
             guard found.count == 1 else { return nil }
             let filter = SCContentFilter(desktopIndependentWindow: found[0])
-            let options = SCStreamConfiguration()
-            (options.width, options.height) = size(filter.contentRect.size, scale: CGFloat(filter.pointPixelScale))
-            options.showsCursor = false
-            options.ignoreShadowsSingleWindow = true
-            options.captureResolution = .best
-            // A dialog attached to the window belongs to the picture.
-            if #available(macOS 14.2, *) { options.includeChildWindows = true }
+            let options = options(filter.contentRect.size, scale: CGFloat(filter.pointPixelScale), attached: attached)
             guard await ready() else { return nil }
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
         } catch let error as SCStreamError where error.code == .userDeclined { throw Problem.permission }
+    }
+
+    /// With attached windows on, which is macOS's default, the picture of a dialog is its whole parent window shrunk to the
+    /// dialog's size. So they are only on for a standard window. Anything else is pictured alone.
+    static func options(_ points: CGSize, scale: CGFloat, attached: Bool) -> SCStreamConfiguration {
+        let options = SCStreamConfiguration()
+        (options.width, options.height) = size(points, scale: scale)
+        options.showsCursor = false
+        options.ignoreShadowsSingleWindow = true
+        options.captureResolution = .best
+        if #available(macOS 14.2, *) { options.includeChildWindows = attached }
+        return options
     }
 
     static let longEdge = 1568

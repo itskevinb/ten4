@@ -12,6 +12,15 @@ final class ScreenQuestionTests: XCTestCase {
         "why won't this compile?", "Why won’t this compile", "why isn't this building?", "why isn't this running?", "why isn’t this loading",
         "what's on my screen?", "what is on my screen", "what am I looking at?", "what's wrong in this window?",
         "Um, what's this error?", "please explain this error", "Hey Claude, what's this error?", "um, hey Claude, why won't this compile?",
+        "What's this error message?", "what does this dialog box mean", "what's this pop-up window", "what does this error code mean", "explain this dialogue",
+        "whats this error", "Whats on my screen?", "whats wrong in this window", "What's wrong with this window?",
+        "Okay, what's this error?", "Ok, so what's this error?", "So, why won't this compile?", "Hey, what's on my screen?", "Claude, what's this warning?",
+        "Hey Claude. Okay. What's this error?", "Can you explain this error?", "Could you please explain this warning?", "Hey, can you please tell me what this error is?",
+        "What's this error here?", "What's this error mean?", "What does this error say?", "Explain this error to me.", "Explain this warning to me, please.",
+        "Tell me what this error is.", "tell me what this pop-up means", "Why am I getting this error?", "why am I getting this error message",
+        "Why won't this build?", "why won't this run", "Why won't this page load?", "Why doesn't this compile?", "why doesn't this app run", "why doesn't this project build",
+        "Why isn't this compiling?", "Why isn't this page loading?", "why isn't this code running", "Why is this not compiling?", "why is this app not loading",
+        "What's, um, this error?", "What's this, uh, error?", "Why, um, won't this compile?", "What's this error, um?", "Okay, um, what's this error?", "What's... um... this error?",
     ]
     private static let others = [
         "what is this?", "what's this", "explain this", "is this correct?", "how does this work?", "why", "", "screen",
@@ -20,18 +29,53 @@ final class ScreenQuestionTests: XCTestCase {
         "what's on my screen time report", "what was this error", "fix this error", "how do I fix this", "why won't this work", "why won't they compile",
         "what am I looking at tomorrow", "close this window", "what's wrong with this", "tell Atlas what's on my screen", "what's this song",
     ]
+    /// Ordinary requests that come close.
+    private static let near = """
+        Why isn't this working? | What went wrong here? | Fix this error. | How do I fix this? | What's the error? | \
+        What's the error on my screen? | What is this? | What's this? | Explain this. | Explain that. | Is this correct? | Is this right? | \
+        Is this an error? | How does this work? | Summarize this. | Rewrite this. | Fix this. | Fix the typos. | Translate this to French. | \
+        What does this mean? | What does this function do? | What does this word mean? | What's this song? | What is this song? | \
+        What's playing? | Pause the music. | Play some jazz. | Next song. | Turn off the office lights. | Turn on the desk lamp. | \
+        Set the office to 40%. | Dim the desk lamp. | Turn off the screen. | Turn on my screen. | Make this room brighter. | \
+        What's the weather? | What time is it? | Tell me a joke. | What's on my calendar? | What's on my calendar today? | \
+        What's on my to-do list? | What's on my mind? | What's on my screen time report? | What's on TV tonight? | \
+        What am I looking at tomorrow? | What am I doing today? | Scratch that. | Scratch that, please. | Insert the office address. | \
+        Paste error. | Insert my screen. | Note to self, what's this error? | Note to self, fix this error. | \
+        Tell Atlas what's on my screen. | Ask Atlas what this error means. | Ask Atlas why this won't compile. | \
+        Turn this into bullet points. | Make this uppercase. | Remove the extra spaces. | Number these lines. | Stop. | \
+        I asked him what's this error and he shrugged. | The customer said why won't this compile and I had no answer. | \
+        Send Sam a message saying what's this error? | Email Sam and ask what's on my screen. | Write an email about this error. | \
+        Remind me to fix this error tomorrow. | Remind me what this error means tomorrow. | Search the web for this error. | \
+        Google this error. | Add fix this warning to my to-do list. | What was this error? | What was that error yesterday? | \
+        What's the most common error in Swift? | What's a dialog? | What does dialog mean? | What's this error I highlighted? | \
+        Explain the highlighted error. | What does the selected error mean? | What does the highlighted warning mean? | \
+        Explain this error in the selection. | Is this window closed? | Close this window. | Close this dialog. | Dismiss this alert. | \
+        Move this window to the left. | Take a screenshot. | How do I fix a flat tire? | How do I fix the dishwasher? | \
+        Why isn't the dishwasher running? | Why isn't this light working? | Why won't the printer print? | \
+        Why isn't my code compiling in general? | What's wrong in this paragraph? | What's wrong in this sentence? | \
+        What's wrong with this sentence? | What's wrong in this email? | Explain this paragraph. | Explain this email. | \
+        Explain this error handling code. | Explain this alert policy. | What does this error code do? | What's this error rate? | \
+        What's this warning light on my car? | What's this pop-up shop downtown? | What's this dialog about in the movie? | \
+        What's this alert level? | Okay, what's the weather? | So what's on my calendar? | Can you explain this? | \
+        Can you turn off the office lights? | Can you tell me what this is? | Can you tell me what this means? | \
+        Why am I getting this email? | Why am I getting this message? | Why am I so tired? | What's the error budget for this month? | \
+        What's this?  Error. | What's the dialogue in this scene? | Explain this dialogue between them. | Why won't this run until tomorrow? \
+        | Why won't this window close? | So explain this. | Okay, explain this. | Claude, what is this? | Claude, is this correct? | \
+        Can you build this? | Could you run this? | So why isn't this correct? | Tell me what this is. | Tell me what this means. | \
+        Why am I getting this? | What's this mean? | What's this message?
+        """.components(separatedBy: " | ")
 
     /// Everything a question touches, in the order it was touched.
     private final class Fake: @unchecked Sendable {
         let p = Pipeline()
         var allowed = true, secureInput = false
-        var secureField: Bool? = false
+        var secureField: Bool? = false, subrole: String? = "AXStandardWindow"
         var frame: CGRect? = CGRect(x: 10, y: 20, width: 800, height: 600)
         var windows: [WindowPicture.Window]
         var image: CGImage? = ScreenQuestionTests.drawing()
         var failure: Error?
         var focus: Focus
-        var steps = [String](), records = [Record](), captures = 0
+        var steps = [String](), records = [Record](), captures = 0, attached = [Bool]()
         var onRead: (Int, String) -> Void = { _, _ in }
         var respond: (String) throws -> String = { _ in "The disk is full." }
 
@@ -46,6 +90,7 @@ final class ScreenQuestionTests: XCTestCase {
                        .init(id: 8, pid: 1, frame: CGRect(x: 0, y: 0, width: 300, height: 200)),
                        .init(id: 9, pid: 2, frame: CGRect(x: 10, y: 20, width: 800, height: 600))]
             p.cfg.screenQuestions = on
+            p.app.liveConfig = { [unowned self] in p.cfg }
             p.app.append = { [unowned self] in records.append($0) }
             p.app.currentFocus = { [unowned self] in read("focus"); return focus }
             var w = WindowPicture()
@@ -53,10 +98,12 @@ final class ScreenQuestionTests: XCTestCase {
             w.allowed = { [unowned self] in read("allowed"); return allowed }
             w.secureInput = { [unowned self] in read("secure input"); return secureInput }
             w.secureField = { [unowned self] _ in read("field"); return secureField }
+            w.subrole = { [unowned self] _ in read("subrole"); return subrole }
             w.frame = { [unowned self] _ in read("frame"); return frame }
             w.windows = { [unowned self] in read("windows"); return windows }
-            w.capture = { [unowned self] window, ready in
+            w.capture = { [unowned self] window, attached, ready in
                 read("list")
+                self.attached.append(attached)
                 guard await ready() else { return nil }
                 captures += 1
                 read("capture")
@@ -108,7 +155,10 @@ final class ScreenQuestionTests: XCTestCase {
 
     func testPhrases() throws {
         for request in Self.phrases { XCTAssertTrue(ScreenQuestion.asks(request), request) }
-        for request in Self.others { XCTAssertFalse(ScreenQuestion.asks(request), request) }
+        XCTAssertGreaterThan(Self.near.count, 120)
+        for request in Self.others + Self.near {
+            for said in [request, "Hey Claude, " + request, Dictation.text(request, fillers: nil)] { XCTAssertFalse(ScreenQuestion.asks(said), said) }
+        }
         for file in ["selection", "commands", "wake", "fillers"] {
             let rows = try String(contentsOfFile: "test-phrases/\(file).tsv", encoding: .utf8).split(separator: "\n")
             XCTAssertGreaterThanOrEqual(rows.count, 10)
@@ -123,7 +173,8 @@ final class ScreenQuestionTests: XCTestCase {
     /// Text and a picture are never sent together, and a highlight the words don't refer to is not sent at all.
     func testHighlightTable() async throws {
         for (request, tied) in [("What's this error?", true), ("what does this error mean", true), ("how do I fix this error", true),
-                                ("what's this warning", false), ("Why won't this compile?", false), ("what's on my screen?", false)] {
+                                ("what's this warning", false), ("Why won't this compile?", false), ("what's on my screen?", false),
+                                ("Why am I getting this error?", true), ("explain this dialogue to me", false)] {
             for highlight in ["read", "empty", "unreadable"] {
                 let f = Fake(), label = "\(request) \(highlight)"
                 let selection: Highlight = highlight == "read" ? .selected(f.p.item) : highlight == "empty" ? .empty : .unsupported
@@ -135,6 +186,8 @@ final class ScreenQuestionTests: XCTestCase {
                 XCTAssertEqual(f.p.messages.first?.contains("selectedText"), text, label)
                 XCTAssertEqual(f.p.messages.first?.contains("original"), text, label)
                 XCTAssertEqual(f.shown.contains { $0.contains("Could not read selected text") }, tied && highlight == "unreadable", label)
+                XCTAssertEqual(f.shown.contains { $0.contains("highlighted text is not used") && $0.contains("Taking a picture") },
+                               !tied && highlight == "read", label)
                 XCTAssertEqual(f.shown.last, "The disk is full.", label)
                 XCTAssertEqual(f.records.count, 1, label)
             }
@@ -243,14 +296,16 @@ final class ScreenQuestionTests: XCTestCase {
 
     /// A reply can't reach the tier with tools or the document, whatever the picture talked Claude into.
     func testRepliesAreOnlyShown() async {
-        for reply in ["ESCALATE", "escalate\nplease", Claude.replaceMarker + "\nnew text", "", "  "] {
+        for reply in ["ESCALATE", "Escalated privileges are required to install this.", Claude.replaceMarker + "\nnew text", "", "  "] {
             let f = Fake()
             f.respond = { _ in reply }
             f.p.app.preview = { _, _ in XCTFail("offered an edit"); return .apply }
             await f.p.ask("What's this error?")
             XCTAssertEqual(f.p.messages.count, 1, reply)
             XCTAssertTrue(f.p.sent.isEmpty, reply)
-            if !reply.hasPrefix(Claude.replaceMarker) { XCTAssertTrue(f.shown.last?.contains("no answer") == true, reply) }
+            let empty = reply.trimmingCharacters(in: .whitespaces).isEmpty
+            XCTAssertEqual(f.shown.last?.contains("no answer"), empty, reply)
+            if reply.hasPrefix("E") { XCTAssertEqual(f.shown.last, reply) }
         }
     }
 
@@ -270,10 +325,11 @@ final class ScreenQuestionTests: XCTestCase {
 
     func testReasonsNotToSend() async {
         let cases: [(String, (Fake) -> Void)] = [
-            ("Screen Recording", { $0.allowed = false }),
+            ("Screen & System Audio Recording", { $0.allowed = false }),
+            ("were turned off", { [cfg = Config()] fake in fake.p.app.liveConfig = { cfg } }),
             ("secure keyboard input", { $0.secureInput = true }),
             ("A password field", { $0.secureField = true }),
-            ("can't tell if a password field", { $0.secureField = nil }),
+            ("Editor doesn't tell Ten4 which field has the cursor", { $0.secureField = nil }),
             ("which window", { $0.frame = nil }),
             ("which window", { $0.windows = [] }),
             ("which window", { $0.windows[1] = .init(id: 8, pid: 1, frame: $0.windows[0].frame) }),
@@ -293,7 +349,7 @@ final class ScreenQuestionTests: XCTestCase {
             if missing == "field" { target.control = nil } else { (target.window, target.windowNumber) = (nil, 7) }
             f.focus = target
             await f.p.ask("why won't this compile?", target: target)
-            refused(f, missing == "field" ? "can't tell if a password field" : "which window")
+            refused(f, missing == "field" ? "Editor doesn't tell Ten4 which field" : "which window")
         }
     }
 
@@ -306,16 +362,29 @@ final class ScreenQuestionTests: XCTestCase {
             ("secure input", "secure keyboard input", { $0.secureInput = true }),
             ("password", "A password field", { $0.secureField = true }),
             ("another window", "changed", { $0.windows[0] = .init(id: 70, pid: 1, frame: $0.windows[0].frame) }),
+            ("click", "changed", { $0.p.app.hotkeys.mouseDown() }),
+            ("key", "changed", { $0.p.app.hotkeys.keyDown(tag: nil) }),
+            ("turned off", "were turned off", { $0.p.cfg.screenQuestions = false }),
+            ("blocked", "Editor is on the list", { $0.p.cfg.screenBlockedApps = ["org.editor"] }),
             ("second window", "which window", { $0.windows[1] = .init(id: 8, pid: 1, frame: $0.windows[0].frame) }),
         ]
         for (name, reason, change) in changes {
             for moment in ["list", "capture"] {
                 let f = Fake()
                 f.onRead = { [unowned f] _, step in if step == moment { change(f) } }
-                await f.p.ask("why won't this compile?")
+                var target = f.p.target
+                target.inputAtStart = f.p.app.hotkeys.lastInput
+                await f.p.ask("why won't this compile?", target: target)
                 refused(f, reason, captured: moment == "capture", "\(name) at \(moment)")
             }
         }
+        // A click while speaking, before the first check.
+        let clicked = Fake()
+        var target = clicked.p.target
+        target.inputAtStart = clicked.p.app.hotkeys.lastInput
+        clicked.p.app.hotkeys.mouseDown()
+        await clicked.p.ask("why won't this compile?", target: target)
+        refused(clicked, "changed")
         // Changed before Ten4 got to the question.
         let f = Fake()
         f.focus.window = ElementID(element: AXUIElementCreateApplication(8))
@@ -329,6 +398,10 @@ final class ScreenQuestionTests: XCTestCase {
             ("com.apple.Passwords", nil, nil, true), ("com.1password.1password", nil, nil, true), ("com.1Password.1Password.helper", nil, nil, true),
             ("com.1password.1passwordish", nil, nil, false), ("org.host", "com.bitwarden.desktop", nil, true), ("com.bitwarden.desktop", "org.helper", nil, true),
             ("org.editor", nil, nil, false), ("org.editor", nil, [" ORG.Editor "], true), ("org.editor", nil, [""], false), ("org.editor", nil, [], false),
+            ("com.example.bank", nil, ["com.example.bank.*"], true), ("com.example.bank", nil, ["com.example.*"], true), ("com.example.bank", nil, ["com.example.bank."], true),
+            ("com.example.bank", nil, ["com.example.bank*"], true), ("com.examples.bank", nil, ["com.example.*"], false),
+            ("com.example.bank", nil, ["*"], false), ("com.example.bank", nil, [".*", " . "], false),
+            ("com.example.bank", nil, ["eDITOR"], true), ("com.example.bank", nil, [" Editor.* "], true), ("com.example.bank", nil, ["Edit"], false),
         ] as [(String, String?, [String]?, Bool)] {
             let f = Fake()
             if let list { f.p.cfg.screenBlockedApps = list }
@@ -341,11 +414,56 @@ final class ScreenQuestionTests: XCTestCase {
         }
     }
 
+    /// Some names hold an invisible mark that nobody types into a list.
+    func testBlockedAppWithMarkInItsName() async {
+        for (listed, stops) in [("chat", true), ("chats", false)] {
+            let f = Fake()
+            let target = f.p.target, job = Claude.begin()
+            defer { Claude.end(job) }
+            let picture = try? await f.p.app.windowPicture.take(job, target: target, name: "\u{200E}Chat",
+                                                                now: { (target, [listed]) }, announce: {})
+            XCTAssertEqual(picture == nil, stops, listed)
+        }
+    }
+
     func testPasswordFieldAnswers() {
-        XCTAssertEqual(WindowPicture.secure(.success, "AXSecureTextField" as CFString), true)
-        XCTAssertEqual(WindowPicture.secure(.success, "AXSearchField" as CFString), false)
-        for error in [AXError.noValue, .attributeUnsupported] { XCTAssertEqual(WindowPicture.secure(error, nil), false) }
-        for error in [AXError.cannotComplete, .failure, .invalidUIElement, .apiDisabled, .success] { XCTAssertNil(WindowPicture.secure(error, nil)) }
+        typealias Answer = (AXError, CFTypeRef?)
+        let none: [Answer] = [(.noValue, nil), (.attributeUnsupported, nil)]
+        let unclear: [Answer] = [(.success, "" as CFString), (.success, " " as CFString), (.success, "AXUnknown" as CFString), (.success, nil), (.success, 7 as CFNumber),
+                                 (.cannotComplete, nil), (.failure, nil), (.invalidUIElement, nil), (.apiDisabled, nil)]
+        func role(_ name: String) -> Answer { (.success, name as CFString) }
+        // Native fields, terminals, editors, web pages and what else can have the cursor there.
+        for name in ["AXTextField", "AXTextArea", "AXComboBox", "AXWebArea", "AXGroup", "AXScrollArea", "AXTable", "AXOutline", "AXList", "AXBrowser", "AXGrid", "AXCell",
+                     "AXRow", "AXButton", "AXLink", "AXCheckBox", "AXPopUpButton", "AXStaticText", "AXImage", "AXWindow", "AXSheet", "AXDateTimeArea"] {
+            for subrole in none { XCTAssertEqual(WindowPicture.secure(role: role(name), subrole: subrole), false, name) }
+            XCTAssertEqual(WindowPicture.secure(role: role(name), subrole: role("AXSecureTextField")), true, name)
+            for subrole in unclear { XCTAssertNil(WindowPicture.secure(role: role(name), subrole: subrole), name) }
+        }
+        for subrole in ["AXSearchField", "AXStandardWindow", "AXOutlineRow", "AXContentList", "AXLandmarkMain"] {
+            XCTAssertEqual(WindowPicture.secure(role: role("AXTextField"), subrole: role(subrole)), false, subrole)
+        }
+        for bad in none + unclear {
+            for subrole in none + unclear + [role("AXSearchField")] { XCTAssertNil(WindowPicture.secure(role: bad, subrole: subrole)) }
+            XCTAssertEqual(WindowPicture.secure(role: bad, subrole: role("AXSecureTextField")), true)
+        }
+    }
+
+    /// The menu and the settings file as the app has them, not the copy from when the recording started.
+    @MainActor func testTurnedOffInTheMenu() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for moment in ["list", "capture"] {
+            try Data(#"{"screenQuestions":true}"#.utf8).write(to: url)
+            let f = Fake(), app = AppDelegate()
+            app.hud = Screen()
+            app.settings = ConfigFile(url)
+            try app.loadSettings {}
+            app.windowPicture.request = { XCTFail("asked macOS for access"); return false }
+            f.p.app.liveConfig = { app.liveConfig() }
+            f.onRead = { _, step in if step == moment { DispatchQueue.main.sync { app.toggleScreenQuestions() } } }
+            await f.p.ask("why won't this compile?")
+            refused(f, "were turned off", captured: moment == "capture", moment)
+        }
     }
 
     // MARK: Stop
@@ -378,7 +496,7 @@ final class ScreenQuestionTests: XCTestCase {
                 let f = Fake(), entered = expectation(description: "capturing"), answered = expectation(description: "answered late")
                 let gate = AsyncStream<Void>.makeStream()
                 f.p.app.windowPicture.timeout = how == "stop" ? 30 : 0.2
-                f.p.app.windowPicture.capture = { _, ready in
+                f.p.app.windowPicture.capture = { _, _, ready in
                     if !before {
                         let go = await ready()
                         XCTAssertTrue(go)
@@ -409,6 +527,23 @@ final class ScreenQuestionTests: XCTestCase {
         }
     }
 
+    /// The time limit can run out during the last check itself.
+    func testTimeLimitDuringTheLastCheck() async {
+        let f = Fake(), answered = expectation(description: "asked")
+        f.p.app.windowPicture.timeout = 0.2
+        var go: Bool?
+        f.p.app.windowPicture.capture = { [unowned f] _, _, ready in
+            f.onRead = { _, name in if name == "windows" { Thread.sleep(forTimeInterval: 0.5) } }
+            go = await ready()
+            answered.fulfill()
+            return nil
+        }
+        await f.p.ask("why won't this compile?")
+        await fulfillment(of: [answered], timeout: 5)
+        XCTAssertEqual(go, false)
+        refused(f, "took too long")
+    }
+
     // MARK: Failures
 
     func testFailedPictures() async {
@@ -417,7 +552,7 @@ final class ScreenQuestionTests: XCTestCase {
                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()
         for (reason, change) in [
             ("could not be taken", { $0.failure = Broken() }), ("could not be taken", { $0.image = nil }), ("was empty", { $0.image = empty }),
-            ("Screen Recording", { $0.failure = ScreenQuestion.Problem.permission }),
+            ("Screen & System Audio Recording", { $0.failure = ScreenQuestion.Problem.permission }),
         ] as [(String, (Fake) -> Void)] {
             let f = Fake()
             change(f)
@@ -528,12 +663,90 @@ final class ScreenQuestionTests: XCTestCase {
             if outcome == "quoting error" {
                 XCTAssertTrue(f.shown.last?.contains("no answer") == true)
                 XCTAssertFalse(f.shown.last?.contains("Nothing sent") ?? true, "it may have been")
-                XCTAssertEqual(f.p.app.paster.lastResult, "why won't this compile?")
+                XCTAssertFalse(f.shown.last?.contains("Copy last result") ?? true)
+                XCTAssertNil(f.p.app.paster.lastResult)
             }
         }
     }
 
+    /// Words dictated in the meantime are worth more than the question.
+    @MainActor func testLateFailureKeepsNewerWords() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for (problem, kept) in [(ScreenQuestion.Problem.slow(60), true), (.answer, true), (.launch, false)] {
+            XCTAssertEqual(problem.localizedDescription.contains("Copy last result"), !kept)
+            let f = Fake(), asked = expectation(description: "asked"), gate = AsyncStream<Void>.makeStream()
+            f.p.app.transport = { _, _, _ in
+                asked.fulfill()
+                for await _ in gate.stream {}
+                switch problem {
+                case .slow: throw Ten4Error.claude("timed out after 60s")
+                case .launch: throw Ten4Error.claude("could not launch \(Config().claudePath)")
+                default: throw Ten4Error.claude("usage limit")
+                }
+            }
+            // The real paste code, which gives up before it touches a clipboard because another app is in front.
+            f.p.app.paster.board = board
+            f.p.app.paster.post = { _ in XCTFail("pasted"); return false }
+            f.p.app.sendPaste = f.p.app.paster.paste
+            let asking = Task { await f.p.ask("why won't this compile?") }
+            await fulfillment(of: [asked], timeout: 5)
+            f.focus.pid = 4
+            await f.p.run("a long paragraph")
+            XCTAssertEqual(f.p.app.paster.lastResult, "a long paragraph")
+            gate.continuation.finish()
+            await asking.value
+            XCTAssertEqual(f.shown.last, problem.localizedDescription)
+            XCTAssertEqual(f.p.app.paster.lastResult, kept ? "a long paragraph" : "why won't this compile?")
+        }
+    }
+
+    // MARK: The ordinary agent
+
+    /// Programs it starts have Ten4's own Screen Recording permission, whether the setting is on or off.
+    func testOrdinaryAskCannotCapture() async throws {
+        for on in [true, false] {
+            let f = Fake(on: on)
+            var replies = ["ESCALATE", "done"]
+            f.respond = { _ in replies.removeFirst() }
+            await f.p.ask("What's the error on my screen?")
+            XCTAssertEqual(f.p.args.count, 2)
+            XCTAssertEqual(f.captures, 0)
+            for args in f.p.args {
+                XCTAssertEqual(args.prefix(3), ["-p", "--permission-mode", f.p.cfg.agentPermissionMode])
+                let option = try XCTUnwrap(args.firstIndex(of: "--disallowedTools"))
+                XCTAssertEqual(args[option + 1], "Bash(*screencapture*)")
+                XCTAssertTrue(args[option + 2].hasPrefix("--"), "the list would go on with \(args[option + 2])")
+                let system = try XCTUnwrap(args.firstIndex(of: "--append-system-prompt"))
+                XCTAssertTrue(args[system + 1].contains("Never capture the screen or a window by any means."))
+                XCTAssertTrue(args[system + 1].contains("“what's on my screen?”"))
+            }
+        }
+        // Highlighted text has no tools to take away.
+        let f = Fake()
+        await f.p.ask("explain this error", .selected(f.p.item))
+        XCTAssertEqual(f.p.args.first?.contains("--disallowedTools"), false)
+    }
+
     // MARK: The picture
+
+    /// The picture of a dialog with attached windows on is its parent, too small to read.
+    func testDialogsArePicturedAlone() async {
+        for (subrole, attached) in [("AXStandardWindow", true), ("AXDialog", false), ("AXSystemDialog", false), ("AXFloatingWindow", false), ("AXUnknown", false),
+                                    ("", false), (nil, false)] as [(String?, Bool)] {
+            let f = Fake()
+            f.subrole = subrole
+            await f.p.ask("what's this dialog?")
+            XCTAssertEqual(f.attached, [attached], subrole ?? "none")
+            XCTAssertEqual(f.pictures, 1, subrole ?? "none")
+        }
+        for attached in [true, false] {
+            let options = WindowPicture.options(CGSize(width: 434, height: 186), scale: 2, attached: attached)
+            XCTAssertEqual([options.width, options.height], [868, 372])
+            XCTAssertFalse(options.showsCursor)
+            if #available(macOS 14.2, *) { XCTAssertEqual(options.includeChildWindows, attached) }
+        }
+    }
 
     func testPictureSize() throws {
         for (points, scale, width, height) in [(CGSize(width: 800, height: 600), 1.0, 800, 600), (CGSize(width: 800, height: 600), 2.0, 1568, 1176),
@@ -570,7 +783,8 @@ final class ScreenQuestionTests: XCTestCase {
             app.toggleScreenQuestions()
             XCTAssertTrue(try saved())
             XCTAssertEqual(requests, 1)
-            XCTAssertEqual(screen.messages.last?.contains("Privacy & Security"), !granted)
+            XCTAssertEqual(screen.messages.last?.contains("“Screen & System Audio Recording” for Ten4 in System Settings → Privacy & Security"), !granted)
+            XCTAssertEqual(screen.messages.last?.contains("Only the questions listed in the README send"), true)
             app.toggleScreenQuestions()
             XCTAssertFalse(try saved())
             XCTAssertEqual(requests, 1, "turning it off asks for nothing")

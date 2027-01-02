@@ -38,7 +38,7 @@ enum ScreenQuestion {
 
     /// Why there is no answer. Never quotes macOS or Claude Code, whose own words could repeat what was sent.
     enum Problem: LocalizedError, Equatable {
-        case permission, moved, window, blocked(String), password, field, secureInput
+        case permission, off, moved, window, blocked(String), password, field(String), secureInput
         case capture, blank, timeout
         case launch, slow(Int), answer
 
@@ -47,16 +47,16 @@ enum ScreenQuestion {
             let reason: String
             switch self {
             case .permission:
-                return "Screen questions need Screen Recording for Ten4 in System Settings → Privacy & Security. Nothing sent. "
+                return "Screen questions need “Screen & System Audio Recording” for Ten4 in System Settings → Privacy & Security. Nothing sent. "
                     + "Reopen Ten4 after allowing it. " + kept
-            case .slow(let seconds): return "Claude took longer than \(seconds) seconds. The picture may have been sent. " + kept
-            case .answer:
-                return "Claude gave no answer. The picture may have been sent. An ordinary question shows whether Claude works. " + kept
+            case .slow(let seconds): return "Claude took longer than \(seconds) seconds. The picture may have been sent."
+            case .answer: return "Claude gave no answer. The picture may have been sent. An ordinary question shows whether Claude works."
+            case .off: reason = "Screen questions were turned off."
             case .moved: reason = "The window, app or field changed."
             case .window: reason = "Ten4 can't tell which window is in front."
             case .blocked(let app): reason = "\(app) is on the list of apps Ten4 never takes a picture of."
             case .password: reason = "A password field has the cursor."
-            case .field: reason = "Ten4 can't tell if a password field has the cursor."
+            case .field(let app): reason = "\(app) doesn't tell Ten4 which field has the cursor."
             case .secureInput: reason = "An app has secure keyboard input on, as for a password."
             case .capture: reason = "The picture could not be taken."
             case .blank: reason = "The picture was empty."
@@ -64,6 +64,14 @@ enum ScreenQuestion {
             case .launch: reason = "Could not start Claude Code."
             }
             return "\(reason) Nothing sent. \(kept)"
+        }
+
+        /// The picture may have reached Claude. All others come before that.
+        var late: Bool {
+            switch self {
+            case .slow, .answer: return true
+            default: return false
+            }
         }
     }
 }
