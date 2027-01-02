@@ -53,7 +53,7 @@ struct VoiceNote: VoiceCommand {
             return CommandReply(message: "There was nothing to save. Say “note to self” and the note in one go.", failed: true)
         }
         // Saving it is a promise to add it, now or later, so this is the last moment to cancel.
-        guard context.job.commit() else { return CommandReply(message: "Cancelled. The note wasn't saved.", failed: true) }
+        guard context.job.commit() else { return CommandReply() }
         let result = await VoiceNotes.shared.add(text, said: context.said, vault: context.config.notesVault)
         if !result.saved { await context.hold(context.request) }
         return CommandReply(message: Self.message(result), failed: !result.saved || result.problem != nil)

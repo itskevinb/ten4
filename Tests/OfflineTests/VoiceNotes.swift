@@ -638,7 +638,9 @@ final class VoiceNoteCommandTests: XCTestCase {
         }
         await p.app.process(.agent, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1, mic: "", released: Date(),
                             stages: "", app: "Editor", target: p.target, highlight: .empty, cfg: p.cfg)
-        XCTAssertEqual(p.screen.messages.last, "Cancelled")
+        XCTAssertTrue(p.screen.messages.isEmpty) // whoever stopped it has said so
+        XCTAssertNil(p.app.paster.lastResult)
+        XCTAssertEqual(records.map(\.claudeError), ["cancelled"])
         try await nothingWritten()
     }
 
@@ -651,8 +653,7 @@ final class VoiceNoteCommandTests: XCTestCase {
         let reply = await note.run(CommandContext(
             request: "note to self, order more cable", said: Date(), config: p.cfg, target: p.target, job: job,
             hold: { _ in XCTFail("held") }, copy: { _ in false }, confirm: { _, _, _ in .cancel }, paste: { _ in .withheld }, webTerminal: { false }))
-        XCTAssertEqual(reply.message, "Cancelled. The note wasn't saved.")
-        XCTAssertTrue(reply.failed)
+        XCTAssertNil(reply.message)
         try await nothingWritten()
     }
 
