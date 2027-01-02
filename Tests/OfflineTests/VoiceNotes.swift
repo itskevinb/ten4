@@ -587,6 +587,24 @@ final class VoiceNoteCommandTests: XCTestCase {
         XCTAssertTrue(vault.text(stamp(Date()).file)?.hasSuffix(" order more cable\n") == true)
     }
 
+    func testNoteTextAfterEachWording() {
+        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request))?.text }
+        for start in ["Note to self,", "Note 2 self,", "note too self", "Note to myself:", "note to my self,", "A note to self,",
+                      "Note self,", "No to self.", "Note to self -", "Note to self –"] {
+            XCTAssertEqual(text(start + " call Zoë to self-check"), "call Zoë to self-check", start)
+        }
+        XCTAssertEqual(text("Note to self, note to self"), "note to self")
+    }
+
+    /// Waiting for the shared helper that says whether the next word is joined by a hyphen. Once the match
+    /// uses it, this expected failure fails the test and has to go.
+    func testHyphenatedSelfIsNotANote() {
+        XCTExpectFailure("The hyphen helper isn't in this base yet")
+        for request in ["Note to self-service users: sign in", "note to self-employed people, file early"] {
+            XCTAssertNil(VoiceNote.match(SpokenWords(request)), request)
+        }
+    }
+
     func testNothingSaid() async {
         let p = pipeline()
         for request in ["Note to self.", "note to self, \u{7}"] {

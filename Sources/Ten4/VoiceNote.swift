@@ -7,7 +7,23 @@ struct VoiceNote: VoiceCommand {
     let text: String
 
     static func match(_ spoken: SpokenWords) -> VoiceNote? {
-        spoken.words.starts(with: ["note", "to", "self"]) ? VoiceNote(text: spoken.after(3)) : nil
+        opening(spoken.words).map { VoiceNote(text: spoken.after($0)) }
+    }
+
+    /// How many words "note to self" takes up, also when it is heard a little wrong. Too wide puts a request
+    /// in the owner's own notes, where it shows. Too narrow sends a private note to Claude.
+    private static func opening(_ words: [String]) -> Int? {
+        var rest = words[...]
+        let article = rest.first == "a"
+        if article { rest = rest.dropFirst() }
+        let note = rest.first == "note"
+        guard note || !article && ["notes", "noted", "node", "not", "no"].contains(rest.first) else { return nil }
+        rest = rest.dropFirst()
+        let to = ["to", "too", "two", "2"].contains(rest.first)
+        if to { rest = rest.dropFirst() }
+        // "Not to myself, to the team" and "note myself as absent" are ordinary requests.
+        let selves = note && to ? [["self"], ["myself"], ["my", "self"]] : note || to ? [["self"]] : []
+        return selves.first { rest.starts(with: $0) }.map { words.count - rest.count + $0.count }
     }
 
     /// For notes still waiting from an earlier run.
