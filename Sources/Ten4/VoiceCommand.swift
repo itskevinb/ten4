@@ -33,7 +33,7 @@ struct CommandContext {
     let confirm: @MainActor (Claude.Job, String, Review) async -> Decision
     /// Pastes exactly this text where the recording started, or holds it for Copy last result.
     let paste: (String) async -> Delivery
-    /// The focused field is a terminal inside a web page or an Electron app.
+    /// The focused field is a terminal inside a web page or an Electron app, or Accessibility can't say.
     let webTerminal: @MainActor () -> Bool
 }
 
@@ -55,11 +55,15 @@ enum VoiceCommands {
         match(heard, corrected: Dictation.text(config.applyReplacements(heard), fillers: nil), config: config)
     }
 
-    /// The recognized words decide, so a word fix can't turn one command into another or hide it.
     static func match(_ heard: String?, corrected: String?, config: Config) -> (any VoiceCommand)? {
-        var readings = [SpokenWords]()
-        if let heard { readings.append(SpokenWords(heard, config: config)) }
-        if let corrected, corrected != heard { readings.append(SpokenWords(corrected)) }
+        match(heard: [heard], corrected: [corrected], config: config)
+    }
+
+    /// The recognized words decide, so a word fix can't turn one command into another or hide it.
+    /// Each can be given in several forms, such as with and without the wake phrase.
+    static func match(heard: [String?], corrected: [String?], config: Config) -> (any VoiceCommand)? {
+        let readings = heard.compactMap { $0 }.map { SpokenWords($0, config: config) }
+            + corrected.compactMap { $0 }.filter { !heard.contains($0) }.map { SpokenWords($0) }
         let found = readings.compactMap { first($0, config) }
         return found.first { $0.exact } ?? found.first
     }
@@ -76,13 +80,15 @@ enum VoiceCommands {
     }
 }
 
-/// A request split into comparable words: no case, accents or punctuation. Fillers in front don't count.
+/// A request split into comparable words: no case, accents or punctuation. Fillers and "please" in front don't count.
 struct SpokenWords {
     let text: String
     /// Number words up to ninety are digits, so "Atlas Two" and "Atlas 2" are the same.
     let words: [String]
     private let heard: [String]
     private let ends: [String.Index]
+    /// What is written before each word, apart from what may split a number: "/" in "1/2", nothing in "10-4" or "1,250".
+    private let marks: [String]
     /// Set for words as recognized: what follows a command still needs word fixes and number formatting.
     private let config: Config?
 
@@ -93,22 +99,24 @@ struct SpokenWords {
     private init(words text: String, config: Config? = nil) {
         self.text = text
         self.config = config
-        var heard = [String](), ends = [String.Index]()
+        var heard = [String](), ends = [String.Index](), marks = [String]()
         var rest = text.startIndex..<text.endIndex
         while let found = text.range(of: #"[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*"#, options: .regularExpression, range: rest) {
             heard.append(text[found].replacingOccurrences(of: "’", with: "'")
                 .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
+            marks.append(text[(ends.last ?? text.startIndex)..<found.lowerBound].filter { !$0.isWhitespace && !"-‐‑–—,:".contains($0) })
             ends.append(found.upperBound)
             rest = found.upperBound..<text.endIndex
         }
         self.heard = heard
         self.ends = ends
+        self.marks = marks
         words = heard.map { SpokenNumbers.digits($0) ?? $0 }
     }
 
-    /// "Um, scratch that" → "scratch that".
+    /// "Um, please scratch that" → "scratch that".
     static func withoutFillers(_ text: String) -> String {
-        text.replacingOccurrences(of: #"^(?:\W*\b(?:u+m+|u+h+|e+r+m*|h+m+)\b(?![-'’])[\s,.…-]*)+"#, with: "",
+        text.replacingOccurrences(of: #"^(?:\W*\b(?:u+m+|u+h+|e+r+m*|h+m+|please)\b(?![-'’])[\s,.…-]*)+"#, with: "",
                                   options: [.regularExpression, .caseInsensitive])
     }
 
@@ -123,13 +131,15 @@ struct SpokenWords {
 
     func key(_ range: Range<Int>) -> [String] {
         let digits = { (word: String) in word.allSatisfy { $0.isASCII && $0.isNumber } }
-        let all = SpokenWords(words: SpokenNumbers.apply(heard[range].joined(separator: " "))).words
+        let joined = range.map { ($0 == range.lowerBound ? "" : marks[$0].isEmpty ? " " : marks[$0]) + heard[$0] }.joined()
+        let spoken = SpokenWords(words: SpokenNumbers.apply(joined)), all = spoken.words
         var out = [String](), afterNumber = false
         for (i, word) in all.enumerated() {
             // "one oh four"
             let zero = afterNumber && ["oh", "o"].contains(word) && i + 1 < all.count && digits(all[i + 1])
             let number = zero || digits(word)
-            if number && afterNumber { out[out.count - 1] += zero ? "0" : word } else { out.append(word) }
+            // "1.2" and "1/2" keep their sign, so neither is "12".
+            if number && afterNumber { out[out.count - 1] += spoken.marks[i] + (zero ? "0" : word) } else { out.append(word) }
             afterNumber = number
         }
         return out

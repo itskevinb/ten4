@@ -408,10 +408,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // "Hey Claude, play some jazz" in a normal dictation is a request, not text to paste.
-        // As for commands, the recognized words come first: a word fix can't hide the wake phrase.
+        // A word fix can't hide it from "stop" and the commands below. Anything else needs it in the corrected text.
         let listening = mode == .dictate && target.profile == nil && !cfg.disableWake
         let rawWake = listening ? Wake.wakeRequest(raw) : nil
-        let wake = listening ? Wake.wakeRequest(text) ?? rawWake.map { Dictation.text(cfg.applyReplacements($0), fillers: nil) } : nil
+        let wake = listening ? Wake.wakeRequest(text) : nil
         // Stopping a local job needs no destination or provider access.
         if [rawWake, wake].contains(where: { $0.map { Wake.isCancel(SpokenWords.withoutFillers($0)) } == true }) {
             slot.finish()
@@ -419,9 +419,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         // These need the Ask gesture. Claude must not get them either: it has tools and would improvise.
-        if let wake, VoiceCommands.match(rawWake, corrected: wake, config: cfg) != nil {
+        if VoiceCommands.match(rawWake, corrected: wake, config: cfg) != nil {
             slot.finish()
-            await keep(wake, slot, "For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
+            await keep(wake ?? text, slot, "For this command, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
             return
         }
         let current = await MainActor.run { self.currentFocus() }
@@ -480,8 +480,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await MainActor.run { hud.show("Cancelled", seconds: 3) }
                 return
             }
-            if let command = VoiceCommands.match(raw, corrected: text, config: cfg)
-                ?? VoiceCommands.match(Wake.wakeRequest(SpokenWords.withoutFillers(raw)), corrected: Wake.wakeRequest(text), config: cfg) {
+            if let command = VoiceCommands.match(heard: [raw, Wake.wakeRequest(SpokenWords.withoutFillers(raw))],
+                                                 corrected: [text, Wake.wakeRequest(text)], config: cfg) {
                 await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
