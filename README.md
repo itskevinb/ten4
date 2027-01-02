@@ -154,23 +154,26 @@ with your question:
 
 “Error” can also be warning, alert, dialog or pop-up, and “message”, “box”, “window” or “code” can follow it, as in “error
 message”. In the “why” questions, “this” can be “this page”, “this app”, “this code” or “this project”. You can start with
-“okay”, “so”, “hey”, “Claude”, “please”, or “can you” or “could you”, and hesitate (“what's, um, this error?”).
+“okay”, “so”, “hey”, “Claude”, “please”, or “can you” or “could you”, and hesitate (“what's, um, this error?”). Ten4
+leaves the “um” out of the question; history keeps it.
 
 Any other wording works as before and never takes a picture through this feature. Claude can't see the window then.
 Neither does dictation with fn: “Hey Claude, what's this error?” with fn only shows a reminder, unless it can use
 highlighted text. If “this error” or “this code” refers to text you highlighted, Ten4 sends that text and no picture. With
-warning, alert, dialog, pop-up and the other questions it ignores highlighted text, takes a picture and says so. A
-request never holds both.
+warning, alert, dialog, pop-up and the other questions it ignores highlighted text, takes a picture and says so. The
+spelling “dialogue” counts as dialog. Only “this dialogue” on its own, with text highlighted, works as before and takes no
+picture, because it can also mean a conversation. Say “dialog box” then. A request never holds both.
 
 The panel names the app before the picture is taken. Ten4 sends nothing, and says why, if you click or type after you
 started to ask, if the window, app or field changed, if more than one window fits, if a password field has the cursor, if
-any app has secure keyboard input on (as Terminal can), if the app is in `screenBlockedApps`, if you turn the setting off
-in the meantime, or if it can't tell. Some apps don't say which field has the cursor; those are refused too. Your question
+any app has secure keyboard input on (as Terminal can), if the app is in `screenBlockedApps` or has no name, if you turn
+the setting off in the meantime, or if it can't tell. Some apps don't say which field has the cursor; those are refused too. Your question
 stays in Copy last result.
 
 **What it cannot catch:** a password or other secret shown as plain text on a web page, in a terminal or in any other
 window that isn't blocked, including a password manager inside a browser. Look at the window before you ask. An ordinary
-window is pictured with the dialogs attached to it. If the dialog itself is the window in front, it is pictured alone.
+window is pictured with the dialogs attached to it. If the dialog itself is the window in front, it is pictured alone, though
+on macOS 14.0 and 14.1 its window may be in the picture too.
 
 **The permission reaches further than this feature.** macOS extends it to the programs Ten4 starts, and the Claude Code
 behind an ordinary Ask can run commands. Ten4 blocks the usual one, `screencapture`, and tells Claude never to capture the
