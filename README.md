@@ -32,6 +32,23 @@ Microphone and Accessibility permissions across rebuilds; an ad-hoc build (`SIGN
 after every rebuild. On first launch, grant Microphone and Accessibility (used to paste and to read
 the hotkeys). Ten4 loads cached speech models offline. New downloads use pinned Hugging Face revisions and are checked in a separate folder before installation.
 
+For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
+sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and
+provider environment variables from the child process so a key exported in your shell doesn't switch it to
+API billing.
+
+### New in 0.6.0
+
+- [Snippets](#snippets): “insert the office address” pastes a saved text. **Off until you save one** in the settings.
+- [Notes](#notes): “note to self, …” adds a line to today's note in Obsidian. **Off until you set** `notesVault`.
+- [Bot messages](#bot-messages): “tell Atlas …” sends a message to an Orca bot. **Off until you list** one in `bots`.
+- [Screen questions](#screen-questions): “what's this error?” is answered with a picture of the window in front. **Off until
+  you turn it on** in the menu.
+- **Fix this word** in the history turns a word Ten4 got wrong into a word fix. There is nothing to set up.
+- A request can be [stopped](#stopping-a-request) from the moment you let go of the keys.
+
+### Everyday use
+
 - **Hold fn**: dictate into the focused app. **fn+Shift** (or add Shift while holding fn): lock, so it keeps
   listening after you let go; it stops after 2.5 s of quiet or at the next fn press.
 - **Hold left ⌃⌥**: ask Claude. Double-tap for hands-free.
@@ -84,6 +101,11 @@ Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken 
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
 “hey”, “hay”, “hate” or “heh”. The real “Claude” also works with “hi”, “okay”, “ok” and “yo”.
 
+If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
+and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except
+in times like “at ten four” and ages like “ten four year olds” (10 four-year-olds).
+The digits “104” and “10 4” count only as standalone dictations.
+
 ### Selection commands
 
 Highlight text first and hold left ⌃⌥. Say “turn this into bullet points”, “make this uppercase”,
@@ -108,7 +130,20 @@ again. **Copy** writes only the proposed result to the clipboard. **Cancel** or 
 minute leaves the original untouched. If verification fails, use **Copy last result**.
 Keep the original highlight in place until you decide.
 
-### Snippets and other voice commands
+### Voice commands
+
+Snippets, notes and bot messages need the Ask gesture: hold left ⌃⌥, with or without “Hey Claude” in front. With fn, “Hey
+Claude, note to self …” only shows a reminder, and normal dictation types all of them as text. A recognized command never
+goes to Claude, and word fixes can't turn one into something else.
+
+If a sentence could be more than one thing, the first of these gets it: “scratch that”, a note, a bot message, a snippet,
+the offline selection commands, Spotify and the other quick requests, lights, a screen question. So “note to self, what's
+this error?” is a note. Everything else goes to Claude. A command that isn't set up is skipped, except that “note to
+self” and “insert snippet …” say so.
+
+“Scratch that” is recognized but not set up yet. It says so and keeps your words in Copy last result.
+
+#### Snippets
 
 Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under
 that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the”, “my” and
@@ -131,6 +166,8 @@ one of the two is kept, without a warning. Ten4 does notice a snippet that is em
 differ but sound the same, such as “OK” and “ok”. Then no snippet is inserted and settings can't be saved until
 you fix the file and reload it.
 
+#### Notes
+
 “Note to self, order more cable” adds `- 14:05 order more cable` to the end of today's daily note in an Obsidian
 vault. Turn it on with one line in `config.json`, then choose Reload config in the menu:
 `"notesVault": "~/Documents/Notes"`. An empty value turns it off.
@@ -149,6 +186,8 @@ History keeps your words, as for other requests.
 If today's note doesn't exist yet, the template may use `{{title}}`, `{{date}}`, `{{time}}` and formats such as
 `{{date:dddd, MMMM D, YYYY}}`. With other template fields, open today's note in Obsidian first.
 
+#### Bot messages
+
 “Tell Atlas the build passed” (or “ask”, or “message”) hands a message to an [Orca](https://www.onorca.dev) bot.
 List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`.
 A name that is often misheard can be listed a second time under what was heard, as “at last” is here. A preview
@@ -159,13 +198,11 @@ Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that
 chat before sending again. `orcaPath` is only needed if the `orca` command is not in `~/.local/bin` or
 `/Applications/Orca.app`.
 
-“Scratch that” is recognized but not set up yet. It says so and keeps your words in Copy last result.
-A recognized command never goes to Claude, and word fixes can't
-turn one into something else. These commands need the Ask gesture, with or without “Hey Claude” in front.
-With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictation types all of them as text.
+#### Stopping a request
 
 “Hey Claude, stop”, the menu and the settings page can cancel an Ask request from the moment you release
-the keys, and you can ask again right away. If its text or message was already sent, Ten4 says that it is too late.
+the keys, and you can ask again right away. If its text was already pasted, its note saved or its message sent, Ten4
+says that it is too late. A request Claude is working on stops too, but what was already sent to Claude stays sent.
 
 ### Screen questions
 
@@ -187,18 +224,18 @@ message”. In the “why” questions, “this” can be “this page”, “th
 “okay”, “so”, “hey”, “Claude”, “please”, or “can you” or “could you”, and hesitate (“what's, um, this error?”). Ten4
 leaves the “um” out of the question; history keeps it.
 
-Any other wording works as before and never takes a picture through this feature. Claude can't see the window then.
+Any other wording is an ordinary request and never takes a picture through this feature. Claude can't see the window then.
 Neither does dictation with fn: “Hey Claude, what's this error?” with fn only shows a reminder, unless it can use
 highlighted text. If “this error” or “this code” refers to text you highlighted, Ten4 sends that text and no picture. With
 warning, alert, dialog, pop-up and the other questions it ignores highlighted text, takes a picture and says so. The
-spelling “dialogue” counts as dialog. Only “this dialogue” on its own, with text highlighted, works as before and takes no
+spelling “dialogue” counts as dialog. Only “this dialogue” on its own, with text highlighted, is an ordinary request and takes no
 picture, because it can also mean a conversation. Say “dialog box” then. A request never holds both.
 
 The panel names the app before the picture is taken. Ten4 sends nothing, and says why, if you click or type after you
 started to ask, if the window, app or field changed, if more than one window fits, if a password field has the cursor, if
 any app has secure keyboard input on (as Terminal can), if the app is in `screenBlockedApps` or has no name, if you turn
-the setting off in the meantime, or if it can't tell. Some apps don't say which field has the cursor; those are refused too. Your question
-stays in Copy last result.
+the setting off in the meantime, or if it can't tell. Some apps don't say which field has the cursor; those are refused
+too. Your question stays in Copy last result.
 
 **What it cannot catch:** a password or other secret shown as plain text on a web page, in a terminal or in any other
 window that isn't blocked, including a password manager inside a browser. Look at the window before you ask. An ordinary
@@ -218,20 +255,10 @@ but it can't take back a picture that was already sent.
 ### Returning to a prior build
 
 Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
-relevant model folders in `~/Library/Application Support/FluidAudio/Models`. The pre-test
-source baseline is `49b7bab` (Mac bundle metadata 0.1.0). Quit before switching back, use
+relevant model folders in `~/Library/Application Support/FluidAudio/Models`. **Speech
+diagnostics…** shows which version is running. Quit before switching back, use
 the same signing identity and restore your saved config. Restore only the corresponding
 model folders if necessary. Other apps can share the FluidAudio cache.
-
-If the microphone changes sample rate during recording, Ten4 converts each segment to 16 kHz
-and joins them. On both platforms, spoken “ten four” becomes “10-4” even in a sentence, except
-in times like “at ten four” and ages like “ten four year olds” (10 four-year-olds).
-The digits “104” and “10 4” count only as standalone dictations.
-
-For "Ask Claude" and Claude polish, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) and
-sign in once in a terminal. Ten4 runs it with whatever account the CLI is signed into; it strips API-key and
-provider environment variables from the child process so a key exported in your shell doesn't switch it to
-API billing.
 
 ### Configuration
 
@@ -240,6 +267,7 @@ API billing.
 | Key | Default | Meaning |
 |---|---|---|
 | `outputMode` | `local` | `local`, `claude` or `compare`. Existing files without this key retain Compare |
+| `profiles` | `{}` | dictation profile per app, by bundle identifier. The menu writes it |
 | `disableWake` | `false` | Ignore the spoken trigger |
 | `keepFailedAudio` | `false` | Keep the latest failed recording, including Ask Claude, in `last-failed.wav` |
 | `historyDays` | `0` | Keep history indefinitely. A positive day count enables expiry at startup and daily |
@@ -249,18 +277,22 @@ API billing.
 | `polishModel`, `quickModel`, `agentModel` | `sonnet`, `haiku`, CLI default | models for polish, the quick agent tier and the full agent tier |
 | `agentPermissionMode` | `auto` | Claude Code permission mode for voice requests |
 | `replacements` | a few examples | whole-word, case-insensitive fixes applied to the local text, e.g. `{"cloud code": "Claude Code"}` |
-| `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them) |
+| `removeFillers` | `true` | leave filler sounds out of pasted dictation (requests to Claude keep them, except screen questions) |
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
 | `notesVault` | `""` | folder of an Obsidian vault for “note to self”, e.g. `~/Documents/Notes`; empty = off |
+| `bots` | `{}` | spoken name → Orca bot for “tell Atlas …”, e.g. `{"Atlas": "Atlas"}`; empty = off |
+| `orcaPath` | `""` | the `orca` command; empty = look in `~/.local/bin` and `/Applications/Orca.app` |
 | `screenQuestions` | `false` | answer “what's this error?” with a picture of the front window. The menu turns it on and asks for the permission |
 | `screenBlockedApps` | common password managers and Keychain Access | bundle identifiers or names of apps never pictured. An identifier also covers those under it, with or without `.*` at the end. A list you write replaces the built-in one |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
+| `launchAtLogin` | `true` | start Ten4 when you log in. The menu has the same switch |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |
 | `homeAssistantTokenFile` | `~/.config/ten4/ha-token` | file holding a Home Assistant long-lived access token (keep it `chmod 600`) |
 | `maxColorTempKelvin` | `3500` | colour temperatures Ten4 sends to Home Assistant are capped here (warm light); 0 = no cap |
+| `onDeviceCleanup` | `false` | reserved for a later version; does nothing yet |
 
 Ten4 stores plaintext dictations, requests, replies and errors in the private app support folder
 (`log.jsonl`). Open comparison report creates `report.html` there. **Delete history…** removes
