@@ -21,6 +21,7 @@ final class ScreenQuestionTests: XCTestCase {
         "Why won't this build?", "why won't this run", "Why won't this page load?", "Why doesn't this compile?", "why doesn't this app run", "why doesn't this project build",
         "Why isn't this compiling?", "Why isn't this page loading?", "why isn't this code running", "Why is this not compiling?", "why is this app not loading",
         "What's, um, this error?", "What's this, uh, error?", "Why, um, won't this compile?", "What's this error, um?", "Okay, um, what's this error?", "What's... um... this error?",
+        "why wont this compile", "Why isnt this page loading?", "why doesnt this code run",
     ]
     private static let others = [
         "what is this?", "what's this", "explain this", "is this correct?", "how does this work?", "why", "", "screen",
@@ -174,7 +175,7 @@ final class ScreenQuestionTests: XCTestCase {
     func testHighlightTable() async throws {
         for (request, tied) in [("What's this error?", true), ("what does this error mean", true), ("how do I fix this error", true),
                                 ("what's this warning", false), ("Why won't this compile?", false), ("what's on my screen?", false),
-                                ("Why am I getting this error?", true), ("explain this dialogue to me", false)] {
+                                ("Why am I getting this error?", true), ("explain this dialog to me", false)] {
             for highlight in ["read", "empty", "unreadable"] {
                 let f = Fake(), label = "\(request) \(highlight)"
                 let selection: Highlight = highlight == "read" ? .selected(f.p.item) : highlight == "empty" ? .empty : .unsupported
@@ -192,11 +193,52 @@ final class ScreenQuestionTests: XCTestCase {
                 XCTAssertEqual(f.records.count, 1, label)
             }
         }
+        // "Dialogue" can also be a conversation in the highlighted text. Then the request goes the ordinary way.
+        for (request, ordinary) in [("Explain this dialogue", true), ("How do I fix this, um, dialogue?", true), ("what does this dialogue mean", true),
+                                    ("Explain this dialog", false), ("explain this dialogue box", false), ("explain this dialogue window to me", false),
+                                    ("what does this dialogue message say", false)] {
+            for highlight in [Highlight.selected(Pipeline().item), .empty, .unsupported] {
+                var selected = false
+                if case .selected = highlight { selected = true }
+                let f = Fake()
+                await f.p.ask(request, highlight)
+                XCTAssertEqual(f.captures, ordinary && selected ? 0 : 1, request)
+                XCTAssertEqual(f.p.messages.count, 1, request)
+                XCTAssertEqual(f.p.args.first?.contains("--permission-mode"), ordinary && selected, request)
+            }
+        }
         // Too much text is refused as before. A picture doesn't take its place.
         let f = Fake()
         await f.p.ask("explain this error", .selected(Selection(text: String(repeating: "x", count: 20_001), range: nil)))
         XCTAssertTrue(f.p.messages.isEmpty && f.captures == 0)
         XCTAssertTrue(f.shown.last?.contains("20,000") == true)
+    }
+
+    /// A hesitation changes neither what is sent nor what is said, only the transcript in history.
+    func testHesitationsChangeNothing() async {
+        for (heard, plain) in [("What's this, uh, error?", "What's this error?"), ("Why won't this, um, code compile?", "Why won't this code compile?"),
+                               ("Can you explain this, er, error message?", "Can you explain this error message?"), ("Um, what's this error?", "What's this error?"),
+                               ("What's, um, this warning?", "What's this warning?"), ("Why, uh, wont this compile?", "Why wont this compile?")] {
+            for highlight in [Highlight.selected(Pipeline().item), .selected(Selection(text: String(repeating: "x", count: 20_001), range: nil)), .empty, .unsupported] {
+                for gesture in ["ask", "fn"] {
+                    var results = [[String]]()
+                    for request in [heard, plain] {
+                        let f = Fake(), said = gesture == "ask" ? request : "Hey Claude, " + request
+                        if gesture == "ask" { await f.p.ask(said, highlight) } else { await f.p.run(said, highlight) }
+                        let fields = f.p.messages.map { (try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)))?.sorted { $0.key < $1.key }.description ?? $0 }
+                        results.append(["\(f.captures) \(f.pictures)", f.p.app.paster.lastResult ?? "-"] + fields + f.p.args.flatMap { $0 } + f.shown + f.p.sent)
+                        for record in f.records { XCTAssertEqual(record.localText, request) }
+                    }
+                    XCTAssertEqual(results[0], results[1], "\(gesture): \(heard)")
+                }
+            }
+        }
+        // Everything else, and everything with the setting off, reaches Claude as it was heard.
+        for (on, request) in [(false, "What's this, uh, error?"), (true, "What's, uh, the weather?"), (true, "Um, what's, uh, a dialog?")] {
+            let f = Fake(on: on)
+            await f.p.ask(request)
+            XCTAssertEqual(f.p.messages, [request])
+        }
     }
 
     private func outcome(_ request: String, _ highlight: Highlight, on: Bool, gesture: String = "ask") async -> [String] {
@@ -423,6 +465,20 @@ final class ScreenQuestionTests: XCTestCase {
             let picture = try? await f.p.app.windowPicture.take(job, target: target, name: "\u{200E}Chat",
                                                                 now: { (target, [listed]) }, announce: {})
             XCTAssertEqual(picture == nil, stops, listed)
+        }
+    }
+
+    /// Without a name the notice can't say whose window it is, and a name on the list can't be compared.
+    func testAppWithoutAName() async {
+        for name in [nil, "", "  ", "\u{200E}"] as [String?] {
+            for blocked in [["Editor"], []] {
+                let f = Fake()
+                f.p.cfg.screenBlockedApps = blocked
+                f.p.app.recognize = { _, _ in ("why won't this compile?", "fake") }
+                await f.p.app.process(.agent, slot: f.p.order.reserve(), samples: [], rate: 16000, seconds: 1, mic: "", released: Date(), stages: "",
+                                      app: name, target: f.p.target, highlight: .empty, cfg: f.p.cfg)
+                refused(f, "which window")
+            }
         }
     }
 

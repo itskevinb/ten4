@@ -72,9 +72,11 @@ struct WindowPicture {
 
     /// The one window the question is about, or why there must be no picture of it.
     private func find(_ target: Focus, name: String, blocked: [String], now: Focus) throws -> Window {
-        guard let element = target.window else { throw Problem.window }
+        // Without a name the notice can't say which app it is, and a name on the list can't be compared.
+        let title = Self.entry(name)
+        guard !title.isEmpty, let element = target.window else { throw Problem.window }
         guard target.confirmedWindow(now) else { throw Problem.moved }
-        let apps = [target.bundleID, target.helperBundleID].compactMap { $0?.lowercased() }, title = Self.entry(name)
+        let apps = [target.bundleID, target.helperBundleID].compactMap { $0?.lowercased() }
         // An entry also covers the identifiers under it, such as an app's helpers.
         let listed = blocked.map(Self.entry).contains { entry in
             !entry.isEmpty && (entry == title || apps.contains { $0 == entry || $0.hasPrefix(entry + ".") })
@@ -99,6 +101,7 @@ struct WindowPicture {
 
     /// The picture as JPEG. Checks everything before it is announced, right before it is taken, and before it is used.
     /// `now` gives the focus and the blocked apps of that moment, or throws if there must be no picture any more.
+    /// `name` is what macOS calls the app. Empty if it doesn't say.
     func take(_ job: Claude.Job, target: Focus, name: String, now: @escaping @MainActor () throws -> (focus: Focus, blocked: [String]),
               announce: @escaping @MainActor () -> Void) async throws -> Data {
         let check = { @MainActor @Sendable () throws -> Window in

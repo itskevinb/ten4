@@ -9,8 +9,8 @@ enum ScreenQuestion {
         return #"^(?:(?:okay|ok|so|hey|claude)\.? )*(?:(?:can|could) you )?(?:please )?(?:"# + [
             "\(what) this \(noun)(?: here| mean)?", "what does this \(noun) (?:mean|say)", "explain this \(noun)(?: to me)?",
             "tell me what this \(noun) (?:is|means)", "how do i fix this \(noun)", "why am i getting this \(noun)",
-            "why (?:won't|doesn't) \(this) (?:compile|build|run|load)",
-            "why (?:isn't \(this)|is \(this) not) (?:compiling|building|running|loading)",
+            "why (?:won'?t|doesn'?t) \(this) (?:compile|build|run|load)",
+            "why (?:isn'?t \(this)|is \(this) not) (?:compiling|building|running|loading)",
             "\(what) on my screen", "what am i looking at", "\(what) wrong (?:in|with) this window",
         ].joined(separator: "|") + ")(?: please)?$"
     }()
@@ -22,6 +22,10 @@ enum ScreenQuestion {
         }
     }
 
+    /// "What's this, uh, error?" → "What's this error?", so that the hesitation can't change what "this error" refers to.
+    /// Any other request stays as it is.
+    static func withoutHesitations(_ request: String) -> String { asks(request) ? Fillers.apply(request) : request }
+
     /// The words without hesitations. Sentences stay apart: "What's this? Error." is not "what's this error".
     private static func words(_ text: String) -> String {
         Fillers.apply(text).replacingOccurrences(of: #"(?<!\.)[.?!](?=\s+\S)"#, with: "\n", options: .regularExpression)
@@ -32,7 +36,9 @@ enum ScreenQuestion {
     /// Highlighted text that the words refer to, as in "what's this error?", is sent instead of a picture. Never both.
     static func needsPicture(_ request: String, _ highlight: Highlight) -> Bool {
         guard asks(request) else { return false }
-        if case .selected = highlight { return Selection.scope(request) == .none }
+        // "This dialogue" alone can also be a conversation in the highlighted text.
+        let dialogue = words(request).range(of: "dialogue(?! (?:message|box|window|code))", options: .regularExpression) != nil
+        if case .selected = highlight { return !dialogue && Selection.scope(request) == .none }
         return true
     }
 

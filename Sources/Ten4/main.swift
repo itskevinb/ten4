@@ -419,7 +419,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A word fix can't hide it from "stop" and the commands below. Anything else needs it in the corrected text.
         let listening = mode == .dictate && target.profile == nil && !cfg.disableWake
         let rawWake = listening ? Wake.wakeRequest(raw) : nil
-        let wake = listening ? Wake.wakeRequest(text) : nil
+        // A screen question is routed and sent without its hesitations. History keeps them.
+        let clean = { (request: String) in cfg.screenQuestions ? ScreenQuestion.withoutHesitations(request) : request }
+        let heardWake = listening ? Wake.wakeRequest(text) : nil
+        let wake = heardWake.map(clean)
         // Stopping a local job needs no destination or provider access.
         if [rawWake, wake].contains(where: { $0.map { Wake.isCancel(SpokenWords.withoutFillers($0)) } == true }) {
             slot.finish()
@@ -462,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let job = started else { return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: commandApp, mic: mic,
-                             audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
+                             audioSeconds: seconds, sttMs: sttMs, localText: heardWake ?? request, speechModel: model)
             await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             await MainActor.run { endAsk(job) }
             return
@@ -491,28 +494,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 append(rec)
                 return
             }
+            let request = clean(text)
             if let command = VoiceCommands.match(heard: [raw, Wake.wakeRequest(SpokenWords.withoutFillers(raw))],
-                                                 corrected: [text, Wake.wakeRequest(text)], config: cfg) {
-                await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
+                                                 corrected: [request, Wake.wakeRequest(request)], config: cfg) {
+                await runCommand(command, request: request, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
             slot.finish()
-            if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
+            if let edit = LocalEdit.parse(request) ?? Wake.wakeRequest(request).flatMap(LocalEdit.parse) {
                 if verified, case .selected(let item) = highlight, !item.tooLong {
                     _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, slot: slot, job: job)
                 } else {
-                    await keep(text, slot, "Select up to 20,000 characters in the original editor. Request in Copy last result.", job: job)
+                    await keep(request, slot, "Select up to 20,000 characters in the original editor. Request in Copy last result.", job: job)
                 }
             } else if !verified && !independent {
-                await keep(text, slot, "Cannot verify the original target. Nothing sent. Use Copy last result.", job: job)
-            } else if QuickCommands.match(text, highlight: highlight) != nil {
-                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
-            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
+                await keep(request, slot, "Cannot verify the original target. Nothing sent. Use Copy last result.", job: job)
+            } else if QuickCommands.match(request, highlight: highlight) != nil {
+                await runQuick(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
+            } else if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
                 return
-            } else if cfg.screenQuestions, ScreenQuestion.needsPicture(text, highlight) {
-                await runScreenQuestion(text, app: commandApp, target: target, highlight: highlight, cfg: cfg, rec: rec, slot: slot, job: job)
+            } else if cfg.screenQuestions, ScreenQuestion.needsPicture(request, highlight) {
+                await runScreenQuestion(request, app: commandApp, target: target, highlight: highlight, cfg: cfg, rec: rec, slot: slot, job: job)
             } else {
-                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
+                await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             }
             return
         }
@@ -796,7 +800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    slot: DeliveryOrder.Slot, job: Claude.Job) async {
         var rec = rec
         rec.outputMode = "screen question"
-        let hud = feedback(job), name = app ?? target.bundleID ?? "the app", t0 = Date()
+        let hud = feedback(job), name = app ?? "", t0 = Date()
         let remark: String
         switch highlight {
         case .selected: remark = "The highlighted text is not used. "
