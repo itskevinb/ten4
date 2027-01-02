@@ -471,6 +471,32 @@ final class VoiceNoteTests: XCTestCase {
         }
     }
 
+    /// Earlier days can take the rest of the time. What counts is that this note is in.
+    func testAddedNoteIsNotCalledSlow() async throws {
+        for readable in [true, false] {
+            let v = try Vault(), gate = DispatchSemaphore(value: 0)
+            v.notes.ready = { _ in false }
+            await v.say("earlier", Vault.at("2027-03-08T09:00:00Z"))
+            v.notes.ready = { _ in true }
+            v.notes.limit = 0.5
+            nonisolated(unsafe) var days = 0
+            v.notes.settle = {
+                days += 1
+                guard days == 2 else { return }
+                if !readable {
+                    try! FileManager.default.removeItem(at: v.pendingFile)
+                    try! FileManager.default.createDirectory(at: v.pendingFile, withIntermediateDirectories: false)
+                }
+                gate.wait()
+            }
+            let result = await v.say("order more cable")
+            XCTAssertEqual(v.text(), Self.line)
+            XCTAssertEqual(result, readable ? VoiceNotes.Result() : VoiceNotes.Result(problem: .slow))
+            gate.signal()
+            await v.notes.retry(vault: v.root.path)
+        }
+    }
+
     func testNotDownloaded() async throws {
         for missing in [Self.today, ".obsidian/daily-notes.json", "T.md"] {
             let v = try Vault(#"{"folder":"Journal","template":"T"}"#)

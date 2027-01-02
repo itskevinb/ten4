@@ -112,7 +112,11 @@ final class VoiceNotes: @unchecked Sendable {
         do { try pending.change { $0.append(note) } } catch { return Result(saved: false) }
         let (answers, answer) = AsyncStream.makeStream(of: Result.self)
         queue.async { answer.yield(self.flush(vault, new: note.id)) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + limit) { answer.yield(Result(problem: .slow)) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
+            // It may be in already, with only earlier days left to add.
+            let added = (try? self.pending.all().contains { $0.id == note.id }) == false
+            answer.yield(added ? Result() : Result(problem: .slow))
+        }
         return await answers.first { _ in true } ?? Result(problem: .slow)
     }
 
