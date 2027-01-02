@@ -368,8 +368,12 @@ for (const [text, heard, reason] of [
     between(swift("ScratchThat"), "[[", "contains"), between(swift("VoiceNote"), "starts(with:", ") ?"),
     between(swift("VoiceNote"), "let leadIns", "/// These could also"), // not the misheard forms: those are what a fix is for
     between(swift("Snippets"), "guard let verb", ".contains"), between(swift("BotMessage"), "guard let verb", ".contains"),
+    // Written out first, or the match below would find pieces such as "won", "ue" and the name "noun".
+    between(swift("ScreenQuestion"), "let noun", "static func asks").replace(/\\\(\w+\)/g, " ").replace("dialog(?:ue)?", "dialog|dialogue")
+      .replace("pop ?up", "pop up|popup").replaceAll("'?", "'"),
   ].join("\n").replace(/\/\/.*/g, "");
-  const spokenWords = new Set([...patterns.matchAll(/"([^"\n]*)"/g)].flatMap(m => m[1].replace(/\\./g, " ").match(/[a-z]{2,}/g) ?? []));
+  const spokenWords = new Set([...patterns.matchAll(/"([^"\n]*)"/g)].flatMap(m => m[1].replace(/\\./g, " ").match(/[a-z]{2,}(?:'[a-z]+)?/g) ?? []));
+  for (const word of ["dialogue", "popup", "won't", "compiling", "screen"]) assert.ok(spokenWords.has(word), word);
   assert.ok(spokenWords.has("skip") && spokenWords.has("bullet") && spokenWords.has("turquoise") && spokenWords.has("weather"), [...spokenWords].join(" "));
   assert.deepEqual([...spokenWords].filter(w => !matcher.run(`isCommon(${JSON.stringify(w)})`)), []);
 }
