@@ -188,6 +188,7 @@ API billing.
 | `fillerWords` | `["um", "uh", "er", "erm", "hm", "hmm", "mm", "mhm"]` | whole words, any case; stretched ("ummm") and stuttered ("u-um") spellings match too. Words in capitals ("ER") and units after a number ("5 mm") are left alone |
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
+| `notesVault` | `""` | folder of an Obsidian vault for “note to self”, e.g. `~/Documents/Notes`; empty = off |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |

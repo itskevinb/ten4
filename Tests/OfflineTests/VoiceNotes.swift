@@ -590,19 +590,22 @@ final class VoiceNoteCommandTests: XCTestCase {
     func testNoteTextAfterEachWording() {
         func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request))?.text }
         for start in ["Note to self,", "Note 2 self,", "note too self", "Note to myself:", "note to my self,", "A note to self,",
+                      "Note for myself,", "note four self,", "Make a note to self,", "please make a note for myself:", "Um, note to self,",
                       "Note self,", "No to self.", "Note to self -", "Note to self –"] {
             XCTAssertEqual(text(start + " call Zoë to self-check"), "call Zoë to self-check", start)
         }
         XCTAssertEqual(text("Note to self, note to self"), "note to self")
     }
 
-    /// Waiting for the shared helper that says whether the next word is joined by a hyphen. Once the match
-    /// uses it, this expected failure fails the test and has to go.
-    func testHyphenatedSelfIsNotANote() {
-        XCTExpectFailure("The hyphen helper isn't in this base yet")
-        for request in ["Note to self-service users: sign in", "note to self-employed people, file early"] {
-            XCTAssertNil(VoiceNote.match(SpokenWords(request)), request)
+    /// A hyphen alone doesn't decide: recognition can write one into a real note, and that must not go to Claude.
+    func testHyphenatedSelf() {
+        func text(_ request: String) -> String? { VoiceNote.match(SpokenWords(request))?.text }
+        for request in ["Note to self-service users: sign in", "note to self-employed people, file early", "Make a note to self-storage customers"] {
+            XCTAssertNil(text(request), request)
         }
+        XCTAssertEqual(text("Note to self-order more cable"), "order more cable")
+        XCTAssertEqual(text("Note to self, service the car"), "service the car")
+        XCTAssertEqual(text("Note to self - service the car"), "service the car")
     }
 
     func testNothingSaid() async {
@@ -613,6 +616,52 @@ final class VoiceNoteCommandTests: XCTestCase {
         }
         XCTAssertEqual(vault.pending, "")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.url("Journal").path), [])
+    }
+
+    // MARK: Stop
+
+    /// Stopped while the words are being recognized: not saved, so no retry can add it later.
+    func testStoppedNoteIsNeverWritten() async throws {
+        let p = pipeline()
+        p.app.recognize = { _, _ in
+            XCTAssertEqual(Claude.cancel(), .cancelled)
+            return ("note to self, order more cable", "fake")
+        }
+        await p.app.process(.agent, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1, mic: "", released: Date(),
+                            stages: "", app: "Editor", target: p.target, highlight: .empty, cfg: p.cfg)
+        XCTAssertEqual(p.screen.messages.last, "Cancelled")
+        try await nothingWritten()
+    }
+
+    /// Stopped just after that, before the note is saved.
+    func testStoppedJustBeforeSaving() async throws {
+        let p = pipeline(), job = Claude.begin()
+        defer { Claude.end(job) }
+        XCTAssertEqual(Claude.cancel(), .cancelled)
+        let note = try XCTUnwrap(VoiceNote.match(SpokenWords("note to self, order more cable")))
+        let reply = await note.run(CommandContext(
+            request: "note to self, order more cable", said: Date(), config: p.cfg, target: p.target, job: job,
+            hold: { _ in XCTFail("held") }, copy: { _ in false }, confirm: { _, _, _ in .cancel }, paste: { _ in .withheld }, webTerminal: { false }))
+        XCTAssertEqual(reply.message, "Cancelled. The note wasn't saved.")
+        XCTAssertTrue(reply.failed)
+        try await nothingWritten()
+    }
+
+    private func nothingWritten() async throws {
+        XCTAssertEqual(vault.pending, "")
+        await vault.relaunched().retry(vault: vault.root.path)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.url("Journal").path), [])
+    }
+
+    /// Once saved it will be added, now or by a retry, so a stop says it is too late.
+    func testStopAfterSavingIsTooLate() async throws {
+        let p = pipeline()
+        var answers = [Claude.Cancel]()
+        vault.notes.settle = { answers.append(Claude.cancel()) }
+        await say("note to self, order more cable", p, released: Date())
+        XCTAssertEqual(answers, [.tooLate])
+        XCTAssertEqual(p.screen.messages.last, "Noted.")
+        XCTAssertEqual(vault.pending, "")
     }
 
     func testUnsavedNoteIsHeldForCopy() async throws {
