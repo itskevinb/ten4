@@ -110,18 +110,20 @@ Keep the original highlight in place until you decide.
 
 Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under
 that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the”, “my” and
-a final “please” are optional. Numbers match however they are said or saved, so “insert room one” finds
-“room 1”. The text is pasted exactly as saved, through the same checks as a dictation, and nothing is
-sent to Claude. If the window changed, it waits in Copy last result.
+“please” are optional. Numbers match however they are said or saved, so “insert room one” finds “room 1”.
+The text is pasted exactly as saved and nothing is sent to Claude. As for a dictation, the app and window
+have to be the same and you can't have clicked or typed since you started; otherwise it waits in Copy last
+result. Some apps don't report which field has the cursor. Text on one line is still pasted there.
 
 In a shell, a line break can run what comes before it. So text with line breaks, tabs or other control
 characters goes to Copy last result instead of a terminal, an editor with a terminal inside (VS Code,
-JetBrains, Zed and similar), a terminal on a web page that Ten4 recognizes, or a field it cannot identify.
+JetBrains, Zed and similar), a terminal on a web page that Ten4 recognizes, or a field it cannot identify or check.
 Ten4 knows common terminals. For any other, choose the **Terminal** profile in the menu. Technical counts too.
 
 Save up to 100 snippets, 10,000 characters each and 400 KB in all. A name can't start with “snippet”.
 They are stored unencrypted in `config.json`, so keep passwords out of them. History records that a
-snippet was used, not its text.
+snippet was used, not its text. If `config.json` has a snippet that can't be used, such as an empty one or
+two with the same name, no snippet is inserted and settings can't be saved until you fix the file and reload it.
 
 “Note to self, …”, “scratch that” and “tell <bot name> …” are recognized but not set up yet. They say so
 and keep your words in Copy last result. A recognized command never goes to Claude, and word fixes can't
@@ -129,7 +131,7 @@ turn one into something else. These commands need the Ask gesture, with or witho
 With fn, “Hey Claude, scratch that” only shows a reminder, and normal dictation types all of them as text.
 
 “Hey Claude, stop”, the menu and the settings page can cancel an Ask request from the moment you release
-the keys. If its text or message was already sent, Ten4 says that it is too late.
+the keys, and you can ask again right away. If its text or message was already sent, Ten4 says that it is too late.
 
 ### Returning to a prior build
 
