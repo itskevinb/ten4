@@ -779,7 +779,8 @@ async function changeFixes(all, basedOn, key, message, undoing = null) {
     const list = state?.config.replacements, same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
     const why = notSaved(error) + " " + (!list ? "The list can't be read right now."
       : Object.hasOwn(list, key) ? `The list now has “${key}” → “${list[key]}”.` : `The list now has no fix for “${key}”.`);
-    if (list && same(list, all)) fixing.done = { message: why, undo: undoing ? null : { all: before, basedOn: state.revisions.replacements, key } };
+    // No Undo: what the list has now may be another tab's.
+    if (undoing || (list && same(list, all))) fixing.done = { message: why };
     else stay(why);
   }
   if (!$("#fixDialog").open) $("#fixDialog").showModal();

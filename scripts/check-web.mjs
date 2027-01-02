@@ -404,9 +404,11 @@ for (const [text, heard, reason] of [
   await p.submit();
   assert.ok(p.notes().includes("isn't clear") && p.notes().includes("now has “cube” → “Kube”"), p.notes());
   assert.ok(!p.notes().includes("Not saved"), p.notes());
+  // The fix in the list may be another tab's, so there is nothing to undo.
   p.server.lost = false;
+  assert.equal(p.$("#fixUndo").hidden, true);
   await p.press({ act: "undo" });
-  assert.deepEqual(p.server.config.replacements, { a: "1" });
+  assert.deepEqual(p.server.config.replacements, { a: "1", cube: "Kube" });
   const q = await fixing(["Restart the cube."], { heard: "cube", should: "Kube" });
   const answer = q.server.answer;
   q.server.answer = async (path, opts) => { if (opts?.method === "PUT") throw new Error("no answer"); return answer(path, opts); };
@@ -415,6 +417,11 @@ for (const [text, heard, reason] of [
   q.server.answer = answer;
   await q.submit();
   assert.deepEqual(q.server.config.replacements, { cube: "Kube" });
+  // The same when the answer to Undo gets lost.
+  q.server.answer = async (path, opts) => { if (opts?.method === "PUT") throw new Error("no answer"); return answer(path, opts); };
+  await q.press({ act: "undo" });
+  assert.ok(q.notes().includes("isn't clear") && q.notes().includes("now has “cube” → “Kube”"), q.notes());
+  assert.equal(q.$("#fixUndo").hidden, true);
 }
 {
   // A card row that can't be saved stops the save, here and in the card, and the draft stays.
