@@ -1,0 +1,512 @@
+import XCTest
+@testable import Ten4
+
+/// A made-up vault in a temporary folder, and a private folder for the notes still waiting.
+final class Vault: @unchecked Sendable {
+    let root: URL, store: URL, outside: URL
+    let notes: VoiceNotes
+    private let base: URL
+
+    init(_ settings: String? = #"{"folder":"Journal"}"#, folder: String? = "Journal") throws {
+        base = FileManager.default.temporaryDirectory.appendingPathComponent("ten4-notes-" + UUID().uuidString)
+        root = base.appendingPathComponent("vault")
+        store = base.appendingPathComponent("private")
+        outside = base.appendingPathComponent("outside")
+        for dir in [root.appendingPathComponent(".obsidian"), store, outside] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        if let folder { try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        notes = Vault.engine(store)
+        if let settings { try write(".obsidian/daily-notes.json", settings) }
+    }
+    deinit { try? FileManager.default.removeItem(at: base) }
+
+    /// Ten4 started again: same private folder, nothing in memory.
+    func relaunched() -> VoiceNotes { Vault.engine(store) }
+    private static func engine(_ store: URL) -> VoiceNotes {
+        let notes = VoiceNotes(folder: store)
+        notes.settle = {}
+        return notes
+    }
+
+    func url(_ path: String) -> URL { root.appendingPathComponent(path) }
+    func write(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: url(path), options: .atomic) }
+    func text(_ path: String = "Journal/2027-03-09.md") -> String? { (try? Data(contentsOf: url(path))).map { String(decoding: $0, as: UTF8.self) } }
+    func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: url(path).path) }
+    var pendingFile: URL { store.appendingPathComponent("pending-notes.jsonl") }
+    var pending: String { (try? String(contentsOf: pendingFile, encoding: .utf8)) ?? "" }
+    var outsideFiles: [String] { (try? FileManager.default.contentsOfDirectory(atPath: outside.path)) ?? [] }
+
+    @discardableResult func say(_ text: String, _ said: Date = Vault.at("2027-03-09T14:05:00Z"), zone: TimeZone = .gmt,
+                                with notes: VoiceNotes? = nil) async -> VoiceNotes.Result {
+        await (notes ?? self.notes).add(text, said: said, zone: zone, vault: root.path)
+    }
+
+    static func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+}
+
+final class VoiceNoteTests: XCTestCase {
+    private static let today = "Journal/2027-03-09.md"
+    private static let line = "- 14:05 order more cable\n"
+
+    // MARK: Adding
+
+    func testAppendsToTodaysNote() async throws {
+        for (before, after) in [
+            ("# Tuesday\n\ntext\n", "# Tuesday\n\ntext\n- 14:05 order more cable\n"),
+            ("# Tuesday\n\ntext", "# Tuesday\n\ntext\n- 14:05 order more cable\n"),
+            ("one\r\ntwo\r\n", "one\r\ntwo\r\n- 14:05 order more cable\r\n"),
+            ("one\r\ntwo", "one\r\ntwo\r\n- 14:05 order more cable\r\n"),
+            ("one\r\ntwo\n", "one\r\ntwo\n- 14:05 order more cable\n"),
+            ("text\n\n\n", "text\n\n\n- 14:05 order more cable\n"),
+            ("text\n- ", "text\n- \n- 14:05 order more cable\n"),
+            ("", "- 14:05 order more cable\n"),
+            ("\u{FEFF}café 🙂\n", "\u{FEFF}café 🙂\n- 14:05 order more cable\n"),
+        ] {
+            let v = try Vault()
+            try v.write(Self.today, before)
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result, VoiceNotes.Result())
+            XCTAssertEqual(v.text().map { Array($0.utf8) }, Array(after.utf8), before)
+            XCTAssertEqual(v.pending, "")
+        }
+    }
+
+    /// Appending keeps the same file, so an editor that has it open still has the right one.
+    func testAppendsInPlace() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "text\n")
+        let open = try FileHandle(forReadingFrom: v.url(Self.today))
+        try open.seekToEnd()
+        await v.say("order more cable")
+        XCTAssertEqual(try open.readToEnd(), Data(Self.line.utf8))
+    }
+
+    func testLeavesOtherEncodingsAlone() async throws {
+        let v = try Vault()
+        let bytes = "text\n".data(using: .utf16)!
+        for data in [bytes, Data([0x66, 0xE9, 0x0A]), "text\n".data(using: .utf16LittleEndian)!] {
+            try data.write(to: v.url(Self.today))
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result.problem, .notText)
+            XCTAssertEqual(try Data(contentsOf: v.url(Self.today)), data)
+        }
+    }
+
+    func testTextStaysOnOneLineAndReadsAsSpoken() {
+        for (said, saved) in [
+            ("one\ntwo\r\nthree\u{2028}four\u{85}five\tsix", "one two three four five six"),
+            ("  spaced   out  ", "spaced out"),
+            ("# not a heading", "# not a heading"), ("- [ ] not a task", "- [ ] not a task"),
+            ("---", "---"), ("2 * 3_4 costs $5", "2 * 3_4 costs $5"), ("see [[Projects]] #cable", "see [[Projects]] #cable"),
+            ("100%% sure %%%", "100%\\% sure %\\%\\%"), ("a $$ b", "a $\\$ b"),
+            ("bell\u{7}\u{1B}[31m", "bell [31m"), ("👩‍🔧 zoë", "👩‍🔧 zoë"), ("\n\u{0}\r", ""),
+        ] { XCTAssertEqual(VoiceNotes.clean(said), saved, said.debugDescription) }
+    }
+
+    func testDictatedMarkdownCannotStartABlock() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "a paragraph\n")
+        for text in ["---", "# heading\n# another", "```\ncode"] { await v.say(text) }
+        XCTAssertEqual(v.text(), "a paragraph\n- 14:05 ---\n- 14:05 # heading # another\n- 14:05 ``` code\n")
+    }
+
+    // MARK: Creating today's note
+
+    func testCreatesFromTemplate() async throws {
+        let v = try Vault(#"{"folder":"/Journal/","format":"YYYY-MM-DD","template":"Templates/Day","autorun":true}"#)
+        try FileManager.default.createDirectory(at: v.url("Templates"), withIntermediateDirectories: true)
+        try v.write("Templates/Day.md", "---\ncreated: {{date}} {{time}}\n---\n# {{Title}}\n{{date:dddd, MMMM D, YYYY}} {{time:h:mm a}} {{DATE:[week] W}}\n{{date:}}\n\n## Notes")
+        let result = await v.say("order more cable")
+        XCTAssertNil(result.problem)
+        XCTAssertEqual(v.text(), "---\ncreated: 2027-03-09 14:05\n---\n# 2027-03-09\nTuesday, March 9, 2027 2:05 pm week 10\n2027-03-09\n\n## Notes\n- 14:05 order more cable\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: v.url("Journal").path), ["2027-03-09.md"])
+        await v.say("second")
+        XCTAssertTrue((v.text() ?? "").hasSuffix("## Notes\n- 14:05 order more cable\n- 14:05 second\n"))
+    }
+
+    func testDefaultsWithoutSettings() async throws {
+        for (settings, app, path) in [
+            (nil, nil, "2027-03-09.md"), ("{}", nil, "2027-03-09.md"),
+            (#"{"folder":"","format":"","template":""}"#, #"{"newFileLocation":"current"}"#, "2027-03-09.md"),
+            (#"{"folder":"/"}"#, nil, "2027-03-09.md"),
+            // Without a daily notes folder, Obsidian uses its folder for new notes.
+            ("{}", #"{"newFileLocation":"folder","newFileFolderPath":"Journal"}"#, "Journal/2027-03-09.md"),
+            (#"{"format":"[Day] YYYY.MM.DD"}"#, nil, "Day 2027.03.09.md"),
+        ] as [(String?, String?, String)] {
+            let v = try Vault(settings)
+            if let app { try v.write(".obsidian/app.json", app) }
+            await v.say("order more cable")
+            XCTAssertEqual(v.text(path), Self.line, path)
+        }
+    }
+
+    /// Obsidian makes the year and month folders of such a format too, and puts all of it in the title.
+    func testFormatWithFolders() async throws {
+        let v = try Vault(#"{"folder":"Journal","format":"YYYY/MM-MMMM/YYYY-MM-DD","template":"T.md"}"#)
+        try v.write("T.md", "{{title}}\n")
+        await v.say("order more cable")
+        XCTAssertEqual(v.text("Journal/2027/03-March/2027-03-09.md"), "2027/03-March/2027-03-09\n" + Self.line)
+    }
+
+    /// Obsidian or a sync creates today's note just before Ten4 does.
+    func testNeverReplacesANoteThatJustAppeared() async throws {
+        let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
+        try v.write("T.md", "template\n")
+        v.notes.ready = { if $0.lastPathComponent == "T.md" { try? v.write(Self.today, "from the phone\n") }; return true }
+        let result = await v.say("order more cable")
+        XCTAssertNil(result.problem)
+        XCTAssertEqual(v.text(), "from the phone\n" + Self.line)
+    }
+
+    func testUnknownSettingsKeepTheNote() async throws {
+        for (settings, template, problem) in [
+            (#"{"format":"YYYY-ww"}"#, nil, .format), (#"{"format":"LL"}"#, nil, .format), (#"{"format":"YYYY-MM-DD HHmm"}"#, nil, .format),
+            (#"{"format":"../YYYY-MM-DD"}"#, nil, .format), (#"{"format":"[.]YYYY"}"#, nil, .format),
+            (#"{"format":"YYYY:MM"}"#, nil, .format), (#"{"folder":"../outside"}"#, nil, .folder), (#"{"folder":"Missing"}"#, nil, .folder),
+            (#"{"folder":"Journal/../.."}"#, nil, .folder), (#"{"folder":5}"#, nil, .settings), ("not json", nil, .settings), ("[]", nil, .settings),
+            (#"{"template":"Nowhere"}"#, nil, .noTemplate), (#"{"template":"../outside/T"}"#, nil, .noTemplate),
+            (#"{"template":"T"}"#, "<% tp.date.now() %>", .template), (#"{"template":"T"}"#, "{{weather}}", .template),
+            (#"{"template":"T"}"#, "{{ date }}", .template), (#"{"template":"T"}"#, "{{date:gggg}}", .template),
+            (#"{"template":"T"}"#, "{{date+1d}}", .template),
+        ] as [(String, String?, NoteProblem)] {
+            let v = try Vault(settings)
+            if let template { try v.write("T.md", template) }
+            try Data("template".utf8).write(to: v.outside.appendingPathComponent("T.md"))
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result.problem, problem, settings + (template ?? ""))
+            XCTAssertTrue(v.pending.contains("order more cable"))
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: v.root.path)),
+                           Set([".obsidian", "Journal"] + (template == nil ? [] : ["T.md"])), settings)
+            XCTAssertEqual(v.outsideFiles, ["T.md"])
+        }
+    }
+
+    /// An odd template only matters while today's note is missing.
+    func testAddsOnceTheNoteExists() async throws {
+        let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
+        try v.write("T.md", "<% tp.file.title %>\n")
+        await v.say("first")
+        XCTAssertFalse(v.exists(Self.today))
+        try v.write(Self.today, "made by Obsidian\n")
+        let result = await v.say("second")
+        XCTAssertEqual(result, VoiceNotes.Result(earlier: 1))
+        XCTAssertEqual(v.text(), "made by Obsidian\n- 14:05 first\n- 14:05 second\n")
+    }
+
+    // MARK: Dates
+
+    func testMomentFormats() throws {
+        let date = Vault.at("2027-01-03T00:07:09Z") // a Sunday, in ISO week 53 of 2026
+        func text(_ format: String, _ when: Date = date) throws -> String { try MomentFormat.string(format, when, .gmt) }
+        for (format, expected) in [
+            ("YYYY-MM-DD", "2027-01-03"), ("dddd, MMMM D, YYYY", "Sunday, January 3, 2027"), ("ddd dd d E MMM M Mo", "Sun Su 0 7 Jan 1 1st"),
+            ("YY Q Qo Y", "27 1 1st 2027"), ("Do DDD DDDo DDDD", "3rd 3 3rd 003"), ("GGGG-[W]WW W Wo GG", "2026-W53 53 53rd 26"),
+            ("HH:mm:ss H:m:s", "00:07:09 0:7:9"), ("hh:mm A h a kk k", "12:07 AM 12 am 24 24"), ("Hmm hmm Hmmss hmmss", "007 1207 00709 120709"),
+            ("[Today is] dddd [[x]]", "Today is Sunday [x]"), ("\\D D", "D 3"), ("YYYYMMDD", "20270103"), ("YYYY年M月", "2027年1月"),
+            ("DDMMYYYY/TT", "03012027/TT"), ("[]", ""), ("[D", "[3"), ("D]", "3]"),
+        ] { XCTAssertEqual(try text(format), expected, format) }
+        for (day, name) in [("01", "1st"), ("02", "2nd"), ("11", "11th"), ("12", "12th"), ("13", "13th"), ("21", "21st"), ("23", "23rd"), ("30", "30th")] {
+            XCTAssertEqual(try text("Do", Vault.at("2027-01-\(day)T14:00:00Z")), name)
+        }
+        for format in ["w", "ww", "gg", "gggg", "e", "L", "LL", "LT", "l", "x", "X", "Z", "ZZ", "z", "SSS", "N", "y", "YYYYY", "YYYYYY", "GGGGG", "wo"] {
+            XCTAssertThrowsError(try text(format), format)
+        }
+        // Obsidian would use its own language for names, which Ten4 can't see.
+        for format in ["dddd", "MMM", "Do", "A"] { XCTAssertThrowsError(try MomentFormat.string(format, date, .gmt, english: false), format) }
+        XCTAssertEqual(try MomentFormat.string("YYYY-MM-DD", date, .gmt, english: false), "2027-01-03")
+    }
+
+    func testBelongsToTheDayItWasSaid() async throws {
+        let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
+        try v.write("T.md", "{{date}} {{time}}\n")
+        let newYork = TimeZone(identifier: "America/New_York")!
+        await v.say("late", Vault.at("2027-03-10T04:59:59Z"), zone: newYork)
+        await v.say("early", Vault.at("2027-03-10T05:00:00Z"), zone: newYork)
+        XCTAssertEqual(v.text(), "2027-03-09 23:59\n- 23:59 late\n")
+        XCTAssertEqual(v.text("Journal/2027-03-10.md"), "2027-03-10 00:00\n- 00:00 early\n")
+        // Clocks go back on November 7: 1:30 comes twice, and both notes count.
+        await v.say("same", Vault.at("2027-11-07T05:30:00Z"), zone: newYork)
+        await v.say("same", Vault.at("2027-11-07T06:30:00Z"), zone: newYork)
+        XCTAssertEqual(v.text("Journal/2027-11-07.md"), "2027-11-07 01:30\n- 01:30 same\n- 01:30 same\n")
+        // They go forward on March 14: 1:59 is followed by 3:00.
+        await v.say("before", Vault.at("2027-03-14T06:59:00Z"), zone: newYork)
+        await v.say("after", Vault.at("2027-03-14T07:00:00Z"), zone: newYork)
+        XCTAssertEqual(v.text("Journal/2027-03-14.md"), "2027-03-14 01:59\n- 01:59 before\n- 03:00 after\n")
+    }
+
+    func testYesterdaysNoteRetriedToday() async throws {
+        let v = try Vault(#"{"folder":"Later","template":"T"}"#)
+        try v.write("T.md", "{{date:dddd}}\n")
+        await v.say("said yesterday", Vault.at("2027-03-09T04:30:00Z"), zone: TimeZone(identifier: "America/New_York")!)
+        try FileManager.default.createDirectory(at: v.url("Later"), withIntermediateDirectories: true)
+        // Retried after a trip to another time zone, too.
+        let result = await v.say("said today", Vault.at("2027-03-10T09:00:00Z"), zone: TimeZone(identifier: "Europe/Paris")!, with: v.relaunched())
+        XCTAssertEqual(result, VoiceNotes.Result(earlier: 1))
+        XCTAssertEqual(v.text("Later/2027-03-08.md"), "Monday\n- 23:30 said yesterday\n")
+        XCTAssertEqual(v.text("Later/2027-03-10.md"), "Wednesday\n- 10:00 said today\n")
+    }
+
+    // MARK: Waiting and trying again
+
+    func testMissingVaultIsNeverCreated() async throws {
+        let v = try Vault()
+        let away = v.root.deletingLastPathComponent().appendingPathComponent("away")
+        try FileManager.default.moveItem(at: v.root, to: away)
+        let first = await v.say("order more cable"), second = await v.say("order more cable")
+        XCTAssertEqual(first, VoiceNotes.Result(problem: .noVault))
+        XCTAssertEqual(second, VoiceNotes.Result(problem: .noVault, waiting: 1, waitingFor: .noVault))
+        await v.relaunched().retry(vault: v.root.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: v.root.path))
+        XCTAssertEqual(v.pending.split(separator: "\n").count, 2)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: v.pendingFile.path)[.posixPermissions] as? Int, 0o600)
+
+        try FileManager.default.moveItem(at: away, to: v.root)
+        for _ in 0..<3 { await v.relaunched().retry(vault: v.root.path) }
+        XCTAssertEqual(v.text(), Self.line + Self.line)
+        XCTAssertEqual(v.pending, "")
+    }
+
+    func testOnlyAVaultIsWrittenTo() async throws {
+        let v = try Vault()
+        try FileManager.default.removeItem(at: v.url(".obsidian"))
+        let result = await v.say("order more cable")
+        XCTAssertEqual(result.problem, .notVault)
+        XCTAssertFalse(v.exists(Self.today))
+        for path in ["relative/vault", ""] {
+            let other = await v.notes.add("x", said: Date(), vault: path)
+            XCTAssertEqual(other.problem, .vaultPath)
+        }
+    }
+
+    /// Ten4 quits after the line is written but before the saved copy is cleared, or just before the line is written.
+    func testQuittingHalfway() async throws {
+        for template in [nil, "template\n"] {
+            let v = try Vault(template == nil ? #"{"folder":"Journal"}"# : #"{"folder":"Journal","template":"T"}"#)
+            if let template { try v.write("T.md", template) } else { try v.write(Self.today, "before\n") }
+            let start = v.text() ?? template ?? ""
+            var saved = Data()
+            v.notes.settle = { saved = (try? Data(contentsOf: v.pendingFile)) ?? Data() }
+            await v.say("order more cable")
+            XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains("order more cable"))
+            XCTAssertEqual(v.text(), start + Self.line)
+
+            try saved.write(to: v.pendingFile)
+            await v.relaunched().retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), start + Self.line)
+            XCTAssertEqual(v.pending, "")
+
+            try saved.write(to: v.pendingFile)
+            try v.write(Self.today, start)
+            await v.relaunched().retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), start + Self.line)
+        }
+    }
+
+    /// The same words in the same minute: one was added before Ten4 quit, the other never was.
+    func testQuittingBetweenIdenticalNotes() async throws {
+        let v = try Vault()
+        try v.write(Self.today, Self.line)
+        var saved = Data()
+        v.notes.settle = { saved = (try? Data(contentsOf: v.pendingFile)) ?? Data() }
+        await v.say("order more cable")
+        XCTAssertEqual(v.text(), Self.line + Self.line)
+        try saved.write(to: v.pendingFile)
+        await v.say("order more cable", with: v.relaunched())
+        XCTAssertEqual(v.text(), Self.line + Self.line + Self.line)
+        XCTAssertEqual(v.pending, "")
+    }
+
+    func testVaultMovedAfterTheLineWasWritten() async throws {
+        let v = try Vault()
+        var saved = Data()
+        v.notes.settle = { saved = (try? Data(contentsOf: v.pendingFile)) ?? Data() }
+        await v.say("order more cable")
+        try saved.write(to: v.pendingFile)
+        let moved = v.root.deletingLastPathComponent().appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: v.root, to: moved)
+        await v.relaunched().retry(vault: moved.path)
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent(Self.today), encoding: .utf8), Self.line)
+        XCTAssertEqual(v.pending, "")
+    }
+
+    /// An editor or iCloud puts an older copy back right after the line is written.
+    func testFileReplacedDuringTheWrite() async throws {
+        for inPlace in [false, true] {
+            let v = try Vault()
+            try v.write(Self.today, "old\n")
+            var swaps = 1
+            v.notes.settle = {
+                guard swaps > 0 else { return }
+                swaps -= 1
+                try! Data("old\nedited\n".utf8).write(to: v.url(Self.today), options: inPlace ? [] : .atomic)
+            }
+            let once = await v.say("order more cable")
+            XCTAssertNil(once.problem)
+            XCTAssertEqual(v.text(), "old\nedited\n" + Self.line)
+
+            swaps = .max
+            let always = await v.say("second")
+            XCTAssertEqual(always.problem, .replaced)
+            XCTAssertEqual(v.text(), "old\nedited\n")
+            XCTAssertTrue(v.pending.contains("second"))
+            await v.relaunched().retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), "old\nedited\n- 14:05 second\n")
+        }
+    }
+
+    /// Another program adds text without a line break first, so the line lands behind it.
+    func testLineGluedToOtherTextIsNotAddedAgain() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "old\n")
+        v.notes.settle = { try! v.write(Self.today, "old\nother- 14:05 order more cable\n") }
+        await v.say("order more cable")
+        XCTAssertEqual(v.text(), "old\nother- 14:05 order more cable\n")
+        XCTAssertEqual(v.pending, "")
+    }
+
+    func testAnotherWriterAtTheSameTime() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "start\n")
+        let handle = open(v.url(Self.today).path, O_WRONLY | O_APPEND)
+        defer { close(handle) }
+        let other = Task.detached { for i in 0..<200 { let s = "other \(i)\n"; _ = s.withCString { write(handle, $0, strlen($0)) }; usleep(300) } }
+        for i in 0..<25 { await v.say("note \(i)") }
+        await other.value
+        let lines = (v.text() ?? "").split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.first, "start")
+        XCTAssertEqual(lines.filter { $0.hasPrefix("other") }, (0..<200).map { "other \($0)" })
+        XCTAssertEqual(lines.filter { $0.hasPrefix("- ") }, (0..<25).map { "- 14:05 note \($0)" })
+        XCTAssertEqual(v.pending, "")
+    }
+
+    func testNotesAtTheSameTime() async throws {
+        let v = try Vault()
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<20 { group.addTask { await v.say("note \(i)") } }
+            group.addTask { await v.notes.retry(vault: v.root.path) }
+        }
+        XCTAssertEqual((v.text() ?? "").split(separator: "\n").map(String.init).sorted(), (0..<20).map { "- 14:05 note \($0)" }.sorted())
+        XCTAssertEqual(v.pending, "")
+    }
+
+    func testFileHeldByAnotherProgram() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "old\n")
+        v.notes.patience = 0.2
+        let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), done = expectation(description: "released")
+        DispatchQueue.global().async {
+            NSFileCoordinator().coordinate(writingItemAt: v.url(Self.today), options: .forMerging, error: nil) { _ in
+                held.signal()
+                release.wait()
+            }
+            done.fulfill()
+        }
+        DispatchQueue.global().sync { held.wait() }
+        let result = await v.say("order more cable")
+        XCTAssertEqual(result.problem, .busy)
+        XCTAssertEqual(v.text(), "old\n")
+        release.signal()
+        await fulfillment(of: [done], timeout: 5)
+        await v.notes.retry(vault: v.root.path)
+        XCTAssertEqual(v.text(), "old\n" + Self.line)
+    }
+
+    /// iCloud keeps only a stand-in on this Mac until the file is downloaded.
+    func testNotDownloaded() async throws {
+        for missing in [Self.today, ".obsidian/daily-notes.json", "T.md"] {
+            let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
+            try v.write("T.md", "template\n")
+            if missing == Self.today { try v.write(missing, "on the phone\n") }
+            v.notes.ready = { !$0.path.hasSuffix(missing) }
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result.problem, .notDownloaded, missing)
+            XCTAssertEqual(v.text(), missing == Self.today ? "on the phone\n" : nil)
+            v.notes.ready = { _ in true }
+            await v.notes.retry(vault: v.root.path)
+            XCTAssertEqual(v.text(), (missing == Self.today ? "on the phone\n" : "template\n") + Self.line)
+        }
+        let v = try Vault()
+        try v.write("Journal/.2027-03-09.md.icloud", "stand-in")
+        let result = await v.say("order more cable")
+        XCTAssertEqual(result.problem, .notDownloaded)
+        XCTAssertFalse(v.exists(Self.today))
+    }
+
+    func testNoPermission() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "old\n")
+        XCTAssertEqual(chmod(v.url(Self.today).path, 0o444), 0)
+        let result = await v.say("order more cable")
+        XCTAssertEqual(result.problem, .noAccess)
+        XCTAssertEqual(v.text(), "old\n")
+        XCTAssertTrue(v.pending.contains("order more cable"))
+    }
+
+    /// One day that can't be written doesn't hold up the others.
+    func testOtherDaysStillGetTheirNotes() async throws {
+        let v = try Vault()
+        try FileManager.default.createDirectory(at: v.url("Journal/2027-03-08.md"), withIntermediateDirectories: true)
+        await v.say("stuck", Vault.at("2027-03-08T10:00:00Z"))
+        let result = await v.say("order more cable")
+        XCTAssertEqual(result, VoiceNotes.Result(waiting: 1, waitingFor: .notFile))
+        XCTAssertEqual(v.text(), Self.line)
+        XCTAssertTrue(v.pending.contains("stuck"))
+    }
+
+    // MARK: Links
+
+    func testLinksAreNotFollowed() async throws {
+        for link in ["Journal", Self.today, ".obsidian", ".obsidian/daily-notes.json", "T.md"] {
+            let v = try Vault(#"{"folder":"Journal","template":"T"}"#)
+            try v.write("T.md", "template\n")
+            let real = v.outside.appendingPathComponent("real")
+            if v.exists(link) { try FileManager.default.moveItem(at: v.url(link), to: real) } else { try Data("mine\n".utf8).write(to: real) }
+            try FileManager.default.createSymbolicLink(at: v.url(link), withDestinationURL: real)
+            let result = await v.say("order more cable")
+            XCTAssertEqual(result.problem, .link, link)
+            XCTAssertEqual(v.outsideFiles, ["real"])
+            XCTAssertFalse(((try? String(contentsOf: real, encoding: .utf8)) ?? "").contains("cable"))
+            XCTAssertEqual(try? FileManager.default.contentsOfDirectory(atPath: real.path), link == "Journal" ? [] : link == ".obsidian" ? ["daily-notes.json"] : nil)
+        }
+    }
+
+    /// The owner's own setting may be a link. Nothing below it may.
+    func testVaultSettingMayBeALink() async throws {
+        let v = try Vault()
+        let link = v.outside.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: v.root)
+        let result = await v.notes.add("order more cable", said: Vault.at("2027-03-09T14:05:00Z"), zone: .gmt, vault: link.path)
+        XCTAssertNil(result.problem)
+        XCTAssertEqual(v.text(), Self.line)
+    }
+
+    // MARK: The private copy
+
+    func testNothingIsAddedUnlessSavedFirst() async throws {
+        let v = try Vault()
+        try v.write(Self.today, "old\n")
+        // Unreadable, so it must not be replaced either: it may hold notes.
+        try FileManager.default.createDirectory(at: v.pendingFile, withIntermediateDirectories: true)
+        let result = await v.say("order more cable")
+        XCTAssertFalse(result.saved)
+        XCTAssertEqual(v.text(), "old\n")
+    }
+
+    func testSavedBeforeTheVaultIsTouched() async throws {
+        let v = try Vault()
+        var seen = false
+        v.notes.ready = { _ in seen = v.pending.contains("order more cable"); return false }
+        await v.say("order more cable")
+        XCTAssertTrue(seen)
+    }
+
+    func testUnreadableLinesSurvive() async throws {
+        let v = try Vault()
+        try Data("{\"from\":\"a newer version\"}\nnot json\n".utf8).write(to: v.pendingFile)
+        await v.say("order more cable")
+        XCTAssertEqual(v.text(), Self.line)
+        XCTAssertEqual(v.pending, "{\"from\":\"a newer version\"}\nnot json\n")
+    }
+}
+
