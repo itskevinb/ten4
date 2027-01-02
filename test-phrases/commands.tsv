@@ -19,7 +19,15 @@ message Atlas: the build passed	bot message
 tell Atlas to pause the music	bot message
 tell Atlas Two the build passed	bot message
 Tell Atlas	bot message
-tell bot Nobody the build passed	bot message
+tell bot Atlas the build passed	bot message
+tell bot Nobody the build passed	-
+Ask bot owners to reply	-
+tell bot jokes	-
+message bot developers about the outage	-
+Tell Atlas-like stories	-
+ask Atlas-trained staff for help	-
+Tell Atlas 21 build ready	bot message
+tell Atlus the build passed	bot message
 tell Atlas's owner the build passed	-
 tell Sam I'll be late	-
 tell me a joke	-
