@@ -38,30 +38,27 @@ struct BotMessage: VoiceCommand {
             for name in meant.map({ say($0, names) }) where !choices.contains(name) { choices.append(name) }
             return stop("Did you mean \(choices.prefix(3).joined(separator: " or "))?")
         }
+        /// "Tell Atlas-related people" and "tell Atlas' owner" aren't addressed to Atlas.
+        func ordinary(_ end: Int) -> Bool { spoken.hyphen(after: end) || ["' ", "’ "].contains(where: spoken.after(end).hasPrefix) }
         // What the first word, the first two words and so on amount to. A number can take several: "twenty two".
-        let heard = spoken.words.dropFirst(start)
-        let longest = min(heard.count, (names.map(\.words.count).max() ?? 0) + 4)
-        let readings = (0...longest).map { spoken.key(start..<start + $0) }
+        let readings = spoken.nameEnds(from: start).prefix((names.map(\.words.count).max() ?? 0) + 4).map { (end: $0, words: spoken.key(start..<$0)) }
+        let heard = readings.map(\.words)
 
         // The longest name wins: "Atlas Two" before "Atlas".
-        guard let (found, count) = names.compactMap({ name in readings.lastIndex(of: name.words).map { (name, $0) } }).max(by: { $0.1 < $1.1 }) else {
-            if let name = near(readings, names) { return ask([name]) }
-            // "Atlas three", with only an Atlas One and an Atlas Two.
-            let numbered = names.filter { name in
-                guard name.words.count > 1, isNumber(name.words.last!), !name.words.dropLast().allSatisfy(reserved.contains) else { return false }
-                return readings.contains { $0.count == name.words.count && $0.dropLast() == name.words.dropLast() && isNumber($0.last!) }
-            }
-            return numbered.isEmpty ? nil : ask(numbered)
+        guard let (found, end) = names.compactMap({ name in readings.last { $0.words == name.words }.map { (name, $0.end) } }).max(by: { $0.1 < $1.1 }) else {
+            if let name = near(heard, names) { return ask([name]) }
+            // "Atlas won", with only an Atlas One and an Atlas Two.
+            guard let first = readings.first, first.words.count == 1, !everyday.union(small).contains(first.words[0]), !isNumber(first.words[0]), !ordinary(first.end) else { return nil }
+            let partial = names.filter { $0.words.starts(with: first.words) }
+            return partial.isEmpty ? nil : ask(partial)
         }
-        let message = spoken.after(start + count)
-        if ["' ", "’ "].contains(where: message.hasPrefix) { return nil } // "tell Atlas' owner"
-        // "Tell Atlas-related people". Anything else after a hyphen is a message: the preview still asks.
-        if spoken.hyphen(after: start + count), compounds.contains(spoken.words[start + count]) { return nil }
+        if ordinary(end) { return nil }
+        let message = spoken.after(end)
         let longer = names.filter { $0.words.count > found.words.count && $0.words.starts(with: found.words) }
         // "Atlas Prim" is a slip for "Atlas Prime", not a message to Atlas.
-        if let name = near(readings, longer) { return ask([name]) }
+        if let name = near(heard, longer) { return ask([name]) }
         // "Atlas 230 people" could be Atlas Two and thirty people.
-        if let next = heard.dropFirst(count).first.flatMap({ Int($0) }), next >= 100 {
+        if readings.contains(where: { $0.end == end + 1 }), let next = Int(spoken.words[end]), next >= 100 {
             let unclear = longer.filter { $0.words == found.words + [String(next / 100)] }
             if !unclear.isEmpty { return ask([found] + unclear) }
         }
@@ -93,6 +90,8 @@ struct BotMessage: VoiceCommand {
     /// How many letters differ. nil = none, too many, or the words are everyday ones.
     private static func slips(_ heard: [String], _ name: [String]) -> Int? {
         func odd(_ word: String) -> Bool { !everyday.contains(word) && !word.contains("'") }
+        let said = heard.joined(), whole = name.joined()
+        if said == whole + "s", !whole.hasSuffix("s") { return nil } // "ask readers", with a bot called Reader
         if heard.count == name.count {
             var total = 0
             for (a, b) in zip(heard, name) where a != b {
@@ -104,8 +103,8 @@ struct BotMessage: VoiceCommand {
         }
         // One word heard as two, or two as one: "moon light", "backroom".
         guard abs(heard.count - name.count) == 1, heard.allSatisfy(odd) else { return nil }
-        let joined = heard.joined(), whole = name.joined(), total = distance(joined, whole)
-        return total == 0 || (total == 1 && min(joined.count, whole.count) >= 7) ? total + 1 : nil
+        let total = distance(said, whole)
+        return total == 0 || (total == 1 && min(said.count, whole.count) >= 7) ? total + 1 : nil
     }
 
     /// Short words are one letter away from too many others ("Sam", "Pam"), so those have to be exact.
@@ -156,11 +155,8 @@ struct BotMessage: VoiceCommand {
         history board boards box format queue thread threads body text texts group chat bot received siri alexa google cortana
         """))
 
-    /// What makes "Atlas-related" one word.
-    private static let compounds = list("""
-        related based style styled like type typed specific only wide level owned run made powered led driven managed hosted
-        free friendly compatible enabled side facing user users owner owners team teams fan fans loving heavy inspired
-        """)
+    /// The first word of an entry such as "at last" says nothing on its own: "ask at the desk".
+    private static let small = list("at by as so no yes up down off")
 
     // MARK: Sending
 

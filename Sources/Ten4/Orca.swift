@@ -42,7 +42,8 @@ enum Orca {
         }
         guard case .exited(let status, let output) = answer else { return answer == .notStarted ? .notStarted : .unsure }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: output) else { return .unsure }
-        if status == 0 { return reply.ok && reply.result?.messageId != nil ? .sent : .unsure }
+        let receipt = reply.result?.messageId?.contains { !$0.isWhitespace } == true
+        if status == 0 || receipt { return status == 0 && reply.ok && receipt ? .sent : .unsure }
         switch reply.error?.code {
         case "bot_not_found": return .noSuchBot
         case "bot_paused": return .paused
