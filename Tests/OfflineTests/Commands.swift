@@ -83,10 +83,10 @@ final class CommandTests: XCTestCase {
 
     /// Nothing that matches reaches Claude, Spotify or a window, whether or not the feature is set up.
     func testUnfinishedCommandsStop() async {
-        for (request, configured) in [("note to self, order cable", false), ("note to self, pause the music", true),
+        for (request, configured) in [("note to self, order cable", false), ("note to self, pause the music", false),
                                       ("scratch that", true), ("tell Atlas to pause the music", true),
                                       ("tell bot Nobody hello", true), ("tell bot Nobody hello", false),
-                                      ("Hey Claude, note to self, order cable", true)] {
+                                      ("Hey Claude, note to self, order cable", false)] {
             for lost in [false, true] {
                 let p = pipeline()
                 if !configured { p.cfg = Config() } else { p.cfg.notesVault = "/nonexistent/vault" }

@@ -510,3 +510,115 @@ final class VoiceNoteTests: XCTestCase {
     }
 }
 
+// MARK: Through the app
+
+final class VoiceNoteCommandTests: XCTestCase {
+    private var vault: Vault!
+    private var records = [Record]()
+
+    override func setUpWithError() throws {
+        vault = try Vault()
+        VoiceNotes.shared = vault.notes // never the real private folder
+    }
+    override func tearDown() { vault = nil }
+
+    private func pipeline() -> Pipeline {
+        let p = Pipeline()
+        p.cfg.notesVault = vault.root.path
+        p.app.append = { self.records.append($0) }
+        p.app.performQuick = { _ in XCTFail("quick command"); return "" }
+        return p
+    }
+
+    /// What the daily note for a moment in this Mac's time zone is called, and how its lines start.
+    private func stamp(_ date: Date) -> (file: String, time: String) {
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        return (String(format: "Journal/%04d-%02d-%02d.md", c.year!, c.month!, c.day!), String(format: "%02d:%02d", c.hour!, c.minute!))
+    }
+
+    private func say(_ text: String, _ p: Pipeline, released: Date) async {
+        p.app.recognize = { _, _ in (text, "fake") }
+        await p.app.process(.agent, slot: p.order.reserve(), samples: [], rate: 16000, seconds: 1, mic: "", released: released,
+                            stages: "", app: "Editor", target: p.target, highlight: .selected(p.item), cfg: p.cfg)
+    }
+
+    func testAskGestureAddsANote() async throws {
+        for lost in [false, true] {
+            let p = pipeline(), released = Date()
+            records = []
+            if lost { p.app.currentFocus = { Focus(pid: 9) } }
+            await say("Note to self, pause the music.", p, released: released)
+            let (file, time) = stamp(released)
+            XCTAssertTrue(vault.text(file)?.hasSuffix("- \(time) pause the music.\n") == true)
+            XCTAssertEqual(p.screen.messages.last, "Noted.")
+            XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty && p.withheld.isEmpty)
+            XCTAssertNil(p.app.paster.lastResult)
+            XCTAssertEqual(records.map(\.outputMode), ["note"])
+            XCTAssertEqual(records.first?.localText, "Note to self, pause the music.")
+            XCTAssertEqual(records.first?.claudeText, "Noted.")
+        }
+        XCTAssertEqual(vault.pending, "")
+    }
+
+    /// The release time has to come from the recording: recognition can finish after midnight.
+    func testReleasedJustBeforeMidnightHandledAfter() async throws {
+        let midnight = Calendar.current.startOfDay(for: Date()), before = midnight.addingTimeInterval(-1)
+        await say("note to self, order more cable", pipeline(), released: before)
+        XCTAssertEqual(stamp(before).time, "23:59")
+        XCTAssertEqual(vault.text(stamp(before).file), "- 23:59 order more cable\n")
+        XCTAssertNil(vault.text(stamp(Date()).file))
+    }
+
+    func testKeptNoteSaysWhyWithoutTheText() async throws {
+        let p = pipeline()
+        p.cfg.notesVault = "/nonexistent/vault"
+        await p.ask("note to self, order more cable")
+        let message = try XCTUnwrap(p.screen.messages.last)
+        XCTAssertTrue(message.hasPrefix("Note kept, but not added yet. The notes folder isn't there."))
+        XCTAssertFalse(message.contains("cable") || message.contains("nonexistent"))
+        XCTAssertEqual(records.first?.claudeError, message)
+        XCTAssertTrue(vault.pending.contains("order more cable"))
+
+        // At the next launch.
+        p.cfg.notesVault = vault.root.path
+        VoiceCommands.launched(p.cfg)
+        for _ in 0..<200 where !vault.pending.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(vault.pending, "")
+        XCTAssertTrue(vault.text(stamp(Date()).file)?.hasSuffix(" order more cable\n") == true)
+    }
+
+    func testNothingSaid() async {
+        let p = pipeline()
+        for request in ["Note to self.", "note to self, \u{7}"] {
+            await p.ask(request)
+            XCTAssertTrue(p.screen.messages.last?.hasPrefix("There was nothing to save") == true, request)
+        }
+        XCTAssertEqual(vault.pending, "")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.url("Journal").path), [])
+    }
+
+    func testUnsavedNoteIsHeldForCopy() async throws {
+        try FileManager.default.createDirectory(at: vault.pendingFile, withIntermediateDirectories: true)
+        let p = pipeline()
+        await p.ask("note to self, order more cable")
+        XCTAssertEqual(p.app.paster.lastResult, "note to self, order more cable")
+        XCTAssertTrue(p.screen.messages.last?.contains("Copy last result") == true)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.url("Journal").path), [])
+    }
+
+    func testOffByDefault() async {
+        let p = pipeline()
+        p.cfg.notesVault = ""
+        await p.ask("note to self, order more cable")
+        VoiceCommands.launched(p.cfg)
+        XCTAssertTrue(p.screen.messages.last?.contains("not set up yet") == true)
+        XCTAssertEqual(vault.pending, "")
+    }
+
+    func testWording() {
+        typealias Result = VoiceNotes.Result
+        XCTAssertEqual(VoiceNote.message(Result(earlier: 1)), "Noted, with 1 earlier note.")
+        XCTAssertEqual(VoiceNote.message(Result(earlier: 2, waiting: 3, waitingFor: .format)),
+                       "Noted, with 2 earlier notes. Still waiting: 3 earlier notes. Ten4 doesn't support Obsidian's daily note date format.")
+    }
+}
