@@ -7,23 +7,37 @@ struct VoiceNote: VoiceCommand {
     let text: String
 
     static func match(_ spoken: SpokenWords) -> VoiceNote? {
-        opening(spoken.words).map { VoiceNote(text: spoken.after($0)) }
+        guard let count = opening(spoken.words) else { return nil }
+        if spoken.hyphen(after: count), compounds.contains(spoken.words[count]) { return nil }
+        return VoiceNote(text: spoken.after(count))
     }
 
-    /// How many words "note to self" takes up, also when it is heard a little wrong. Too wide puts a request
-    /// in the owner's own notes, where it shows. Too narrow sends a private note to Claude.
+    /// "Note to self-service users" is about self-service. Any other hyphen may just be how a note was heard:
+    /// "note to self-order more cable".
+    private static let compounds: Set<String> = ["service", "serve", "employed", "employment", "storage", "checkout", "care",
+                                                 "assessment", "improvement", "driving", "esteem", "defense", "defence", "hosted"]
+
+    /// How many words "note to self" takes up, also as "make a note to self" or "note for myself", and when it
+    /// is heard a little wrong. Too wide puts a request in the owner's own notes, where it shows. Too narrow
+    /// sends a private note to Claude.
     private static func opening(_ words: [String]) -> Int? {
         var rest = words[...]
-        let article = rest.first == "a"
-        if article { rest = rest.dropFirst() }
-        let note = rest.first == "note"
-        guard note || !article && ["notes", "noted", "node", "not", "no"].contains(rest.first) else { return nil }
-        rest = rest.dropFirst()
-        let to = ["to", "too", "two", "2"].contains(rest.first)
-        if to { rest = rest.dropFirst() }
+        func take(_ options: [String]) -> Bool {
+            guard let word = rest.first, options.contains(word) else { return false }
+            rest = rest.dropFirst()
+            return true
+        }
+        let please = take(["please"]), verb = take(["make", "take", "add", "leave", "write"]), article = take(["a"])
+        let plain = !(please || verb || article)
+        let note = take(["note"]), notes = !note && plain && take(["notes"])
+        guard note || notes || plain && take(["noted", "node", "not", "no"]) else { return nil }
+        // Number words are digits here, so "two" is "2".
+        let to = take(["to", "too", "2"]), other = !to && (note || notes) && take(["for", "4"])
         // "Not to myself, to the team" and "note myself as absent" are ordinary requests.
-        let selves = note && to ? [["self"], ["myself"], ["my", "self"]] : note || to ? [["self"]] : []
-        return selves.first { rest.starts(with: $0) }.map { words.count - rest.count + $0.count }
+        guard to || other || note && plain else { return nil }
+        if (note || notes) && (to || other) && take(["myself"]) { return words.count - rest.count }
+        if note && plain && to { _ = take(["my"]) }
+        return take(["self"]) ? words.count - rest.count : nil
     }
 
     /// For notes still waiting from an earlier run.
