@@ -139,29 +139,43 @@ the keys, and you can ask again right away. If its text or message was already s
 
 ### Screen questions
 
-Off until you turn on **Screen questions (send a window picture)** in the menu. macOS then asks for the Screen Recording
-permission, which Ten4 needs for nothing else. Reopen Ten4 after allowing it.
+Off until you turn on **Screen questions (send a window picture)** in the menu. macOS then asks for the Screen & System
+Audio Recording permission (Screen Recording on older macOS). Reopen Ten4 after allowing it.
 
 With it on, hold left ⌃⌥ and ask one of these about the window in front. Ten4 sends Claude one picture of that window
 with your question:
 
-- “what's this error?”, “what does this error mean?”, “explain this error” or “how do I fix this error?”, also with
-  warning, alert, dialog or pop-up
-- “why won't this compile?”, “why isn't this building?”, also with running or loading
-- “what's on my screen?”, “what am I looking at?” or “what's wrong in this window?”
+- “what's this error?”, also “what's this error here?” and “what's this error mean?”
+- “what does this error mean?” or “say?”, “explain this error” or “explain this error to me”
+- “tell me what this error is” or “means”, “how do I fix this error?”, “why am I getting this error?”
+- “why won't this compile?” or “why doesn't this compile?”, also with build, run or load
+- “why isn't this compiling?” or “why is this not compiling?”, also with building, running or loading
+- “what's on my screen?”, “what am I looking at?”, “what's wrong in this window?” or “with this window?”
 
-Any other wording works as before and never takes a picture. Neither does dictation with fn. “Hey Claude, what's this
-error?” with fn only shows a reminder, unless it can use highlighted text. If “this error” refers to text you highlighted,
-Ten4 sends that text and no picture. A request never holds both.
+“Error” can also be warning, alert, dialog or pop-up, and “message”, “box”, “window” or “code” can follow it, as in “error
+message”. In the “why” questions, “this” can be “this page”, “this app”, “this code” or “this project”. You can start with
+“okay”, “so”, “hey”, “Claude”, “please”, or “can you” or “could you”, and hesitate (“what's, um, this error?”).
 
-The panel names the app before the picture is taken. Ten4 sends nothing, and says why, if the window, app or field changed,
-if more than one window fits, if a password field has the cursor, if any app has secure keyboard input on (as Terminal
-can), if the app is in `screenBlockedApps`, or if it can't tell. Some apps don't say which field has the cursor; those
-are refused too. Your question stays in Copy last result.
+Any other wording works as before and never takes a picture through this feature. Claude can't see the window then.
+Neither does dictation with fn: “Hey Claude, what's this error?” with fn only shows a reminder, unless it can use
+highlighted text. If “this error” or “this code” refers to text you highlighted, Ten4 sends that text and no picture. With
+warning, alert, dialog, pop-up and the other questions it ignores highlighted text, takes a picture and says so. A
+request never holds both.
+
+The panel names the app before the picture is taken. Ten4 sends nothing, and says why, if you click or type after you
+started to ask, if the window, app or field changed, if more than one window fits, if a password field has the cursor, if
+any app has secure keyboard input on (as Terminal can), if the app is in `screenBlockedApps`, if you turn the setting off
+in the meantime, or if it can't tell. Some apps don't say which field has the cursor; those are refused too. Your question
+stays in Copy last result.
 
 **What it cannot catch:** a password or other secret shown as plain text on a web page, in a terminal or in any other
-window that isn't blocked, including a password manager inside a browser. Look at the window before you ask. A dialog
-attached to the window is part of the picture.
+window that isn't blocked, including a password manager inside a browser. Look at the window before you ask. An ordinary
+window is pictured with the dialogs attached to it. If the dialog itself is the window in front, it is pictured alone.
+
+**The permission reaches further than this feature.** macOS extends it to the programs Ten4 starts, and the Claude Code
+behind an ordinary Ask can run commands. Ten4 blocks the usual one, `screencapture`, and tells Claude never to capture the
+screen, whether the setting is on or off. That is a guard, not a wall: another program could still do it. To be sure, take
+the permission away in System Settings.
 
 The picture is made smaller if its long edge is over 1,568 pixels. Ten4 keeps it in memory only and passes it to
 `claude -p` through standard input, with no tools, no connectors and no saved session, on the account the CLI is signed
@@ -207,7 +221,7 @@ API billing.
 | `vocabulary` | `["Claude", "Claude Code", "Home Assistant"]` | spellings the Claude polish should prefer (names, products) |
 | `snippets` | `{}` | spoken name → text to paste, e.g. `{"office address": "1 Example Street"}`. Up to 100, 400 KB in all |
 | `screenQuestions` | `false` | answer “what's this error?” with a picture of the front window. The menu turns it on and asks for the permission |
-| `screenBlockedApps` | common password managers and Keychain Access | bundle identifiers of apps never pictured; each also covers the identifiers under it |
+| `screenBlockedApps` | common password managers and Keychain Access | bundle identifiers or names of apps never pictured. An identifier also covers those under it, with or without `.*` at the end. A list you write replaces the built-in one |
 | `silenceStopSeconds` | `2.5` | hands-free recordings stop after this much quiet; 0 = off |
 | `sounds` | `false` | start/stop sounds |
 | `homeAssistantURL` | `""` | e.g. `http://homeassistant.local:8123`; empty = Home Assistant features off |
