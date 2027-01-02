@@ -43,6 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var currentFocus = { [unowned self] in self.focusReader.current().1 }
     var snapshot = Selection.snapshot
     var webTerminal: (ElementID?) -> Bool = { $0?.maybeWebTerminal == true }
+    var windowPicture = WindowPicture()
+    /// The settings as they are now, not as they were when a recording started.
+    lazy var liveConfig = { [unowned self] in self.config }
 
     private(set) lazy var homeAssistant = HomeAssistant(base: config.homeAssistantURL, tokenFile: config.homeAssistantTokenFile,
                                                      maxKelvin: config.maxColorTempKelvin)
@@ -416,7 +419,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A word fix can't hide it from "stop" and the commands below. Anything else needs it in the corrected text.
         let listening = mode == .dictate && target.profile == nil && !cfg.disableWake
         let rawWake = listening ? Wake.wakeRequest(raw) : nil
-        let wake = listening ? Wake.wakeRequest(text) : nil
+        // A screen question is routed and sent without its hesitations. History keeps them.
+        let clean = { (request: String) in cfg.screenQuestions ? ScreenQuestion.withoutHesitations(request) : request }
+        let heardWake = listening ? Wake.wakeRequest(text) : nil
+        let wake = heardWake.map(clean)
         // Stopping a local job needs no destination or provider access.
         if [rawWake, wake].contains(where: { $0.map { Wake.isCancel(SpokenWords.withoutFillers($0)) } == true }) {
             slot.finish()
@@ -448,6 +454,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model) { return }
+            if cfg.screenQuestions, ScreenQuestion.needsPicture(request, highlight) {
+                await keep(request, slot, "To ask about the screen, hold left ⌃⌥ without the wake phrase. Your words are in Copy last result.")
+                return
+            }
             let started = await MainActor.run { () -> Claude.Job? in
                 if agentBusy { showBusy(); return nil }
                 if request.isEmpty { hud.show("Say “Hey Claude” and the request in one go", seconds: 3); return nil }
@@ -455,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let job = started else { return }
             let rec = Record(mode: .agent, outputMode: "wake phrase", app: commandApp, mic: mic,
-                             audioSeconds: seconds, sttMs: sttMs, localText: request, speechModel: model)
+                             audioSeconds: seconds, sttMs: sttMs, localText: heardWake ?? request, speechModel: model)
             await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             await MainActor.run { endAsk(job) }
             return
@@ -484,26 +494,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 append(rec)
                 return
             }
+            let request = clean(text)
             if let command = VoiceCommands.match(heard: [raw, Wake.wakeRequest(SpokenWords.withoutFillers(raw))],
-                                                 corrected: [text, Wake.wakeRequest(text)], config: cfg) {
-                await runCommand(command, request: text, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
+                                                 corrected: [request, Wake.wakeRequest(request)], config: cfg) {
+                await runCommand(command, request: request, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
             slot.finish()
-            if let edit = LocalEdit.parse(text) ?? Wake.wakeRequest(text).flatMap(LocalEdit.parse) {
+            if let edit = LocalEdit.parse(request) ?? Wake.wakeRequest(request).flatMap(LocalEdit.parse) {
                 if verified, case .selected(let item) = highlight, !item.tooLong {
                     _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, slot: slot, job: job)
                 } else {
-                    await keep(text, slot, "Select up to 20,000 characters in the original editor. Request in Copy last result.", job: job)
+                    await keep(request, slot, "Select up to 20,000 characters in the original editor. Request in Copy last result.", job: job)
                 }
             } else if !verified && !independent {
-                await keep(text, slot, "Cannot verify the original target. Nothing sent. Use Copy last result.", job: job)
-            } else if QuickCommands.match(text, highlight: highlight) != nil {
-                await runQuick(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
-            } else if Selection.scope(text) == .none, await runHomeAssistant(text, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
+                await keep(request, slot, "Cannot verify the original target. Nothing sent. Use Copy last result.", job: job)
+            } else if QuickCommands.match(request, highlight: highlight) != nil {
+                await runQuick(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job)
+            } else if Selection.scope(request) == .none, await runHomeAssistant(request, app: commandApp, mic: mic, seconds: seconds, sttMs: sttMs, model: model, job: job) {
                 return
+            } else if cfg.screenQuestions, ScreenQuestion.needsPicture(request, highlight) {
+                await runScreenQuestion(request, app: commandApp, target: target, highlight: highlight, cfg: cfg, rec: rec, slot: slot, job: job)
             } else {
-                await runAgent(text, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
+                await runAgent(request, app: commandApp, target: target, highlight: verified ? highlight : .empty, cfg: cfg, rec: rec, slot: slot, job: job)
             }
             return
         }
@@ -784,6 +797,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         await MainActor.run { if !job.cancelled { agentRequest = nil } } // after a stop it may name the next request
     }
 
+    /// One picture of the window in front, one answer. Claude gets no tools, and nothing is tried twice.
+    private func runScreenQuestion(_ request: String, app: String?, target: Focus, highlight: Highlight, cfg: Config, rec: Record,
+                                   slot: DeliveryOrder.Slot, job: Claude.Job) async {
+        var rec = rec
+        rec.outputMode = "screen question"
+        let hud = feedback(job), name = app ?? "", t0 = Date()
+        let remark: String
+        switch highlight {
+        case .selected: remark = "The highlighted text is not used. "
+        case .unsupported where Selection.scope(request) != .none: remark = "Could not read selected text. "
+        default: remark = ""
+        }
+        let notice = remark + "Taking a picture of \(name)’s front window…"
+        await MainActor.run {
+            if !job.cancelled { agentRequest = request }
+            refreshChrome()
+        }
+        let now = { @MainActor () throws -> (focus: Focus, blocked: [String]) in
+            let live = self.liveConfig()
+            guard live.screenQuestions else { throw ScreenQuestion.Problem.off }
+            // Another tab of the same window looks the same to Accessibility, but takes a click or a key.
+            guard target.inputAtStart.map({ $0 == self.hotkeys.lastInput }) ?? true else { throw ScreenQuestion.Problem.moved }
+            return (self.currentFocus(), live.screenBlockedApps)
+        }
+        do {
+            let picture = try await windowPicture.take(job, target: target, name: name, now: now, announce: { hud.show(notice) })
+            await MainActor.run { hud.show("Claude · Sending a picture of \(name): “\(request)”\nWorking…") }
+            let answer = try await Claude.look(job, request, picture: picture, config: cfg, transport: transport)
+            rec.claudeText = answer
+            rec.agentTier = "quick"
+            let words = answer.split(separator: " ").count
+            await MainActor.run { hud.show(answer, seconds: max(6, Double(words) / 3)) }
+        } catch {
+            let message = error.localizedDescription
+            rec.claudeError = message
+            if (error as? ScreenQuestion.Problem)?.late == true {
+                // Like any failed request: Copy last result may hold newer words by now.
+                await MainActor.run { hud.show(message, seconds: 10) }
+            } else { await keep(request, slot, message, seconds: 10, job: job) }
+        }
+        if job.cancelled { (rec.claudeError, rec.claudeText) = ("cancelled", nil) }
+        rec.claudeMs = ms(since: t0)
+        append(rec)
+        await MainActor.run { if !job.cancelled { agentRequest = nil } }
+    }
+
     @MainActor private func verifiedSelection(_ selection: Selection, target: Focus, readOnly: Bool = false) -> Bool {
         let now = currentFocus()
         guard target.confirmedWindow(now), let control = now.control,
@@ -1062,6 +1121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.submenu = choices
             menu.addItem(item)
         }
+        let screen = add(menu, "Screen questions (send a window picture)", #selector(toggleScreenQuestions))
+        screen.state = config.screenQuestions ? .on : .off
         add(menu, "Copy last result", #selector(copyLast))
         add(menu, "Open Ten4…", #selector(openWeb), key: ",")
         add(menu, "Delete history…", #selector(deleteHistory))
@@ -1101,6 +1162,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func pickSpeechModel(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let m = SpeechModel(rawValue: raw) else { return }
         setSpeechModel(m)
+    }
+
+    /// Turning it on is the only time Ten4 asks macOS for Screen Recording.
+    @objc func toggleScreenQuestions() {
+        var next = config
+        next.screenQuestions.toggle()
+        guard save(next) else { return }
+        rebuildMenu()
+        guard next.screenQuestions else { return }
+        hud.show(windowPicture.request()
+            ? "Screen questions are on. Hold left ⌃⌥ and ask “what’s this error?” to send Claude a picture of the front window. "
+                + "Only the questions listed in the README send one."
+            : "Screen questions are on, but need “Screen & System Audio Recording” for Ten4 in System Settings → Privacy & Security. "
+                + "Reopen Ten4 after allowing it. Only the questions listed in the README send a picture.",
+                 seconds: 10)
     }
 
     @objc private func copyLast() {
