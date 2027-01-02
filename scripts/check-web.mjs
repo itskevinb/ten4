@@ -21,17 +21,18 @@ function openPage(server) {
     id, handlers: {}, rows: [], dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, focus() {},
     disabled: new RegExp(`id="${id.slice(1)}"[^>]* disabled`).test(html),
     addEventListener(type, callback) { this.handlers[type] = callback; },
+    showModal() { this.open = true; }, close() { this.open = false; this.handlers.close?.(); },
     set innerHTML(html) { this.rows = parse(html); this.html = html; },
     insertAdjacentHTML(_, html) { this.rows.push(...parse(html)); },
     set textContent(text) { if (id === "#toast") toasts.push(text); },
-    fire(type, target) { if (!this.disabled) return this.handlers[type]?.({ target: target ?? this }); },
+    fire(type, target, event) { if (!this.disabled) return this.handlers[type]?.({ target: target ?? this, preventDefault() {}, ...event }); },
   };
   const context = vm.createContext({
     document: {
       querySelector: id => element(id.split(" ")[0]), activeElement: null,
       querySelectorAll: s => element(s.split(" ")[0]).rows,
     },
-    location: { hash: "", pathname: "/" }, sessionStorage: { getItem: () => "session" }, window: {},
+    location: { hash: "", pathname: "/" }, sessionStorage: { getItem: () => "session" }, window: {}, getSelection: () => null,
     AbortSignal, TextEncoder, Intl, setInterval() {}, setTimeout() {}, clearTimeout() {},
     fetch: async (path, opts) => {
       const [status, body] = await server.answer(path, opts);
@@ -43,13 +44,13 @@ function openPage(server) {
 }
 
 /// Keeps the two lists as Ten4 does: a save replaces one, unless it was based on another version.
-function fakeServer(config) {
+function fakeServer(config, rows = []) {
   const server = {
     config: { fillerWords: [], vocabulary: [], replacements: {}, snippets: {}, preferredMic: "", speechModel: "parakeet-v2", ...config },
     puts: [], hold: null, slow: null,
     get revisions() { return { replacements: JSON.stringify(server.config.replacements), snippets: JSON.stringify(server.config.snippets) }; },
     async answer(path, opts) {
-      if (path.startsWith("/api/history")) return [200, { rows: [], size: 0, before: 0, fileID: "" }];
+      if (path.startsWith("/api/history")) return [200, { rows, size: rows.length, before: 0, fileID: "" }];
       if (path === "/api/state") {
         const state = { config: server.config, revisions: server.revisions, mics: [], ready: true, status: "" };
         await server.hold;
@@ -186,6 +187,181 @@ for (const bad of [[["a", "1"], ["a", "2"]], [["", "text"]], [["name", ""]],
 assert.ok(page.toasts.at(-1).includes("411 KB together and can be 400 KB"), page.toasts.at(-1));
 assert.deepEqual(await saveRows([" cafe\u0301 ", "1\n2"], ["", ""]), [{ snippets: { "caf\u00e9": "1\n2" } }]);
 assert.equal(JSON.stringify(await saveRows(["__proto__", "x"])), '[{"snippets":{"__proto__":"x"}}]');
+
+// Word fixes are matched as Config.applyReplacements does. The expected texts came from that function.
+const matcher = openPage(fakeServer({}));
+for (const [fixes, text, expected] of [
+  [{ cube: "kube" }, "Cube, CUBE and cubes. Icecube", "kube, kube and cubes. Icecube"],
+  [{ "cloud code": "Claude Code", cloud: "Claude" }, "cloud code in the cloud", "Claude Code in the Claude"],
+  [{ cube: "kube", kube: "K8s" }, "cube kube", "kube K8s"], // a fix sees the original wording
+  [{ don: "Dawn" }, "don't Don", "Dawn't Dawn"],
+  [{ cafe: "X" }, "caf\u00e9 cafe\u0301 cafe", "caf\u00e9 cafe\u0301 X"],
+  [{ "\u00e9t\u00e9": "X" }, "\u00c9t\u00e9 \u00e9t\u00e9s", "X \u00e9t\u00e9s"],
+  [{ strasse: "X" }, "die Stra\u00dfe und STRASSE", "die X und X"],
+  [{ "stra\u00dfe": "X" }, "die Strasse", "die X"],
+  [{ "c++": "X" }, "c++ c++a", "c++ Xa"],
+  [{ "a.b": "$1 $& \\1" }, "a.b axb", "$1 $& \\1 axb"],
+  [{ Foo: "1", foo: "2" }, "foo FOO", "1 1"],
+  [{}, "as is", "as is"],
+]) assert.equal(matcher.run(`applyFixes(${JSON.stringify(text)}, ${JSON.stringify(fixes)})`), expected, text);
+
+// A selection becomes whole words without the punctuation around them, and which of several it is.
+for (const [text, part, expected] of [
+  ["The cube, now.", "ub", { heard: "cube", nth: 0 }],
+  ["The cube, now.", " cube, ", { heard: "cube", nth: 0 }],
+  ["A caf\u00e9 cube", "af", { heard: "caf\u00e9", nth: 0 }],
+  ["cloud  code here", "oud  co", { heard: "cloud code", nth: 0 }],
+  ["one, two", ", ", null],
+]) assert.equal(JSON.stringify(matcher.run(`pickWords(${JSON.stringify(text)}, ${text.indexOf(part)}, ${text.indexOf(part) + part.length})`)), JSON.stringify(expected));
+assert.equal(matcher.run('pickWords("cube or Cube", 8, 12).nth'), 1);
+
+// Fix this word.
+const spoken = (localText, more) => ({ mode: "dictate", date: "2026-01-02T03:04:05Z", outputMode: "local", app: "Editor", audioSeconds: 1, sttMs: 9, localText, ...more });
+/// Opens the form for one dictation, as if `heard` had been selected there.
+async function fixing(texts, { fixes = {}, heard = "", should = "", at = 0 } = {}) {
+  const server = fakeServer({ replacements: fixes }, texts.map(t => typeof t === "string" ? spoken(t) : t));
+  const page = openPage(server);
+  await settle();
+  page.$("#saveReps").click = () => page.$("#saveReps").fire("click");
+  page.server = server;
+  page.type = (heard, should) => { [page.$("#fixHeard").value, page.$("#fixShould").value] = [heard, should]; page.$("#fixForm").fire("input"); };
+  page.submit = async () => { if (!page.$("#fixSave").disabled) page.$("#fixForm").fire("submit"); await settle(); };
+  page.press = async dataset => { page.$("#fixDialog").fire("click", { dataset }); await settle(); };
+  page.notes = () => unescape((page.$("#fixNotes").html ?? "").replace(/<[^>]*>/g, ""));
+  page.$("#list").fire("click", { dataset: { fix: String(at) } });
+  assert.equal(page.$("#fixDialog").open, true);
+  page.type(heard, should);
+  return page;
+}
+{
+  // A plain fix: the count, the examples, the save and the undo.
+  const fixes = { existing: "Keep", __proto__x: "1" };
+  const p = await fixing(["Restart the cube now.", "The CUBE is up.", "Two cubes.", "Nothing here.", spoken("", { sttError: "too short" })],
+    { fixes, heard: "cube", should: "Kube" });
+  assert.ok(p.notes().includes("Would have changed 2 of 4 loaded dictations"), p.notes());
+  assert.ok(p.$("#fixNotes").html.includes("The <del>CUBE</del> <ins>Kube</ins> is up."), p.$("#fixNotes").html);
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { ...fixes, cube: "Kube" });
+  await p.press({ act: "undo" });
+  assert.deepEqual(p.server.config.replacements, fixes);
+  assert.ok(p.notes().includes("Undone"), p.notes());
+}
+{
+  // Undo changes nothing once the list has changed somewhere else.
+  const p = await fixing(["Restart the cube."], { heard: "cube", should: "Kube" });
+  await p.submit();
+  p.server.config.replacements = { ...p.server.config.replacements, other: "tab" };
+  await p.press({ act: "undo" });
+  assert.deepEqual(p.server.config.replacements, { cube: "Kube", other: "tab" });
+  assert.ok(p.notes().includes("nothing was undone"), p.notes());
+}
+{
+  // An outdated list is refused, and the next try starts from the new one.
+  const p = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  p.server.config.replacements = { a: "1", other: "tab" };
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { a: "1", other: "tab" });
+  assert.ok(p.notes().includes("changed somewhere else"), p.notes());
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { a: "1", other: "tab", cube: "Kube" });
+}
+// What would never work is refused, with the reason.
+for (const [text, heard, should, reason, fixes] of [
+  ["Restart the cube.", "", "Kube", "Type the word"],
+  ["Restart the cube.", "cube", " ", "Type what it should have been"],
+  ["Restart the cube.", "cube", "cube", "already"],
+  ["Restart the Kube.", "kube", "Kube", "already"],
+  ["Call room 12 now.", "room 12", "Room B", "numbers"],
+  ["Well, cube it.", "well, cube", "Kube", "punctuation"],
+  ["The comma here.", "comma", "Kama", "punctuation"],
+  ["Please restart the old cube.", "please restart the old cube", "x", "four words"],
+  ["Restart the cube.", "cub", "Kube", "isn't in this dictation"],
+  ["Use c++ here.", "c++", "C", "isn't in this dictation"],
+  ["Restart the cube.", "Cube", "Kube", "already becomes “K8s”", { cube: "K8s" }],
+  ["Try cloud code.", "code", "Kode", "already becomes “Claude Code”", { "cloud code": "Claude Code" }],
+  [spoken("The cube control works.", { beforeFillers: "The cube, um, control works." }), "cube control", "kubectl", "filler"],
+  ["Restart the cube.", "cube", "Kube", "200", Object.fromEntries(Array.from({ length: 200 }, (_, i) => ["word" + i, "x"]))],
+]) {
+  const p = await fixing([text], { fixes, heard, should });
+  assert.ok(p.notes().includes(reason), `${heard} → ${should}: ${p.notes()}`);
+  assert.equal(p.$("#fixSave").disabled, true, heard);
+  await p.submit();
+  assert.deepEqual(p.server.puts, []);
+}
+{
+  // A common word needs a second click, and a longer phrase is offered.
+  const p = await fixing(["Restart their now."], { heard: "their", should: "there" });
+  assert.ok(p.notes().includes("common word"), p.notes());
+  await p.submit();
+  assert.deepEqual(p.server.puts, []);
+  p.type("their", "they're"); // another fix starts over
+  await p.submit();
+  assert.deepEqual(p.server.puts, []);
+  await p.press({ act: "longer", i: "0" });
+  assert.deepEqual([p.$("#fixHeard").value, p.$("#fixShould").value], ["Restart their", "Restart they're"]);
+  p.type("their", "there");
+  await p.submit();
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { their: "there" });
+}
+{
+  // So does a word in more than three other dictations, right or wrong there.
+  const others = n => ["Ask atlas.", ...Array(n).fill("Atlas is here.")];
+  const few = await fixing(others(3), { heard: "atlas", should: "Atlas" });
+  assert.ok(few.notes().includes("changed 1 of 4"), few.notes()); // the others are right already
+  await few.submit();
+  assert.equal(few.server.puts.length, 1);
+  const many = await fixing(others(4), { heard: "atlas", should: "Atlas" });
+  assert.ok(many.notes().includes("in 4 other"), many.notes());
+  await many.submit();
+  assert.equal(many.server.puts.length, 0);
+  await many.submit();
+  assert.equal(many.server.puts.length, 1);
+}
+{
+  // The wrong word came from a fix: that one can go, and come back.
+  const p = await fixing(["Restart the Cube."], { fixes: { kube: "Cube", a: "1" }, heard: "Cube", should: "cubicle" });
+  assert.ok(p.notes().includes("“kube” → “Cube”"), p.notes());
+  await p.submit();
+  assert.deepEqual(p.server.puts, []);
+  await p.press({ act: "remove", i: "0" });
+  assert.deepEqual(p.server.config.replacements, { a: "1" });
+  await p.press({ act: "undo" });
+  assert.deepEqual(p.server.config.replacements, { kube: "Cube", a: "1" });
+}
+{
+  // Unsaved edits in the card come first, and stay.
+  const p = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  const draft = p.$("#reps").rows[0].fields;
+  draft[1].value = "draft";
+  p.$("#reps").fire("input");
+  p.$("#fixForm").fire("input");
+  assert.ok(p.notes().includes("unsaved"), p.notes());
+  assert.equal(p.$("#fixSave").disabled, true);
+  await p.press({ act: "saveCard" });
+  assert.deepEqual(p.server.config.replacements, { a: "draft" });
+  await p.submit();
+  assert.deepEqual(p.server.config.replacements, { a: "draft", cube: "Kube" });
+  // A draft typed while a fix is being saved is kept, and can't overwrite the fix.
+  const q = await fixing(["Restart the cube."], { fixes: { a: "1" }, heard: "cube", should: "Kube" });
+  q.$("#fixForm").fire("submit");
+  q.$("#reps").rows[0].fields[1].value = "draft";
+  q.$("#reps").fire("input");
+  await settle();
+  assert.equal(q.$("#reps").rows[0].fields[1].value, "draft");
+  q.$("#saveReps").fire("click");
+  await settle();
+  assert.deepEqual(q.server.config.replacements, { a: "1", cube: "Kube" });
+}
+{
+  // Dictations, fixes and typed words are text, never HTML.
+  const evil = '<img src=x onerror=alert(1)> cube "><script>alert(1)</script>';
+  const p = await fixing([evil, "other " + evil], { fixes: { '<b>"x': "cube" }, heard: "cube", should: '<i onclick="x">' });
+  assert.ok(p.notes().includes('<i onclick="x">'), p.notes());
+  for (const id of ["#fixNotes", "#list"])
+    assert.ok(!/<(?:img|script|b|i)\b/.test(p.$(id).html), p.$(id).html);
+  assert.ok(!/data-copy="[^"]*"[^>]*onerror/.test(p.$("#list").html));
+}
 
 // History: one request at a time, and older pages after newer ones.
 const handlers = {};
