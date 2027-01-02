@@ -127,7 +127,7 @@ final class ScreenQuestionTests: XCTestCase {
     }
 
     /// A grey box with an error in it.
-    fileprivate static func drawing(_ text: String = "Error 42: disk is full", width: Int = 800, height: Int = 600) -> CGImage {
+    static func drawing(_ text: String = "Error 42: disk is full", width: Int = 800, height: Int = 600) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(CGColor(gray: 0.8, alpha: 1))

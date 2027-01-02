@@ -1,10 +1,10 @@
 import XCTest
 @testable import Ten4
 
-/// Notes, bot messages and snippets set up together. Each has its own tests; these are about which one gets a
-/// request, and about two of them running at once. The vault is made up and Orca is never started.
+/// Notes, bot messages, snippets and screen questions set up together. Each has its own tests; these are about which one
+/// gets a request, and about two of them running at once. The vault and the window are made up and Orca is never started.
 final class CombinationTests: XCTestCase {
-    private final class Sends: @unchecked Sendable {
+    private final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var inputs = [String]()
         func add(_ input: String) { lock.withLock { inputs.append(input.components(separatedBy: "\n\n")[0]) } }
@@ -13,7 +13,7 @@ final class CombinationTests: XCTestCase {
 
     private static let receipt = Orca.Answer.exited(0, Data(#"{"ok":true,"result":{"messageId":"msg_1"}}"#.utf8))
     private var vault: Vault!
-    private var sends = Sends()
+    private var sends = Log(), pictures = Log()
     private var records = [Record]()
 
     override func setUpWithError() throws { try reset() }
@@ -25,7 +25,7 @@ final class CombinationTests: XCTestCase {
     private func reset() throws {
         vault = try Vault()
         VoiceNotes.shared = vault.notes // never the real private folder
-        sends = Sends()
+        (sends, pictures) = (Log(), Log())
         records = []
         Orca.launch = { [sends] _, _, input in sends.add(input); return Self.receipt }
     }
@@ -37,11 +37,33 @@ final class CombinationTests: XCTestCase {
         p.cfg.bots = ["Atlas": "Atlas", "Atlas Two": "Atlas-2"]
         p.cfg.orcaPath = "/usr/bin/true" // Never run: the launch is replaced.
         p.cfg.snippets = ["office address": "address", "note to self": "self text", "Atlas": "atlas text", "scratch that": "scratch text",
-                          "kube notes": "kube text", "Café number 4": "table"]
+                          "kube notes": "kube text", "Café number 4": "table", "what's this error": "error text"]
+        p.cfg.screenQuestions = true
+        p.app.liveConfig = { [unowned p] in p.cfg }
+        p.app.windowPicture = window()
         p.app.confirm = { _, _, _ in .apply }
         p.app.performQuick = { _ in XCTFail("quick command"); return "" }
         p.app.append = { self.records.append($0) }
         return p
+    }
+
+    /// One window, and nothing that speaks against a picture of it.
+    private func window() -> WindowPicture {
+        let frame = CGRect(x: 10, y: 20, width: 800, height: 600)
+        var w = WindowPicture()
+        w.request = { XCTFail("asked macOS for access"); return false }
+        w.allowed = { true }
+        w.secureInput = { false }
+        w.secureField = { _ in false }
+        w.subrole = { _ in "AXStandardWindow" }
+        w.frame = { _ in frame }
+        w.windows = { [.init(id: 7, pid: 1, frame: frame)] }
+        w.capture = { [pictures] _, _, ready in
+            guard await ready() else { return nil }
+            pictures.add("picture")
+            return ScreenQuestionTests.drawing()
+        }
+        return w
     }
 
     /// Everything that was added to the daily note, without the times.
@@ -91,9 +113,82 @@ final class CombinationTests: XCTestCase {
                 XCTAssertEqual(sends.all, bot, wake + request)
                 XCTAssertEqual(p.sent, snippet, wake + request)
                 XCTAssertEqual(records.map(\.outputMode), [kind], wake + request)
-                XCTAssertTrue(p.messages.isEmpty && p.withheld.isEmpty, wake + request)
+                XCTAssertTrue(p.messages.isEmpty && p.withheld.isEmpty && pictures.all.isEmpty, wake + request)
                 XCTAssertEqual(vault.pending, "")
             }
+        }
+    }
+
+    /// A question about the screen comes after every command, so the same words inside one never take a picture. With or
+    /// without the setting, and with or without highlighted text, a command gets exactly what it gets on its own.
+    func testScreenQuestionWordsInsideACommand() async throws {
+        for (request, kind, text) in [
+            ("Note to self, what's this error?", "note", "what's this error?"),
+            ("Tell Atlas what's this error", "bot message", "what's this error"),
+            ("Ask Atlas: what's on my screen?", "bot message", "what's on my screen?"),
+            ("Insert what's this error", "snippet", "error text"),
+            ("Paste snippet what's this error?", "snippet", "error text"),
+            // Hesitations are words of the note or message like any other. Only a question loses them.
+            ("Um, note to self, um, what's this, uh, error?", "note", "um, what's this, uh, error?"),
+            ("Note to self, um, order more, uh, cable", "note", "um, order more, uh, cable"),
+            ("Note, uh, to self, what's this error?", "note", "what's this error?"),
+            ("Um, tell Atlas, um, what's this, uh, error?", "bot message", "um, what's this, uh, error?"),
+            ("Tell Atlas, um, the build, uh, passed", "bot message", "um, the build, uh, passed"),
+            ("Um, insert what's this error", "snippet", "error text"),
+        ] {
+            for wake in ["", "Hey Claude, "] {
+                for highlight in [Highlight.empty, .selected(Pipeline().item), .unsupported] {
+                    for on in [true, false] {
+                        try reset()
+                        let p = pipeline(), label = "\(wake)\(request), setting \(on)"
+                        p.cfg.screenQuestions = on
+                        await p.ask(wake + request, highlight)
+                        XCTAssertEqual([noted, sends.all, p.sent], [kind == "note" ? [text] : [], kind == "bot message" ? [text] : [], kind == "snippet" ? [text] : []], label)
+                        XCTAssertEqual(records.map(\.outputMode), [kind], label)
+                        XCTAssertTrue(p.messages.isEmpty && pictures.all.isEmpty, label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The question itself, next to a snippet with its name and with everything else set up.
+    func testScreenQuestionWithEverythingSetUp() async throws {
+        for request in ["What's this error?", "What's this, uh, error?", "Hey Claude, um, what's this error?"] {
+            try reset()
+            let p = pipeline()
+            await p.ask(request)
+            XCTAssertEqual(pictures.all.count, 1, request)
+            XCTAssertTrue(p.messages.count == 1 && p.messages[0].contains(#""image""#), request)
+            XCTAssertEqual(records.map(\.outputMode), ["screen question"], request)
+            // Highlighted text is sent instead of a picture.
+            await p.ask(request, .selected(p.item))
+            XCTAssertEqual(pictures.all.count, 1, request)
+            XCTAssertTrue(p.messages.count == 2 && p.messages[1].contains("selectedText"), request)
+            XCTAssertTrue(noted.isEmpty && sends.all.isEmpty && p.sent.isEmpty, request)
+        }
+    }
+
+    /// Nothing set up, as after an update. Claude gets everything as it was said, apart from what says that it isn't set up.
+    func testEverythingOff() async throws {
+        for request in ["Tell Atlas what's this error", "Ask Atlas: what's on my screen?", "Tell bot Nobody hello", "Insert what's this error",
+                        "What's this, uh, error?", "What's on my screen?", "Um, tell Atlas the build, uh, passed"] {
+            try reset()
+            let p = pipeline()
+            (p.cfg.notesVault, p.cfg.bots, p.cfg.snippets, p.cfg.screenQuestions) = ("", [:], [:], false)
+            await p.ask(request)
+            XCTAssertEqual(p.messages, [request])
+            XCTAssertEqual(records.map(\.outputMode), ["local"], request)
+            XCTAssertTrue(pictures.all.isEmpty && sends.all.isEmpty && p.sent.isEmpty, request)
+        }
+        for (request, reply) in [("Note to self, what's this error?", "Voice notes are not set up yet."), ("Insert snippet office address", "There is no snippet"),
+                                 ("Scratch that", "“Scratch that” is not set up yet.")] {
+            try reset()
+            let p = pipeline()
+            (p.cfg.notesVault, p.cfg.bots, p.cfg.snippets, p.cfg.screenQuestions) = ("", [:], [:], false)
+            await p.ask(request)
+            XCTAssertTrue(p.messages.isEmpty && pictures.all.isEmpty && noted.isEmpty, request)
+            XCTAssertTrue(p.screen.messages.last?.hasPrefix(reply) == true, p.screen.messages.last ?? request)
         }
     }
 
@@ -215,6 +310,86 @@ final class CombinationTests: XCTestCase {
         XCTAssertEqual(noted, ["order more cable"])
         XCTAssertTrue(sends.all.isEmpty)
         XCTAssertEqual(Claude.cancel(), .nothing)
+    }
+
+    /// The note no longer holds Ask, so a question can follow at once. Stop ends the question and not the note.
+    func testStopAScreenQuestionWhileANoteIsAdded() async {
+        let p = pipeline(), gate = DispatchSemaphore(value: 0), entered = expectation(description: "capturing"), late = expectation(description: "answered late")
+        let macOS = AsyncStream<Void>.makeStream()
+        nonisolated(unsafe) var settling = false
+        vault.notes.settle = { settling = true; gate.wait() }
+        p.app.windowPicture.capture = { _, _, ready in
+            entered.fulfill()
+            for await _ in macOS.stream {}
+            let go = await ready()
+            XCTAssertFalse(go)
+            late.fulfill()
+            return nil
+        }
+        let note = Task { await p.ask("note to self, order more cable") }
+        await wait("note kept") { settling }
+        let question = Task { await p.ask("what's this error?") }
+        await fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(p.screen.messages.last, "Taking a picture of Editor’s front window…")
+        await p.run("Hey Claude, tell me a story")
+        XCTAssertTrue(p.screen.messages.last?.hasPrefix("Claude is still working") == true)
+
+        await p.run("Hey Claude, stop")
+        await question.value
+        XCTAssertEqual(p.screen.messages.last, "Cancelled the Claude request")
+        XCTAssertEqual(records.map(\.claudeError), ["cancelled"])
+        macOS.continuation.finish()
+        await fulfillment(of: [late], timeout: 5)
+        XCTAssertTrue(p.messages.isEmpty)
+
+        gate.signal()
+        await note.value
+        XCTAssertEqual(p.screen.messages.last, "Noted.")
+        XCTAssertEqual(noted, ["order more cable"])
+        XCTAssertEqual(vault.pending, "")
+        XCTAssertEqual(Claude.cancel(), .nothing)
+    }
+
+    /// An open preview keeps Ask busy. One stop ends everything that waits, even a question that got past that.
+    func testScreenQuestionWhileAPreviewIsOpen() async {
+        let p = pipeline(), open = expectation(description: "preview"), entered = expectation(description: "capturing"), late = expectation(description: "answered late")
+        let macOS = AsyncStream<Void>.makeStream()
+        p.app.confirm = { job, text, review in
+            await EditPreview().ask(job, text: text, review: review) { _, _ in open.fulfill() }
+        }
+        p.app.windowPicture.capture = { _, _, ready in
+            entered.fulfill()
+            for await _ in macOS.stream {}
+            let go = await ready()
+            XCTAssertFalse(go)
+            late.fulfill()
+            return nil
+        }
+        p.app.paster.lastResult = "newer text"
+        let message = Task { await p.ask("tell Atlas the build passed") }
+        await fulfillment(of: [open], timeout: 5)
+        await p.run("Hey Claude, what's the error budget?") // the same check as for the Ask key
+        XCTAssertTrue(p.screen.messages.last?.hasPrefix("Claude is still working") == true)
+        XCTAssertTrue(p.messages.isEmpty && pictures.all.isEmpty)
+
+        let question = Task { await p.ask("what's this error?") } // past the check
+        await fulfillment(of: [entered], timeout: 5)
+        await p.run("Hey Claude, stop")
+        await message.value
+        await question.value
+        XCTAssertEqual(p.screen.messages.last, "Cancelled the Claude request")
+        XCTAssertEqual(records.map(\.claudeError), ["cancelled", "cancelled"])
+        macOS.continuation.finish()
+        await fulfillment(of: [late], timeout: 5)
+        XCTAssertTrue(p.messages.isEmpty && sends.all.isEmpty)
+        XCTAssertEqual(p.app.paster.lastResult, "newer text")
+        XCTAssertEqual(Claude.cancel(), .nothing)
+
+        // Ask is free again.
+        p.app.windowPicture = window()
+        await p.ask("what's this error?")
+        XCTAssertEqual(pictures.all.count, 1)
+        XCTAssertEqual(p.messages.count, 1)
     }
 
     /// Only a kept note frees Ask early. A message may still fail, and sending it twice has to be a choice.
