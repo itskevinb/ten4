@@ -378,14 +378,15 @@ for (const [text, heard, reason] of [
     between(swift("Wake"), "cancelRegex = ", "static func isCancel"),
     between(swift("ScratchThat"), "[[", "contains"), between(swift("VoiceNote"), "starts(with:", ") ?"),
     between(swift("VoiceNote"), "let leadIns", "/// These could also"), // not the misheard forms: those are what a fix is for
-    between(swift("Snippets"), "guard let verb", ".contains"), between(swift("BotMessage"), "guard let verb", ".contains"),
-    between(swift("Snippets"), "spoken.words[first] ==", "{"), between(swift("BotMessage"), "spoken.words.dropFirst().first ==", "?"),
+    between(swift("VoiceCommand"), "static let leadIns", "/// Where the words"),
+    between(swift("Snippets"), "past(verb:", ")"), between(swift("BotMessage"), "past(verb:", ")"),
+    between(swift("Snippets"), "spoken.words[first] ==", "{"), between(swift("BotMessage"), "spoken.words.dropFirst(start).first ==", "?"),
     // Written out first, or the match below would find pieces such as "won", "ue" and the name "noun". Both spellings: recognition can drop the apostrophe.
     between(swift("ScreenQuestion"), "let noun", "static func asks").replace(/\\\(\w+\)/g, " ").replace("dialog(?:ue)?", "dialog|dialogue")
       .replace("pop ?up", "pop up|popup").replace("what(?:'?s| is)", "what's|whats|what is").replace(/(\w+)'\?(\w+)/g, "$1'$2|$1$2"),
   ].join("\n").replace(/\/\/.*/g, "");
   const spokenWords = new Set([...patterns.matchAll(/"([^"\n]*)"/g)].flatMap(m => m[1].replace(/\\./g, " ").match(/[a-z]{2,}(?:'[a-z]+)?/g) ?? []));
-  for (const word of ["dialogue", "popup", "what's", "whats", "won't", "wont", "doesnt", "isnt", "compiling", "screen", "snippet", "bot"]) assert.ok(spokenWords.has(word), word);
+  for (const word of ["dialogue", "popup", "what's", "whats", "won't", "wont", "doesnt", "isnt", "compiling", "screen", "snippet", "bot", "insert", "message", "would", "make"]) assert.ok(spokenWords.has(word), word);
   assert.ok(spokenWords.has("skip") && spokenWords.has("bullet") && spokenWords.has("turquoise") && spokenWords.has("weather"), [...spokenWords].join(" "));
   assert.deepEqual([...spokenWords].filter(w => !matcher.run(`isCommon(${JSON.stringify(w)})`)), []);
 }

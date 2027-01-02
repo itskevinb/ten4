@@ -6,10 +6,14 @@ enum LocalEdit: String, CaseIterable {
     case spaces = "remove the extra spaces"
     case numbers = "number these lines"
 
+    /// The whole request, apart from hesitations.
     static func parse(_ request: String) -> Self? {
-        let words = request.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        let words = Fillers.apply(request).lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
         return Self(rawValue: words.replacingOccurrences(of: "upper case", with: "uppercase"))
     }
+
+    /// The same, with or without the wake phrase in front.
+    static func requested(_ request: String) -> Self? { parse(request) ?? Wake.wakeRequest(Fillers.apply(request)).flatMap(parse) }
 
     func apply(_ text: String) -> String {
         switch self {

@@ -21,14 +21,14 @@ struct BotMessage: VoiceCommand {
     }
 
     static func match(_ spoken: SpokenWords, config: Config) -> BotMessage? {
-        guard let verb = spoken.words.first, ["tell", "ask", "message"].contains(verb) else { return nil }
+        guard let start = spoken.past(verb: ["tell", "ask", "message"]) else { return nil }
         let names = config.bots
             .map { Name(words: SpokenWords.key($0.key), spoken: $0.key, bot: $0.value.trimmingCharacters(in: .whitespaces)) }
             .filter { !$0.words.allSatisfy(reserved.contains) }
             .sorted { $0.spoken < $1.spoken }
         guard !names.isEmpty else { return nil }
         // "Tell bot Atlas …" works too. "Bot" alone names nobody: "ask bot owners to reply" is for Claude.
-        return find(spoken, from: 1, names) ?? (spoken.words.dropFirst().first == "bot" ? find(spoken, from: 2, names) : nil)
+        return find(spoken, from: start, names) ?? (spoken.words.dropFirst(start).first == "bot" ? find(spoken, from: start + 1, names) : nil)
     }
 
     private static func find(_ spoken: SpokenWords, from start: Int, _ names: [Name]) -> BotMessage? {
@@ -46,7 +46,7 @@ struct BotMessage: VoiceCommand {
                 if compounds.contains(spoken.words[next]) { return true }
                 next += 1
             }
-            return ["' ", "’ "].contains(where: spoken.after(end).hasPrefix)
+            return ["' ", "’ "].contains(where: spoken.rest(end).hasPrefix)
         }
         // What the first word, the first two words and so on amount to. A number can take several: "twenty two".
         let readings = spoken.nameEnds(from: start).prefix((names.map(\.words.count).max() ?? 0) + 4).map { (end: $0, words: spoken.key(start..<$0)) }

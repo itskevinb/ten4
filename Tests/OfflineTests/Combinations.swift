@@ -294,6 +294,193 @@ final class CombinationTests: XCTestCase {
         }
     }
 
+    private static let leadIns = ["Okay, ", "Ok ", "So ", "And ", "Also, ", "Oh, ", "Well, ", "Alright, ", "All right, ", "Hey, ", "Claude, ", "Just ",
+                                  "Actually, ", "Right. ", "Yeah, ", "Yes. ", "Then ", "But ", "Please ", "Can you ", "Could you please ", "Would you ",
+                                  "Let me ", "I want to ", "I need to ", "I have to ", "I'd like to ", "I’d like to ",
+                                  "Um, okay, ", "Okay, um, so ", "So, can you, uh, just ", "Mm, hey, Claude, okay, could you, hmm, please "]
+
+    /// What people say first doesn't send private words to Claude. The message after the name stays as it was said.
+    func testLeadInsInFrontOfAMessageOrSnippet() async throws {
+        for lead in Self.leadIns {
+            for (request, kind, text) in [
+                ("tell Atlas, okay, so, um, review: -5 degrees, please", "bot message", "okay, so, um, review: -5 degrees, please"),
+                ("ask, um, Atlas Two about .env", "bot message", "about .env"), ("message bot Atlas: just a test", "bot message", "just a test"),
+                ("insert the office address", "snippet", "address"), ("paste Atlas, please", "snippet", "atlas text"),
+                ("tell Atlus the build passed", "bot message", "Did you mean Atlas?"), ("insert snippet nothing", "snippet", "There is no snippet called “nothing”."),
+            ] {
+                for (wake, fn) in [("", false), ("Hey Claude, ", false), ("Hey Claude, ", true)] {
+                    try reset()
+                    let p = pipeline(), label = "\(fn ? "fn" : "ask"): \(wake)\(lead)\(request)"
+                    if fn { await p.run(wake + lead + request, .selected(p.item)) } else { await p.ask(wake + lead + request, .selected(p.item)) }
+                    XCTAssertTrue(p.messages.isEmpty && pictures.all.isEmpty && noted.isEmpty, label)
+                    let got = sends.all + p.sent
+                    if fn {
+                        XCTAssertTrue(p.screen.messages.last?.hasPrefix("For this command, hold left ⌃⌥") == true && got.isEmpty, label)
+                        continue
+                    }
+                    XCTAssertEqual(records.map(\.outputMode), [kind], label)
+                    if got.isEmpty { XCTAssertTrue(p.screen.messages.last?.hasPrefix(text) == true, label) } else { XCTAssertEqual(got, [text], label) }
+                }
+            }
+            // What follows decides, as without them.
+            for request in ["tell me about Atlas", "tell everyone to wait", "insert a table here", "ask Claude to help", "tell Atlas-related people", "paste the song",
+                            "I told Atlas", "see what Atlas says", "insert the office address into an email"] {
+                try reset()
+                let p = pipeline()
+                await p.ask(lead + request)
+                XCTAssertEqual(p.messages.count, 1, lead + request)
+                XCTAssertTrue(sends.all.isEmpty && p.sent.isEmpty && noted.isEmpty, lead + request)
+            }
+        }
+    }
+
+    /// As few hesitations as possible are left out, so a name or a message that has one keeps it.
+    func testFewestHesitationsAreLeftOut() async throws {
+        for (request, text) in [
+            ("Insert Um, uh, ticket", "um text"), ("Insert, uh, Um ticket", "um text"), ("Insert er, uh, ticket", "er text"), ("Insert ER, uh, ticket", "er text"),
+            ("Insert, um, uh, ticket", "um text"), ("Insert, hmm, uh, ticket", "plain text"), ("Insert, mm, hmm, mhm, uh, hmm, ticket", "plain text"),
+            ("Hey Claude, hey Claude, tell Atlas, replace er with or", "replace er with or"), ("Hey Cloud, hey Cloud, tell Atlas, replace er with or", "replace er with or"),
+            ("Hey Claude, hey Claude, note to self, replace er with or", "replace er with or"),
+            ("Um, uh, tell, um, uh, Atlas, replace er with or", "replace er with or"),
+            ("Mm, tell, mm, bot, mm, mm, mm, Atlas, replace er with or", "replace er with or"),
+        ] {
+            for wake in request.hasPrefix("Hey") ? [""] : ["", "Hey Claude, "] {
+                try reset()
+                let p = pipeline()
+                p.cfg.snippets.merge(["ticket": "plain text", "Um ticket": "um text", "ER ticket": "er text"]) { a, _ in a }
+                await p.ask(wake + request, .selected(p.item))
+                XCTAssertEqual(noted + sends.all + p.sent, [text], wake + request)
+                XCTAssertTrue(p.messages.isEmpty, wake + request)
+            }
+        }
+    }
+
+    /// "At, um, last" is still the phrase a word fix is for. Each fix is applied once.
+    func testWordFixWithAHesitationInside() async throws {
+        for (request, kind, text) in [
+            ("Tell at, um, last, review um this cube", "bot message", "review um this kube"), ("Tell bot at uh last, review this code", "bot message", "review this code"),
+            ("Note, um, to shelf, call the kube's owner", "note", "call the kube's owner"), ("Okay, paste cube, mm, pages", "snippet", "kube text"),
+            ("Tell, um, at, um, last, 20 uh people", "bot message", "20 uh people"), ("Tell at, um, last", "bot message", "Say what to tell Atlas."),
+        ] {
+            for wake in ["", "Hey Claude, ", "Hey, um, Claude, "] {
+                for fn in [false, true] where !fn || wake == "Hey Claude, " {
+                    try reset()
+                    let p = pipeline(), label = "\(fn ? "fn" : "ask"): \(wake)\(request)"
+                    p.cfg.replacements = ["at last": "Atlas", "to shelf": "to self", "cube pages": "kube notes", "cube": "kube", "kube": "KUBE twice"]
+                    if fn { await p.run(wake + request, .selected(p.item)) } else { await p.ask(wake + request, .selected(p.item)) }
+                    XCTAssertTrue(p.messages.isEmpty, label)
+                    let got = noted + sends.all + p.sent
+                    if fn {
+                        XCTAssertTrue(p.screen.messages.last?.hasPrefix("For this command, hold left ⌃⌥") == true && got.isEmpty, label)
+                        continue
+                    }
+                    XCTAssertEqual(records.map(\.outputMode), [kind], label)
+                    let expected = text.replacingOccurrences(of: "the kube", with: "the KUBE twice")
+                    if got.isEmpty { XCTAssertTrue(p.screen.messages.last?.hasPrefix(text) == true, label) } else { XCTAssertEqual(got, [expected], label) }
+                }
+            }
+        }
+        // Without the hesitation it is no command either.
+        for request in ["Tell at, um, least one person", "Ask, um, at the desk at last"] {
+            try reset()
+            let p = pipeline()
+            p.cfg.replacements = ["at last": "Atlas"]
+            await p.ask(request)
+            XCTAssertEqual(p.messages.count, 1, request)
+        }
+    }
+
+    /// After a number only "mm" is a unit, and only in an opening. Dictation keeps every one of them.
+    func testHesitationAfterANumber() async throws {
+        for (request, kind, text) in [
+            ("Tell 10 uh 4, 5 um people", "bot message", "5 um people"), ("Tell 10 mmm 4, hello", "bot message", "hello"), ("Tell ten er four, hello", "bot message", "hello"),
+            ("Note 2 mhm self, 5 mm is enough", "note", "5 mm is enough"), ("Insert room 1, uh, 2", "snippet", "room text"),
+            ("Insert 5 uh", "snippet", "five text"), ("Insert five um", "snippet", "five text"),
+            ("Insert 5 mm", "-", ""), ("Insert 5 Mm", "-", ""), ("Insert 5  mm", "-", ""), ("Insert 5 \t MM", "-", ""), ("Insert five mm", "-", ""),
+            ("Insert five   Mm", "-", ""),
+        ] {
+            for wake in ["", "Hey Claude, "] {
+                try reset()
+                let p = pipeline()
+                p.cfg.bots["104"] = "Radio"
+                p.cfg.snippets.merge(["five": "five text", "room twelve": "room text"]) { a, _ in a }
+                await p.ask(wake + request)
+                XCTAssertEqual(p.messages.count, kind == "-" ? 1 : 0, wake + request)
+                XCTAssertEqual(noted + sends.all + p.sent, kind == "-" ? [] : [text], wake + request)
+            }
+        }
+        for text in ["10 uh 4 people", "5 um", "5 mm wide"] { XCTAssertEqual(Fillers.apply(text), text) }
+    }
+
+    /// The four offline edits work with a hesitation, so the highlighted text stays on this Mac.
+    func testHesitationsInAnOfflineEdit() async {
+        for (request, text) in [("Uh, turn this into bullet points", "• original"), ("Um, number these lines", "1. original"), ("Make this, um, uppercase", "ORIGINAL"),
+                                ("Mm, remove the, uh, extra spaces.", "original"), ("number these lines, um", "1. original")] {
+            for wake in ["", "Hey Claude, ", "Um, hey Claude, ", "Mhm, hey, um, Claude, "] {
+                let p = pipeline()
+                await p.ask(wake + request, .selected(p.item))
+                XCTAssertEqual(p.sent, [text], wake + request)
+                XCTAssertTrue(p.messages.isEmpty, wake + request)
+            }
+            let fn = pipeline()
+            await fn.run("Hey Claude, " + request, .selected(fn.item))
+            XCTAssertTrue(fn.screen.messages.last?.hasPrefix("For offline edits, select text and hold left ⌃⌥") == true, request)
+            XCTAssertTrue(fn.messages.isEmpty && fn.sent.isEmpty, request)
+            // Plain dictation of the same words stays local too.
+            let typed = pipeline()
+            typed.cfg.outputMode = .claude
+            typed.app.polish = { text, _, _ in XCTFail(text); return text }
+            await typed.run(request)
+            XCTAssertEqual(typed.sent, [Dictation.text(request, fillers: typed.cfg.fillerWords)])
+        }
+        for request in ["Um, turn this into a poem", "Okay, make this uppercase", "Uh, number these pages"] {
+            let p = pipeline()
+            p.replies = ["done"]
+            await p.ask(request, .selected(p.item))
+            XCTAssertEqual(p.messages.count, 1, request)
+        }
+    }
+
+    /// The menu drops its Cancel as soon as it is too late for one, whatever the request is.
+    func testMenuRefreshesWhenItIsTooLate() async {
+        let requests: [(String, (Pipeline, @escaping () async -> Void) -> Void)] = [
+            ("pause the music", { p, work in p.app.performQuick = { _ in await work(); return "Paused" } }),
+            ("tell Atlas the build passed", { _, work in Orca.launch = { _, _, _ in await work(); return Self.receipt } }),
+        ]
+        for (request, hook) in requests {
+            let p = pipeline(), entered = expectation(description: request), gate = AsyncStream<Void>.makeStream()
+            nonisolated(unsafe) var seen = [Bool?]()
+            p.app.refreshMenu = { [unowned p] in seen.append(self.state(p)["agentLate"] as? Bool) }
+            hook(p) {
+                entered.fulfill()
+                for await _ in gate.stream {}
+            }
+            let asking = Task { await p.ask(request) }
+            await fulfillment(of: [entered], timeout: 5)
+            await MainActor.run {}
+            XCTAssertEqual(seen, [true], request)
+            gate.continuation.finish()
+            await asking.value
+            await p.run("Hey Claude, stop")
+            XCTAssertEqual(p.screen.messages.last, "Claude isn't working on anything")
+        }
+    }
+
+    /// Commands are looked for many times in a long request with many hesitations. That must not be noticeable.
+    func testLongRequestIsMatchedQuickly() {
+        var cfg = pipeline().cfg
+        cfg.replacements = Dictionary(uniqueKeysWithValues: (0..<40).map { ("wrong phrase \($0)", "right \($0)") })
+        let text = "Explain " + String(repeating: "um, ", count: 24) + String(repeating: "this project ", count: 425)
+        let clock = ContinuousClock()
+        let times = (0..<5).map { _ in
+            clock.measure {
+                XCTAssertNil(VoiceCommands.match(heard: [text, nil], corrected: [Dictation.text(cfg.applyReplacements(text), fillers: nil), nil], config: cfg))
+            }
+        }
+        print("LONG REQUEST", times.map { "\($0)" }.joined(separator: " "))
+        XCTAssertLessThan(times.min()!, .milliseconds(150)) // far less in a release build
+    }
+
     /// A hesitation and a word fix together. The wake phrase counts after both.
     func testWordFixAfterAHesitationAndTheWakePhrase() async throws {
         for (request, fix, kind, text) in [
@@ -415,7 +602,7 @@ final class CombinationTests: XCTestCase {
 
         // The preview still waits for an answer, so nothing else starts.
         await p.run("Hey Claude, tell me a story")
-        XCTAssertEqual(p.screen.messages.last, "Ten4 is still working on your last request.\nSay “Hey Claude, stop” to cancel.")
+        XCTAssertEqual(p.screen.messages.last, "Ten4 is still working on your last request.\nHold fn and say “Hey Claude, stop” to cancel.")
         XCTAssertEqual(state(p)["agentLate"] as? Bool, false)
         XCTAssertTrue(p.messages.isEmpty)
 
@@ -458,7 +645,7 @@ final class CombinationTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 5)
         XCTAssertEqual(p.screen.messages.last, "Taking a picture of Editor’s front window…")
         await p.run("Hey Claude, tell me a story")
-        XCTAssertEqual(p.screen.messages.last, "Claude is still working on “what's this error?”.\nSay “Hey Claude, stop” to cancel.")
+        XCTAssertEqual(p.screen.messages.last, "Claude is still working on “what's this error?”.\nHold fn and say “Hey Claude, stop” to cancel.")
 
         await p.run("Hey Claude, stop")
         await question.value

@@ -67,14 +67,36 @@ enum VoiceCommands {
     /// The recognized words decide, so a word fix can't turn one command into another or hide it.
     /// Each can be given in several forms, such as with and without the wake phrase.
     /// If nothing matches, hesitations in the opening are left out: "tell, um, Atlas …", "mm, hey Claude, note to self …".
+    /// Without them, a word fix can find its phrase again: "at, um, last".
     static func match(heard: [String?], corrected: [String?], config: Config) -> (any VoiceCommand)? {
-        let readings = heard.compactMap { $0 }.map { (text: $0, config: Optional(config)) }
-            + corrected.compactMap { $0 }.filter { !heard.contains($0) }.map { (text: $0, config: nil) }
-        return choose(readings.compactMap { first(SpokenWords($0.text, config: $0.config), config) })
-            ?? choose(readings.compactMap { reading in
-                Fillers.openings(reading.text).lazy.flatMap { [$0, Wake.wakeRequest(SpokenWords.withoutFillers($0))] }
-                    .compactMap { $0.flatMap { first(SpokenWords($0, config: reading.config), config) } }.first
-            })
+        let heard = heard.compactMap { $0 }, corrected = corrected.compactMap { $0 }.filter { !heard.contains($0) }
+        if let found = choose(heard.compactMap { first(SpokenWords($0, config: config), config) } + corrected.compactMap { first(SpokenWords($0), config) }) {
+            return found
+        }
+        let asCorrected = { first(SpokenWords(opening: $0), config) }
+        let fix = { Dictation.text(config.applyReplacements($0), fillers: nil) }
+        return choose(again(heard) { first(SpokenWords(opening: $0, config: config), config) } + again(corrected, asCorrected) + again(heard) { text in
+            // Fixing a long text many times takes a while, so its start has to match first.
+            let start = String(text.prefix(300))
+            return config.applyReplacements(start) == start || asCorrected(fix(start)) == nil ? nil : asCorrected(fix(text))
+        })
+    }
+
+    /// The second look at each reading: with as few hesitations left out as it takes, and after one wake phrase.
+    private static func again(_ readings: [String], _ look: (String) -> (any VoiceCommand)?) -> [any VoiceCommand] {
+        var seen = [String: (any VoiceCommand)?]() // the readings have much in common
+        func once(_ text: String) -> (any VoiceCommand)? {
+            if let known = seen[text] { return known }
+            let found = look(text)
+            seen[text] = .some(found)
+            return found
+        }
+        return readings.compactMap { reading in
+            for words in Fillers.openings(SpokenWords.withoutFillers(reading)) {
+                if let found = once(words) ?? Wake.wakeRequest(SpokenWords.withoutFillers(words)).flatMap(once) { return found }
+            }
+            return nil
+        }
     }
 
     /// When the first is in doubt, another reading can settle it, but only as the same kind of command.
@@ -105,17 +127,24 @@ struct SpokenWords {
     private let marks: [String]
     /// Set for words as recognized: what follows a command still needs word fixes and number formatting.
     private let config: Config?
+    /// There can be more words than these.
+    let cut: Bool
 
     init(_ text: String, config: Config? = nil) {
         self.init(words: Self.withoutFillers(text), config: config)
     }
 
-    private init(words text: String, config: Config? = nil) {
+    /// Only the first words, which is enough to find a command. `text` is whole.
+    init(opening text: String, config: Config? = nil) {
+        self.init(words: Self.withoutFillers(text), config: config, limit: 40)
+    }
+
+    private init(words text: String, config: Config? = nil, limit: Int = .max) {
         self.text = text
         self.config = config
         var heard = [String](), ends = [String.Index](), marks = [String]()
         var rest = text.startIndex..<text.endIndex
-        while let found = text.range(of: #"[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*"#, options: .regularExpression, range: rest) {
+        while heard.count < limit, let found = text.range(of: #"[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*"#, options: .regularExpression, range: rest) {
             heard.append(text[found].replacingOccurrences(of: "’", with: "'")
                 .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
             marks.append(text[(ends.last ?? text.startIndex)..<found.lowerBound].filter { !$0.isWhitespace && !"-‐‑–—,:".contains($0) })
@@ -125,6 +154,7 @@ struct SpokenWords {
         self.heard = heard
         self.ends = ends
         self.marks = marks
+        cut = heard.count == limit
         words = heard.map { SpokenNumbers.digits($0) ?? $0 }
     }
 
@@ -132,6 +162,35 @@ struct SpokenWords {
     static func withoutFillers(_ text: String) -> String {
         text.replacingOccurrences(of: #"^(?:\W*\b(?:u+m+|u+h+|e+r+m*|h+m+|please)\b(?![-'’])[\s,.…-]*)+"#, with: "",
                                   options: [.regularExpression, .caseInsensitive])
+    }
+
+    /// What people say in front of a command.
+    static let leadIns = ["okay", "ok", "so", "and", "also", "oh", "well", "alright", "all right", "hey", "claude", "just", "actually", "right",
+                          "yeah", "yes", "then", "but", "can you", "could you", "would you", "let me", "i want to", "i need to", "i have to",
+                          "i'd like to"]
+
+    /// Where the words go on after one of these phrases, or nil. An "um" or "please" in front of it or inside doesn't count.
+    func past(_ phrases: [String], from start: Int) -> Int? {
+        let next = { (i: Int) in words.indices.dropFirst(i).first { !Self.withoutFillers(words[$0]).isEmpty } ?? words.count }
+        let first = next(start)
+        guard first < words.count else { return nil }
+        for phrase in phrases where phrase.hasPrefix(words[first]) {
+            var end = first
+            let said = phrase.split(separator: " ").allSatisfy { word in
+                end = next(end)
+                defer { end += 1 }
+                return end < words.count && words[end] == word
+            }
+            if said { return end }
+        }
+        return nil
+    }
+
+    /// Where the words go on after one of these verbs, with or without lead-ins: "okay, can you tell".
+    func past(verb verbs: [String]) -> Int? {
+        var start = 0
+        while let next = past(Self.leadIns, from: start) { start = next }
+        return past(verbs, from: start)
     }
 
     /// A configured name, to compare with `words`.
@@ -162,14 +221,19 @@ struct SpokenWords {
     /// The text after the first `count` words, without the punctuation that joined them, formatted as a dictation.
     /// A sign that belongs to the next word stays: "-12 degrees", "-$10", ".5 inches", ".env is missing".
     func after(_ count: Int) -> String {
+        let said = rest(count)
+        return config.map { Dictation.text($0.applyReplacements(said), fillers: nil) } ?? said
+    }
+
+    /// The same as it was said.
+    func rest(_ count: Int) -> String {
         var rest = text[...]
         if count > 0, count <= ends.count {
             rest = text[ends[count - 1]...]
             let joint = #"^(?:[\s,.:;!?–—-]*?(?<=\s)(?=-?\.?\p{N}|-\p{Sc}|\.\p{L})|[\s,.:;!?–—-]*)"#
             if let found = rest.range(of: joint, options: .regularExpression) { rest = rest[found.upperBound...] }
         }
-        let said = rest.trimmingCharacters(in: .whitespacesAndNewlines)
-        return config.map { Dictation.text($0.applyReplacements(said), fillers: nil) } ?? said
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Where a name that starts at word `start` can end, as word counts. Nothing after a comma, full stop or the like

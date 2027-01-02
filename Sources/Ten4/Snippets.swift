@@ -14,15 +14,15 @@ struct Snippet: VoiceCommand {
     // MARK: Which one
 
     static func match(_ spoken: SpokenWords, config: Config) -> Snippet? {
-        guard let verb = spoken.words.first, ["insert", "paste"].contains(verb) else { return nil }
+        guard let at = spoken.past(verb: ["insert", "paste"]), !spoken.cut else { return nil }
         var end = spoken.words.count
-        var found = saved(spoken, end, config)
+        var found = saved(spoken, at, end, config)
         // "please" is politeness, unless a name ends with it.
-        if found.isEmpty, end > 1, spoken.words.last == "please" {
+        if found.isEmpty, end > at, spoken.words.last == "please" {
             end -= 1
-            found = saved(spoken, end, config)
+            found = saved(spoken, at, end, config)
         }
-        let missing = found.isEmpty ? unknown(spoken, end) : nil
+        let missing = found.isEmpty ? unknown(spoken, at, end) : nil
         if config.badSnippets == true, let name = found.first?.key ?? missing?.name {
             return Snippet(name: name, text: nil, problem: "Snippets are off because config.json has one that can't be used. Fix it there, then choose Reload config in the menu.")
         }
@@ -38,8 +38,8 @@ struct Snippet: VoiceCommand {
     }
 
     /// Snippets whose name is exactly what was said, with or without the word "snippet" in front.
-    private static func saved(_ spoken: SpokenWords, _ end: Int, _ config: Config) -> [(key: String, value: String)] {
-        let first = start(spoken.words, 1)
+    private static func saved(_ spoken: SpokenWords, _ at: Int, _ end: Int, _ config: Config) -> [(key: String, value: String)] {
+        let first = start(spoken.words, at)
         var said = [first]
         if first < end, spoken.words[first] == "snippet" { said.append(start(spoken.words, first + 1)) }
         let names = said.filter { $0 < end }.map { spoken.key($0..<end) }
@@ -48,8 +48,8 @@ struct Snippet: VoiceCommand {
     }
 
     /// "Insert snippet X" says that there is no X. "Paste the snippet into a document" is an ordinary request.
-    private static func unknown(_ spoken: SpokenWords, _ end: Int) -> Snippet? {
-        let first = start(spoken.words, 1)
+    private static func unknown(_ spoken: SpokenWords, _ at: Int, _ end: Int) -> Snippet? {
+        let first = start(spoken.words, at)
         guard first < end, spoken.words[first] == "snippet" else { return nil }
         let name = spoken.words[min(start(spoken.words, first + 1), end)..<end]
         guard !name.isEmpty else { return Snippet(name: "", text: nil, problem: "Say which snippet to insert.", exact: false) }

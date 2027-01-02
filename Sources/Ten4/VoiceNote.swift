@@ -16,18 +16,10 @@ struct VoiceNote: VoiceCommand {
             return words.starts(with: ["note", "to", "self"]) ? VoiceNote(text: spoken.after(3)) : nil
         }
         var count = 0
-        // Goes past one of these phrases, and past any "um" in it.
         func take(_ phrases: [String]) -> Bool {
-            for phrase in phrases {
-                var end = count
-                let said = phrase.split(separator: " ").allSatisfy { word in
-                    while end < words.count, SpokenWords.withoutFillers(words[end]).isEmpty { end += 1 }
-                    defer { end += 1 }
-                    return end < words.count && words[end] == word
-                }
-                if said { count = end; return true }
-            }
-            return false
+            guard let end = spoken.past(phrases, from: count) else { return false }
+            count = end
+            return true
         }
         var marked: Bool { spoken.mark(after: count).map(",:.".contains) == true }
         // "Note to self comma call back" leaves a comma in front.
@@ -46,10 +38,8 @@ struct VoiceNote: VoiceCommand {
         return take(misheard + atStart) && marked ? note : nil
     }
 
-    private static let leadIns = ["okay", "ok", "so", "and", "also", "oh", "well", "alright", "all right", "hey", "just", "a", "another", "new",
-                                  "quick", "can you", "could you", "let me", "i want to", "i need to", "make", "take", "add", "leave", "write",
-                                  "create", "save", "put", "actually", "right", "yeah", "yes", "then", "but", "1 more", "this is", "here's",
-                                  "let's", "i'd like to", "i have to", "me", "mhm", "claude"]
+    private static let leadIns = SpokenWords.leadIns + ["a", "another", "new", "quick", "make", "take", "add", "leave", "write", "create", "save",
+                                                        "put", "1 more", "this is", "here's", "let's", "me", "mhm"]
     // Number words are digits here, so "two" is "2".
     private static let plain = phrases(["note", "notes"], ["to", "too", "2"], ["self", "myself", "my self"])
     /// These could also start an ordinary request, so they need a comma, colon or full stop behind them.

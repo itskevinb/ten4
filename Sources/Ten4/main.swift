@@ -59,9 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var jobs = [Claude.Job]() { didSet { if jobs.isEmpty != oldValue.isEmpty { refreshChrome() } } }
     private var agentBusy: Bool { jobs.contains { !$0.cancelled } }
     private var agentLate: Bool { agentBusy && !jobs.contains(where: \.stoppable) }
+    /// For when it gets too late to cancel.
+    lazy var refreshMenu: () -> Void = { [unowned self] in self.refreshChrome() }
 
     func beginAsk() -> Claude.Job {
         let job = Claude.begin()
+        job.onCommit { DispatchQueue.main.async { self.refreshMenu() } } // no Cancel any more
         jobs.append(job)
         return job
     }
@@ -475,8 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cleaned = mode == .dictate && cfg.removeFillers && target.profile != .terminal
             ? Dictation.text(heard, fillers: cfg.fillerWords) : text
         let local = target.profile?.format(cleaned) ?? cleaned
-        let localOnly = !verified || target.profile != nil || LocalEdit.parse(text) != nil ||
-            Wake.wakeRequest(text).flatMap(LocalEdit.parse) != nil
+        let localOnly = !verified || target.profile != nil || LocalEdit.requested(text) != nil
         let output: OutputMode = localOnly ? .local : cfg.outputMode
         var rec = Record(mode: mode, outputMode: output.rawValue, app: mode == .dictate ? app : commandApp, mic: mic,
                          audioSeconds: seconds, sttMs: sttMs, localText: local, speechModel: model)
@@ -502,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             slot.finish()
-            if let edit = LocalEdit.parse(request) ?? Wake.wakeRequest(request).flatMap(LocalEdit.parse) {
+            if let edit = LocalEdit.requested(request) {
                 if verified, case .selected(let item) = highlight, !item.tooLong {
                     _ = await replaceSelection(with: edit.apply(item.text), target: target, selection: item, slot: slot, job: job)
                 } else {
@@ -642,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         job.onCommit { [weak job] in
             DispatchQueue.main.async {
                 if frees { self.jobs.removeAll { $0 === job } }
-                self.refreshChrome() // no Cancel any more
+                self.refreshMenu() // as in beginAsk, which this replaces
             }
         }
         final class Held { var text: String? }
@@ -1063,7 +1065,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showBusy() {
         let what = agentRequest.map { "Claude is still working on “\($0)”." } ?? "Ten4 is still working on your last request."
-        hud.show(what + (agentLate ? "" : "\nSay “Hey Claude, stop” to cancel."), seconds: 4)
+        hud.show(what + (agentLate ? "" : "\nHold fn and say “Hey Claude, stop” to cancel."), seconds: 4)
     }
 
     @objc private func cancelAgent() { stopAsk() }
