@@ -78,13 +78,62 @@ final class CommandSafetyTests: XCTestCase {
             XCTAssertTrue(p.screen.messages.last?.contains("⌃⌥") == true, request)
             XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty, request)
         }
-        let p = pipeline(fixes: ["hey claude": "Hello", "cube": "K8s"])
-        await p.run("Hey Claude, what is cube")
-        XCTAssertEqual(p.messages.count, 1)
-        XCTAssertTrue(p.messages.first?.contains("what is K8s") == true)
+    }
+
+    /// Ordinary requests need the wake phrase in the corrected text, or a word fix for it would no longer keep them here.
+    func testAFixedWakePhraseSendsNothing() async {
+        for request in ["send this to the team", "what is this", "rewrite this", "pause the music", "what time is it", "turn off the lights"] {
+            for (fix, output) in [("Hi team", OutputMode.local), ("Hello", .claude)] {
+                let p = pipeline(fixes: ["hey claude": fix])
+                p.cfg.outputMode = output
+                p.app.performQuick = { _ in XCTFail(request); return "" }
+                await p.run("Hey Claude, " + request, .selected(p.item))
+                XCTAssertTrue(p.messages.isEmpty, request)
+                XCTAssertEqual(p.sent, ["\(fix), \(request)"])
+            }
+        }
+        let p = pipeline(fixes: ["hey claude": "Hello"]), job = p.app.beginAsk()
         await p.run("Hey Claude, stop")
-        XCTAssertEqual(p.messages.count, 1)
-        XCTAssertTrue(p.sent.isEmpty)
+        XCTAssertTrue(job.cancelled && p.sent.isEmpty)
+    }
+
+    /// Both forms of the recognized words, with and without the wake phrase, come before the corrected ones.
+    func testWordFixOnTheWakePhraseCannotChangeACommand() async {
+        for (request, kind, sent) in [("scratch that", "scratch", []), ("note to self, call back", "note", []), ("insert office", "snippet", ["right"])] {
+            let p = pipeline(["office": "right", "scratch that": "wrong", "note to self call back": "wrong", "insert office": "wrong"], fixes: ["hey claude": "insert"])
+            var records = [Record]()
+            p.app.append = { records.append($0) }
+            await p.ask("Hey Claude, " + request)
+            XCTAssertEqual(records.map(\.outputMode), [kind], request)
+            XCTAssertEqual(p.sent, sent, request)
+        }
+    }
+
+    func testStopPhrases() async {
+        for (request, stops) in [("stop", true), ("stop, please", true), ("please stop", true), ("Um, please cancel that.", true), ("never mind please", true),
+                                 ("please stop the music player", false), ("stop please and thank you", false)] {
+            let p = pipeline(), job = p.app.beginAsk()
+            await p.run("Hey Claude, " + request)
+            XCTAssertEqual(job.cancelled, stops, request)
+            XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty, request)
+            Claude.end(job)
+        }
+    }
+
+    /// "1.2" and "1/2" are not "12".
+    func testNumbersKeepTheirSigns() async {
+        for (request, name) in [("paste 1.2", "1.2"), ("insert one point two", "1.2"), ("insert 1/2", "1/2"), ("insert twelve", "12"), ("insert one two", "12"),
+                                ("insert one oh four", "104"), ("insert ten-four", "104"), ("insert 1,250", "1250"), ("insert 4:30", "430")] {
+            let names = ["1.2", "1/2", "12", "104", "1250", "430"]
+            let p = pipeline(Dictionary(uniqueKeysWithValues: names.map { ($0, $0) }))
+            await p.ask(request)
+            XCTAssertEqual(p.sent, [name], request)
+        }
+        for request in ["paste 1.2", "insert 1/2", "insert 1.2.3", "insert 1+2"] {
+            let p = pipeline(["12": "wrong", "123": "wrong"])
+            await p.ask(request)
+            XCTAssertTrue(p.sent.isEmpty, request)
+        }
     }
 
     /// What follows the command is formatted once, apart from the command words.
@@ -107,7 +156,8 @@ final class CommandSafetyTests: XCTestCase {
     }
 
     func testFillersAndPoliteness() async {
-        for request in ["Um, scratch that.", "scratch that, please", "Uh, um... scratch that please.", "ummm scratch that", "er, scratch that"] {
+        for request in ["Um, scratch that.", "scratch that, please", "Uh, um... scratch that please.", "ummm scratch that", "er, scratch that",
+                        "please scratch that", "Um, please, scratch that."] {
             for gesture in ["ask", "ask with wake", "fn"] {
                 let p = pipeline()
                 switch gesture {
@@ -119,14 +169,15 @@ final class CommandSafetyTests: XCTestCase {
                 XCTAssertTrue(p.screen.messages.last?.contains(gesture == "fn" ? "⌃⌥" : "not set up yet") == true, "\(gesture): \(request)")
             }
         }
-        for request in ["scratch that idea", "scratch that idea please", "please explain scratch that"] {
+        for request in ["scratch that idea", "scratch that idea please", "please scratch that idea", "please explain scratch that"] {
             let p = pipeline()
             await p.ask(request, .selected(p.item))
             XCTAssertEqual(p.messages.count, 1, request)
         }
         let p = pipeline(["office address": "a", "yes please": "b", "yes": "c", "er visit": "d"])
-        for request in ["Um, insert the office address, please.", "insert yes please", "insert yes", "insert ER visit"] { await p.ask(request) }
-        XCTAssertEqual(p.sent, ["a", "b", "c", "d"])
+        for request in ["Um, insert the office address, please.", "insert yes please", "insert yes", "insert ER visit",
+                        "Please insert the office address"] { await p.ask(request) }
+        XCTAssertEqual(p.sent, ["a", "b", "c", "d", "a"])
     }
 
     func testOrdinaryRequestsAboutSnippets() async {
@@ -136,9 +187,14 @@ final class CommandSafetyTests: XCTestCase {
             await p.ask(request)
             XCTAssertEqual(p.messages.count, 1, request)
         }
-        let none = pipeline([:])
-        await none.ask("insert snippet greeting")
-        XCTAssertEqual(none.messages.count, 1)
+        // With nothing saved too.
+        for (request, problem) in [("insert snippet", "Say which"), ("insert snippet office", "no snippet called “office”"),
+                                   ("Paste the snippet into a document", nil), ("insert snippets", nil)] as [(String, String?)] {
+            let none = pipeline([:])
+            await none.ask(request)
+            XCTAssertEqual(none.messages.isEmpty, problem != nil, request)
+            if let problem { XCTAssertTrue(none.screen.messages.last?.contains(problem) == true, request) }
+        }
         let p = pipeline()
         await p.ask("insert snippet greeting")
         XCTAssertTrue(p.messages.isEmpty)
@@ -197,6 +253,39 @@ final class CommandSafetyTests: XCTestCase {
             await p.ask("insert setup")
             XCTAssertEqual(p.sent, text == "plain" ? [text] : [])
         }
+    }
+
+    /// The field is looked up when it is the snippet's turn, and again until the key is posted.
+    @MainActor func testWebTerminalFoundLate() async {
+        for look in 1...4 {
+            let p = pipeline(["setup": Self.address]), board = Board(), paster = p.app.paster
+            board.setString("copied by hand")
+            paster.board = board
+            paster.schedule = { _ in }
+            var looks = 0, posts = 0
+            paster.post = { _ in posts += 1; return true }
+            p.app.sendPaste = paster.paste
+            p.app.webTerminal = { _ in looks += 1; return looks >= look }
+            let earlier = p.order.reserve(), slot = p.order.reserve()
+            let asking = Task { await p.ask("insert setup", slot: slot) }
+            try? await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(looks, 0, "looked before its turn")
+            earlier.finish()
+            await asking.value
+            XCTAssertEqual(posts, look == 4 ? 1 : 0, "look \(look)")
+            guard look < 4 else { continue }
+            XCTAssertEqual(board.text, "copied by hand")
+            XCTAssertEqual(paster.lastResult, Self.address)
+            XCTAssertTrue(p.screen.messages.last?.contains("may be a terminal") == true)
+        }
+    }
+
+    func testWebTerminalAnswers() {
+        let list = { (names: [String]) in names as CFArray }
+        XCTAssertTrue(ElementID.maybeWebTerminal(.success, list(["a", "xterm-helper-textarea"])))
+        XCTAssertFalse(ElementID.maybeWebTerminal(.success, list(["a"])))
+        for error in [AXError.attributeUnsupported, .noValue] { XCTAssertFalse(ElementID.maybeWebTerminal(error, nil)) }
+        for error in [AXError.cannotComplete, .failure, .invalidUIElement, .apiDisabled] { XCTAssertTrue(ElementID.maybeWebTerminal(error, nil)) }
     }
 
     /// A click or key press between pressing the keys and the first look at the field stops the paste.
@@ -280,9 +369,61 @@ final class CommandSafetyTests: XCTestCase {
                 await p.ask(request, .selected(p.item))
                 XCTAssertEqual(posts, answer?.contains(#""cancelled":true"#) == true ? 0 : 1, "\(request), look \(at)")
                 XCTAssertEqual(answer?.contains(#""late":true"#), posts == 1, "\(request), look \(at)")
+                if posts == 0 { XCTAssertNil(paster.lastResult) }
+                // The fourth look is the one right before the key. Until then the clipboard is left alone.
+                if request.hasPrefix("insert"), at < 4 { XCTAssertEqual(board.changeCount, 1, "look \(at)") }
                 restore?.perform()
                 XCTAssertEqual(board.text, "copied by hand")
             }
+        }
+    }
+
+    /// Ask is free right after a stop, even while an older dictation holds up what was stopped. That ends without a trace.
+    func testStoppedRequestEndsQuietly() async {
+        for (request, app) in [("insert office address", "org.editor"), ("insert lines", "com.apple.Terminal"), ("note to self, call back", "org.editor"),
+                               ("explain the text I have selected", "org.editor")] {
+            for how in ["web", "voice"] {
+                let p = pipeline(["office address": "1 Example Street", "lines": Self.address]), board = Board(), paster = p.app.paster
+                board.setString("copied by hand")
+                paster.board = board
+                paster.post = { _ in XCTFail(request); return false }
+                p.app.sendPaste = paster.paste
+                var target = p.target
+                target.bundleID = app
+                let asked = target
+                p.app.currentFocus = { asked }
+                let earlier = p.order.reserve(), slot = p.order.reserve()
+                let asking = Task { await p.ask(request, .unsupported, target: asked, slot: slot) }
+                try? await Task.sleep(for: .milliseconds(50))
+                if how == "web" { XCTAssertTrue(stop(p.app).contains(#""cancelled":true"#)) } else { await stopByVoice(p) }
+                XCTAssertEqual(p.screen.messages.last, "Cancelled the Claude request")
+                XCTAssertTrue(stop(p.app).contains(#""cancelled":false"#), "stopped twice")
+                XCTAssertEqual(Claude.cancel(), .nothing)
+                await p.process("Hey Claude, tell me a story", nil, asked)
+                XCTAssertEqual(p.messages.count, 1, "still busy")
+                paster.lastResult = "newer text"
+                let shown = p.screen.messages
+                earlier.finish()
+                await asking.value
+                XCTAssertEqual(p.screen.messages, shown, request)
+                XCTAssertEqual(paster.lastResult, "newer text", request)
+                XCTAssertEqual(board.changeCount, 1, request)
+            }
+        }
+    }
+
+    /// The same when recognition ends badly after the stop.
+    func testStoppedRequestHidesNothing() async {
+        struct Failed: Error {}
+        for text in [nil, "", "um"] {
+            let p = pipeline()
+            p.app.recognize = { _, _ in
+                _ = self.stop(p.app)
+                guard let text else { throw Failed() }
+                return (text, "fake")
+            }
+            await process(p, .agent)
+            XCTAssertEqual(p.screen.messages, ["Cancelled the Claude request"])
         }
     }
 
@@ -415,15 +556,36 @@ final class CommandSafetyTests: XCTestCase {
             try app.loadSettings {}
             XCTAssertEqual(app.homeAssistant.maxKelvin, 3300)
             let message = try XCTUnwrap(screen.messages.last)
-            XCTAssertTrue(message.contains("snippets") && !message.contains("office") && !message.contains("caf"), message)
-            // Saving something else keeps them, so they can still be repaired. Of two names read as one, a save would lose one.
-            let before = try Data(contentsOf: url), repeated = snippets.contains("caf")
-            XCTAssertEqual(put(app, #"{"sounds":true}"#), repeated ? 500 : 200, snippets)
-            if repeated { XCTAssertEqual(try Data(contentsOf: url), before) } else {
-                XCTAssertEqual(try JSONDecoder().decode(Config.self, from: Data(contentsOf: url)).snippets,
-                               try JSONDecoder().decode([String: String].self, from: Data(snippets.utf8)))
+            XCTAssertTrue(message.hasPrefix("Snippets are off") && !message.contains("office") && !message.contains("caf"), message)
+            // The file is left alone until it is fixed.
+            let before = try Data(contentsOf: url)
+            XCTAssertEqual(put(app, #"{"sounds":true}"#), 500, snippets)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+        }
+    }
+
+    /// One unusable snippet turns them all off: which text a name stands for may be lost.
+    func testNoSnippetIsInsertedFromABadFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for snippets in Self.unusable {
+            try Data("{\"snippets\":\(snippets.dropLast()),\"fine\":\"text\"}}".utf8).write(to: url)
+            for request in ["insert fine", "insert office", "insert cafe", "insert snippet other", "insert snippet"] {
+                let p = Pipeline()
+                p.cfg = try ConfigFile(url).read(strict: false)
+                await p.ask(request)
+                let known = !["insert office", "insert cafe"].contains(request) || p.cfg.snippets.keys.contains { request.hasSuffix($0.folding(options: .diacriticInsensitive, locale: nil)) }
+                XCTAssertTrue(p.sent.isEmpty && p.withheld.isEmpty, request)
+                XCTAssertEqual(p.messages.isEmpty, known, "\(request) from \(snippets)")
+                if known { XCTAssertTrue(p.screen.messages.last?.contains("Reload config") == true, request) }
             }
         }
+        // Once it is fixed they work again.
+        try Data(#"{"snippets":{"fine":"text"}}"#.utf8).write(to: url)
+        let p = Pipeline()
+        p.cfg = try ConfigFile(url).read(strict: false)
+        await p.ask("insert fine")
+        XCTAssertEqual(p.sent, ["text"])
     }
 
     func testUnusableSnippetsAreRefused() async {
@@ -495,7 +657,7 @@ final class CommandSafetyTests: XCTestCase {
             XCTAssertFalse(SpokenWords(text).hyphen(after: 3), text)
         }
         XCTAssertEqual(SpokenWords("Um, uh... note to self, um, call").words, ["note", "to", "self", "um", "call"])
-        XCTAssertEqual(SpokenWords("Um, note to self: Call Zoë").after(3), "Call Zoë")
+        for front in ["Um", "Please", "Uh, please", "please um"] { XCTAssertEqual(SpokenWords(front + ", note to self: Call Zoë, please").after(3), "Call Zoë, please") }
         for text in ["umbrella", "uh-huh", "Err's", "hmph"] { XCTAssertEqual(SpokenWords(text).text, text) }
         XCTAssertEqual(SpokenWords("um").words, [])
         XCTAssertEqual(SpokenWords("um").after(1), "")

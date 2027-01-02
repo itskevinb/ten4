@@ -238,8 +238,8 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(Claude.cancelAgent())
         first.finish()
         await snippet.value
-        XCTAssertTrue(p.screen.messages.last?.hasPrefix("Cancelled") == true)
-        XCTAssertTrue(p.sent.isEmpty && p.messages.isEmpty)
+        // Whoever stopped it has said so already.
+        XCTAssertTrue(p.screen.messages.isEmpty && p.sent.isEmpty && p.messages.isEmpty)
     }
 
     /// A command that doesn't paste lets the dictations after it through.

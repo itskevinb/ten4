@@ -2,6 +2,8 @@ scratch that	scratch
 Scratch that.	scratch
 Um, scratch that.	scratch
 scratch that, please	scratch
+Please scratch that.	scratch
+please scratch that idea	-
 scratch that idea	-
 undo that	-
 delete that	-
@@ -30,6 +32,7 @@ insert café number 4	snippet
 Insert cafe number four.	snippet
 insert snippet unknown	snippet
 Insert the office address, please.	snippet
+Please insert the office address	snippet
 insert the office address into an email	-
 Paste the snippet into a document	-
 Insert snippet examples into the readme	-
