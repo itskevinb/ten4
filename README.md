@@ -93,9 +93,9 @@ commands before running them. Explicit Ask remains separate.
 When both the original and current apps are identified, standalone Spotify
 controls and simple weather, time, date and joke requests can continue after
 a focus change, without the app name or selection. This also works when the
-app is known but a window is unavailable. Other requests need the original
-destination. If Ask cannot verify it, recover your spoken request with
-**Copy last result**. Spoken triggers still follow the original profile.
+app is known but a window is unavailable. Notes and bot messages don't need the
+original window either. Other requests need the original destination. If Ask cannot
+verify it, recover your spoken request with **Copy last result**. Spoken triggers still follow the original profile.
 
 Local mode keeps ordinary dictation on device. The Ask Claude hotkey and spoken trigger still work.
 Turn on **Disable spoken trigger** to dictate greetings literally. Misheard names only work after
@@ -134,12 +134,22 @@ Keep the original highlight in place until you decide.
 
 Snippets, notes and bot messages need the Ask gesture: hold left ⌃⌥, with or without “Hey Claude” in front. With fn, “Hey
 Claude, note to self …” only shows a reminder, and normal dictation types all of them as text. A recognized command never
-goes to Claude, and word fixes can't turn one into something else.
+goes to Claude, and word fixes can't turn it into another kind of command. Hesitations in the opening are skipped, as in
+“tell, um, Atlas …”. In a note or message they stay.
 
 If a sentence could be more than one thing, the first of these gets it: “scratch that”, a note, a bot message, a snippet,
 the offline selection commands, Spotify and the other quick requests, lights, a screen question. So “note to self, what's
 this error?” is a note. Everything else goes to Claude. A command that isn't set up is skipped, except that “note to
 self” and “insert snippet …” say so.
+
+To switch one off again:
+
+- **Snippets:** delete them in the settings and save.
+- **Notes:** set `notesVault` to `""` in `config.json`, then choose Reload config in the menu.
+- **Bot messages:** set `bots` to `{}` in the same way.
+- **Screen questions:** choose the same menu item again. If `config.json` can't be saved, they are off only until Ten4
+  restarts or you reload the config, and Ten4 says so.
+- A word fix stays until you remove it under **Word fixes** in the settings.
 
 “Scratch that” is recognized but not set up yet. It says so and keeps your words in Copy last result.
 
@@ -193,10 +203,11 @@ List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"
 A name that is often misheard can be listed a second time under what was heard, as “at last” is here. A preview
 shows the bot and the whole message, and nothing is sent until you press Send. The bot answers in its own chat in
 Orca. Only listed names count. One that is a letter or two off, or only partly heard, stops with “Did you mean
-Atlas?”, and words like “me” and “everyone” are never bot names. Like every other request, a message stays in
-Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that a message arrived, check the bot’s
-chat before sending again. `orcaPath` is only needed if the `orca` command is not in `~/.local/bin` or
-`/Applications/Orca.app`.
+Atlas?”, and words like “me” and “everyone” are never bot names. **A name Ten4 doesn't recognize is an ordinary request,
+so the words go to Claude,** also after “tell bot”. That includes short names that are a letter off. Like every other
+request, a message stays in Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that a message
+arrived, check the bot’s chat before sending again. `orcaPath` is only needed if the `orca` command is not in
+`~/.local/bin` or `/Applications/Orca.app`.
 
 #### Stopping a request
 
@@ -257,8 +268,10 @@ but it can't take back a picture that was already sent.
 Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
 relevant model folders in `~/Library/Application Support/FluidAudio/Models`. **Speech
 diagnostics…** shows which version is running. Quit before switching back, use
-the same signing identity and restore your saved config. Restore only the corresponding
-model folders if necessary. Other apps can share the FluidAudio cache.
+the same signing identity and restore your saved config. Keep a copy of the newer config too: the first time
+0.5.0 saves its settings, it drops your snippets, `bots`, `orcaPath`, `notesVault`, `screenQuestions` and
+`screenBlockedApps`. Restore only the corresponding model folders if necessary. Other apps can share the
+FluidAudio cache.
 
 ### Configuration
 
