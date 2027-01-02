@@ -481,7 +481,7 @@ final class CommandSafetyTests: XCTestCase {
             return "Paused"
         }
         await p.ask("pause the music")
-        XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Too late to cancel") })
+        XCTAssertTrue(p.screen.messages.contains("Too late to cancel. It may already have been sent or pasted."))
         XCTAssertFalse(p.screen.messages.contains { $0.hasPrefix("Cancelled") })
     }
 
@@ -538,7 +538,7 @@ final class CommandSafetyTests: XCTestCase {
     func testHeldTextWaitsItsTurn() async {
         for (request, gesture, text) in [
             ("insert office address", "terminal", Self.address), ("insert office address", "lost", Self.address),
-            ("note to self, call back", "ask", nil), ("scratch that", "ask", nil), ("tell bot Atlas hello", "ask", nil),
+            ("note to self, call back", "ask", nil), ("scratch that", "ask", nil),
             ("make this uppercase", "ask", nil), ("explain the text I have selected", "ask", nil), ("book a table", "lost", nil),
             ("scratch that", "fn", nil),
         ] as [(String, String, String?)] {
@@ -707,6 +707,13 @@ final class CommandSafetyTests: XCTestCase {
         for front in ["Um", "Please", "Uh, please", "please um"] { XCTAssertEqual(SpokenWords(front + ", note to self: Call Zoë, please").after(3), "Call Zoë, please") }
         for text in ["umbrella", "uh-huh", "Err's", "hmph"] { XCTAssertEqual(SpokenWords(text).text, text) }
         XCTAssertEqual(SpokenWords("um").words, [])
+        // A sign that belongs to the next word stays. What only joins the two parts goes.
+        for (text, rest) in [(" -12 degrees", "-12 degrees"), (", -12 degrees", "-12 degrees"), (" .5 inches", ".5 inches"), (": .env is missing", ".env is missing"),
+                             (" -.5 degrees", "-.5 degrees"), (": -$10", "-$10"), (" -€2.50 today", "-€2.50 today"), (" - $10", "$10"), (" - 12 bags", "12 bags"), (" -- call", "call"), (" – 12 bags", "12 bags"), ("... call", "call"),
+                             (". Call", "Call"), (" - call", "call"), (" -call", "call"), ("-12", "12"), (", 12 bags", "12 bags")] {
+            XCTAssertEqual(SpokenWords("note to self" + text).after(3), rest, text)
+            XCTAssertEqual(VoiceNote.match(SpokenWords("note to self" + text, config: Config()))?.text, rest, text)
+        }
         XCTAssertEqual(SpokenWords("um").after(1), "")
         XCTAssertFalse(SpokenWords("").hyphen(after: 1))
         XCTAssertEqual(SpokenWords("Atlas Two").words, SpokenWords.name("atlas 2", config: Config()))

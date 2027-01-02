@@ -1007,7 +1007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         switch result {
         case .cancelled: hud.show("Cancelled the Claude request", seconds: 3)
-        case .tooLate: hud.show("Too late to cancel. It was already sent or pasted.", seconds: 5)
+        case .tooLate: hud.show("Too late to cancel. It may already have been sent or pasted.", seconds: 5)
         case .nothing: hud.show("Claude isn't working on anything", seconds: 3)
         }
         return result

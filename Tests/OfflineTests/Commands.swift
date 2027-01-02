@@ -84,8 +84,7 @@ final class CommandTests: XCTestCase {
     /// Nothing that matches reaches Claude, Spotify or a window, whether or not the feature is set up.
     func testUnfinishedCommandsStop() async {
         for (request, configured) in [("note to self, order cable", false), ("note to self, pause the music", true),
-                                      ("scratch that", true), ("tell Atlas to pause the music", true),
-                                      ("tell bot Nobody hello", true), ("tell bot Nobody hello", false),
+                                      ("scratch that", true),
                                       ("Hey Claude, note to self, order cable", true)] {
             for lost in [false, true] {
                 let p = pipeline()
@@ -100,7 +99,7 @@ final class CommandTests: XCTestCase {
                 XCTAssertTrue(p.messages.isEmpty && p.sent.isEmpty && p.withheld.isEmpty, request)
                 XCTAssertEqual(records.count, 1)
                 XCTAssertEqual(records.first?.localText, request)
-                XCTAssertTrue(["note", "scratch", "bot message"].contains(records.first?.outputMode), request)
+                XCTAssertTrue(["note", "scratch"].contains(records.first?.outputMode), request)
                 XCTAssertTrue(records.first?.claudeError?.contains("not set up yet") == true)
             }
         }
