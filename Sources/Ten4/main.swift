@@ -58,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Ask requests that aren't done or stopped yet, from the moment the key is released.
     private var jobs = [Claude.Job]() { didSet { if jobs.isEmpty != oldValue.isEmpty { refreshChrome() } } }
     private var agentBusy: Bool { jobs.contains { !$0.cancelled } }
+    private var agentLate: Bool { agentBusy && !jobs.contains(where: \.stoppable) }
 
     func beginAsk() -> Claude.Job {
         let job = Claude.begin()
@@ -71,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func feedback(_ job: Claude.Job?) -> Feedback { JobFeedback(screen: hud, job: job) }
-    /// What the running agent request is, for the busy message, menu and web page.
+    /// What Claude is working on, for the busy message, menu and web page. nil when it isn't Claude, or not yet.
     private var agentRequest: String?
     private var isRecording = false
     /// Watches hands-free recordings for silence (and a 5-minute cap).
@@ -496,7 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let request = clean(text)
             if let command = VoiceCommands.match(heard: [raw, Wake.wakeRequest(SpokenWords.withoutFillers(raw))],
-                                                 corrected: [request, Wake.wakeRequest(request)], config: cfg) {
+                                                 corrected: [request, Wake.wakeRequest(SpokenWords.withoutFillers(request))], config: cfg) {
                 await runCommand(command, request: request, rec: rec, released: released, slot: slot, target: destination, cfg: cfg, job: job)
                 return
             }
@@ -637,7 +638,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A command that doesn't paste must not hold up the dictations after it, even while it waits for an answer.
         if !type(of: command).pastes { slot.finish() }
         // Nor may a kept note hold up the next request. Until it ends, a stop still answers that it is too late.
-        if type(of: command).freesAsk { job.onCommit { [weak job] in DispatchQueue.main.async { self.jobs.removeAll { $0 === job } } } }
+        let frees = type(of: command).freesAsk
+        job.onCommit { [weak job] in
+            DispatchQueue.main.async {
+                if frees { self.jobs.removeAll { $0 === job } }
+                self.refreshChrome() // no Cancel any more
+            }
+        }
         final class Held { var text: String? }
         let held = Held(), hud = feedback(job)
         // A stopped request leaves Copy last result alone: newer text may be there by now.
@@ -884,6 +891,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let recording: String?
         let agentBusy: Bool
         let agentRequest: String?
+        /// Too late to cancel.
+        let agentLate: Bool
         let config: Config
         let mics: [String]
         let activeMic: String?
@@ -950,7 +959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let mics = Recorder.inputDeviceNames()
             return Self.onMain {
                 .json(WebState(ready: modelReady, status: statusLine.title, recording: activeMode?.rawValue,
-                               agentBusy: agentBusy, agentRequest: agentRequest, config: config.forWeb, mics: mics,
+                               agentBusy: agentBusy, agentRequest: agentRequest, agentLate: agentLate, config: config.forWeb, mics: mics,
                                activeMic: Recorder.inputDevice(matching: config.preferredMic)?.1,
                                launchAtLogin: SMAppService.mainApp.status == .enabled, revisions: config.revisions))
             }
@@ -1053,8 +1062,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showBusy() {
-        let what = agentRequest.map { "“\($0)”" } ?? "your last request"
-        hud.show("Claude is still working on \(what).\nSay “Hey Claude, stop” to cancel.", seconds: 4)
+        let what = agentRequest.map { "Claude is still working on “\($0)”." } ?? "Ten4 is still working on your last request."
+        hud.show(what + (agentLate ? "" : "\nSay “Hey Claude, stop” to cancel."), seconds: 4)
     }
 
     @objc private func cancelAgent() { stopAsk() }
@@ -1067,7 +1076,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             jobs.removeAll { $0.cancelled }
         }
         switch result {
-        case .cancelled: hud.show("Cancelled the Claude request", seconds: 3)
+        case .cancelled: hud.show("Cancelled the request", seconds: 3)
         case .tooLate: hud.show("Too late to cancel. It may already have been sent or pasted.", seconds: 5)
         case .nothing: hud.show("Claude isn't working on anything", seconds: 3)
         }
@@ -1084,9 +1093,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hint = NSMenuItem(title: "Hold fn: dictate · fn+⇧: lock · Hold ⌃⌥: ask Claude", action: nil, keyEquivalent: "")
         menu.addItem(hint)
         if agentBusy {
-            let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Claude is working…"
+            let req = agentRequest.map { "Claude is working on “\(String($0.prefix(40)))”" } ?? "Ten4 is working on your request…"
             menu.addItem(NSMenuItem(title: req, action: nil, keyEquivalent: ""))
-            add(menu, "Cancel Claude request", #selector(cancelAgent), key: ".")
+            if !agentLate { add(menu, "Cancel request", #selector(cancelAgent), key: ".") }
         }
         menu.addItem(.separator())
         for m in OutputMode.allCases {
@@ -1168,7 +1177,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleScreenQuestions() {
         var next = config
         next.screenQuestions.toggle()
-        guard save(next) else { return }
+        guard save(next) else {
+            // Off has to work, whatever is wrong with the file.
+            guard !next.screenQuestions else { return }
+            config = next
+            rebuildMenu()
+            hud.show("Screen questions are off, but only until Ten4 restarts or you reload the config: config.json could not be saved. "
+                + "To keep them off, set screenQuestions to false there.", seconds: 10)
+            return
+        }
         rebuildMenu()
         guard next.screenQuestions else { return }
         hud.show(windowPicture.request()

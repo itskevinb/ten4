@@ -707,7 +707,7 @@ final class PipelineTests: XCTestCase {
         await asking.value
         XCTAssertEqual(p.sent, ["still working"])
         XCTAssertEqual(p.messages.count, 1)
-        XCTAssertTrue(p.screen.messages.contains("Cancelled the Claude request"))
+        XCTAssertTrue(p.screen.messages.contains("Cancelled the request"))
     }
 
     func testToolDecision() async {

@@ -66,11 +66,20 @@ enum VoiceCommands {
 
     /// The recognized words decide, so a word fix can't turn one command into another or hide it.
     /// Each can be given in several forms, such as with and without the wake phrase.
+    /// If nothing matches, hesitations in the opening are left out: "tell, um, Atlas …", "mm, hey Claude, note to self …".
     static func match(heard: [String?], corrected: [String?], config: Config) -> (any VoiceCommand)? {
-        let readings = heard.compactMap { $0 }.map { SpokenWords($0, config: config) }
-            + corrected.compactMap { $0 }.filter { !heard.contains($0) }.map { SpokenWords($0) }
-        let found = readings.compactMap { first($0, config) }
-        return found.first { $0.exact } ?? found.first
+        let readings = heard.compactMap { $0 }.map { (text: $0, config: Optional(config)) }
+            + corrected.compactMap { $0 }.filter { !heard.contains($0) }.map { (text: $0, config: nil) }
+        return choose(readings.compactMap { first(SpokenWords($0.text, config: $0.config), config) })
+            ?? choose(readings.compactMap { reading in
+                Fillers.openings(reading.text).lazy.flatMap { [$0, Wake.wakeRequest(SpokenWords.withoutFillers($0))] }
+                    .compactMap { $0.flatMap { first(SpokenWords($0, config: reading.config), config) } }.first
+            })
+    }
+
+    /// When the first is in doubt, another reading can settle it, but only as the same kind of command.
+    private static func choose(_ found: [any VoiceCommand]) -> (any VoiceCommand)? {
+        found.first { $0.exact && type(of: $0) == type(of: found[0]) } ?? found.first
     }
 
     /// Each command's wording lives in its own file.

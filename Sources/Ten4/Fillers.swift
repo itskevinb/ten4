@@ -303,6 +303,32 @@ enum Fillers {
         while b > a, isBlank(out[b - 1]) { b -= 1 }
         return String(decoding: out[a..<b], as: UTF16.self)
     }
+
+    // MARK: Openings (only here: Windows has no voice commands)
+
+    /// The text without its first filler, then without its first two, and so on, with the commas and dots around them.
+    /// What follows the last one taken out is exactly as it was. Only looks at the start, where a command is.
+    static func openings(_ text: String) -> [String] {
+        let words = compiled(defaults), s = Array(text.utf16)
+        let pause = { (u: UInt16) in isSpace(u) || [comma, dot, dash, 0x2013, 0x2014, 0x2026].contains(u) }
+        var out = [String](), kept = [UInt16](), last = 0, i = 0
+        while i < min(s.count, 300) {
+            guard let end = filler(s, at: i, words) else { i += 1; continue }
+            if isAcronym(s, i, end) { i = end; continue }
+            kept += s[last..<i]
+            while let u = kept.last, pause(u) { kept.removeLast() }
+            kept.append(space)
+            last = end
+            while last < s.count, pause(s[last]) {
+                // A sign that belongs to the next word stays: "-5", ".env".
+                if [dot, dash].contains(s[last]), last + 1 < s.count, !pause(s[last + 1]) { break }
+                last += 1
+            }
+            out.append(String(decoding: kept + s[last...], as: UTF16.self))
+            i = last
+        }
+        return out
+    }
 }
 
 enum Dictation {

@@ -234,6 +234,8 @@ enum Claude {
         fileprivate var slot: DeliveryOrder.Slot?
         private var committing: (() -> Void)?
         var cancelled: Bool { agentLock.withLock { stopped } }
+        /// A cancel can still stop it.
+        var stoppable: Bool { agentLock.withLock { !stopped && !committed } }
         func onCancel(_ callback: @escaping () -> Void) {
             agentLock.withLock { cancelWait = callback }
             if cancelled { callback() }

@@ -818,7 +818,7 @@ final class VoiceNoteCommandTests: XCTestCase {
         p.app.performQuick = { _ in await p.run("Hey Claude, tell me a story"); return "Paused" }
         await p.ask("pause the music")
         XCTAssertEqual(p.messages.count, 1)
-        XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Claude is still working") })
+        XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Ten4 is still working") })
     }
 
     func testEverythingElseWorksWhileTheVaultHangs() async throws {

@@ -536,7 +536,7 @@ final class ScreenQuestionTests: XCTestCase {
             f.p.app.paster.lastResult = "newer text"
             f.onRead = { [unowned f] step, _ in if step == i + 1 { self.stop(f.p.app) } }
             await f.p.ask("why won't this compile?")
-            XCTAssertEqual(f.shown.last, "Cancelled the Claude request", label)
+            XCTAssertEqual(f.shown.last, "Cancelled the request", label)
             XCTAssertEqual(f.p.messages.count, name == "send" ? 1 : 0, label)
             XCTAssertEqual(f.captures, i < (steps.firstIndex(of: "capture") ?? 0) ? 0 : 1, label)
             XCTAssertEqual(f.p.app.paster.lastResult, "newer text", label)

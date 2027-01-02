@@ -334,7 +334,7 @@ final class CommandSafetyTests: XCTestCase {
                         XCTAssertTrue(self.stop(p.app).contains(#""cancelled":true"#), request)
                     } else {
                         await self.process(p, .dictate, samples: [1])
-                        XCTAssertEqual(p.screen.messages.last, "Cancelled the Claude request")
+                        XCTAssertEqual(p.screen.messages.last, "Cancelled the request")
                     }
                     return (request, "fake")
                 }
@@ -398,7 +398,7 @@ final class CommandSafetyTests: XCTestCase {
                 let asking = Task { await p.ask(request, .unsupported, target: asked, slot: slot) }
                 try? await Task.sleep(for: .milliseconds(50))
                 if how == "web" { XCTAssertTrue(stop(p.app).contains(#""cancelled":true"#)) } else { await stopByVoice(p) }
-                XCTAssertEqual(p.screen.messages.last, "Cancelled the Claude request")
+                XCTAssertEqual(p.screen.messages.last, "Cancelled the request")
                 XCTAssertTrue(stop(p.app).contains(#""cancelled":false"#), "stopped twice")
                 XCTAssertEqual(Claude.cancel(), .nothing)
                 await p.process("Hey Claude, tell me a story", nil, asked)
@@ -470,7 +470,7 @@ final class CommandSafetyTests: XCTestCase {
                 return (text, "fake")
             }
             await process(p, .agent)
-            XCTAssertEqual(p.screen.messages, ["Cancelled the Claude request"])
+            XCTAssertEqual(p.screen.messages, ["Cancelled the request"])
         }
     }
 
