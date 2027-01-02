@@ -1063,9 +1063,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return img
     }
 
-    private func showBusy() {
+    func showBusy() {
         let what = agentRequest.map { "Claude is still working on “\($0)”." } ?? "Ten4 is still working on your last request."
-        hud.show(what + (agentLate ? "" : "\nHold fn and say “Hey Claude, stop” to cancel."), seconds: 4)
+        // Where Ten4 doesn't listen for "Hey Claude", fn would type the words.
+        let cfg = liveConfig(), listens = !cfg.disableWake && currentFocus().recordingProfile(cfg) == nil
+        let how = listens ? "Hold fn and say “Hey Claude, stop” to cancel." : "To cancel, choose Cancel request in the Ten4 menu."
+        hud.show(what + (agentLate ? "" : "\n" + how), seconds: 4)
     }
 
     @objc private func cancelAgent() { stopAsk() }

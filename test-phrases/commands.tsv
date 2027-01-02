@@ -101,6 +101,7 @@ Here’s another note to self, call back	note
 Let's make a note to self, call back	note
 Let’s add a note to self, call back	note
 I'd like to make a note to self, call back	note
+I would like to make a note to self, call back	note
 I’d like to leave a note to self, call back	note
 I have to make a note to self, call back	note
 Make me a note to self, call back	note
@@ -174,16 +175,23 @@ Alright then, actually, just tell Atlas the build passed	bot message
 I need to tell Atlas the build passed	bot message
 I’d like to tell bot Atlas the build passed	bot message
 Yes. Let me ask Atlas about the build	bot message
+I would like to tell Atlas the build passed	bot message
+Will you please tell Atlas the build passed	bot message
 Okay, tell Atlus the build passed	bot message
 Okay, insert the office address	snippet
 Can you paste my office address, please?	snippet
+Will you insert the office address?	snippet
+I would like to paste my office address	snippet
 Um, so, insert café number 4	snippet
 Can you tell me a joke	-
+Will you tell me a joke	-
 So tell everyone to wait	-
 Okay, tell Sam I'll be late	-
 Okay, insert a table here	-
 Let me know what Atlas said	-
 I want to ask about Atlas	-
+I would like to ask about Atlas	-
+Will you be at Atlas tomorrow	-
 Could you insert the office address into an email	-
 I told Atlas the build passed	-
 Okay, now tell me about Atlas	-

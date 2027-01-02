@@ -166,8 +166,8 @@ struct SpokenWords {
 
     /// What people say in front of a command.
     static let leadIns = ["okay", "ok", "so", "and", "also", "oh", "well", "alright", "all right", "hey", "claude", "just", "actually", "right",
-                          "yeah", "yes", "then", "but", "can you", "could you", "would you", "let me", "i want to", "i need to", "i have to",
-                          "i'd like to"]
+                          "yeah", "yes", "then", "but", "can you", "could you", "would you", "will you", "let me", "i want to", "i need to",
+                          "i have to", "i'd like to", "i would like to"]
 
     /// Where the words go on after one of these phrases, or nil. An "um" or "please" in front of it or inside doesn't count.
     func past(_ phrases: [String], from start: Int) -> Int? {

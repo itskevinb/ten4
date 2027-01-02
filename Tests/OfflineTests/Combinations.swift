@@ -296,7 +296,7 @@ final class CombinationTests: XCTestCase {
 
     private static let leadIns = ["Okay, ", "Ok ", "So ", "And ", "Also, ", "Oh, ", "Well, ", "Alright, ", "All right, ", "Hey, ", "Claude, ", "Just ",
                                   "Actually, ", "Right. ", "Yeah, ", "Yes. ", "Then ", "But ", "Please ", "Can you ", "Could you please ", "Would you ",
-                                  "Let me ", "I want to ", "I need to ", "I have to ", "I'd like to ", "I’d like to ",
+                                  "Will you ", "I would like to ", "Let me ", "I want to ", "I need to ", "I have to ", "I'd like to ", "I’d like to ",
                                   "Um, okay, ", "Okay, um, so ", "So, can you, uh, just ", "Mm, hey, Claude, okay, could you, hmm, please "]
 
     /// What people say first doesn't send private words to Claude. The message after the name stays as it was said.
@@ -438,6 +438,35 @@ final class CombinationTests: XCTestCase {
             p.replies = ["done"]
             await p.ask(request, .selected(p.item))
             XCTAssertEqual(p.messages.count, 1, request)
+        }
+    }
+
+    /// Recognition puts its commas where it likes, and the highlight stays on the Mac all the same.
+    func testCommasInAnOfflineEdit() async {
+        for (words, text) in [("turn this into|bullet points", "• original"), ("number|these lines", "1. original"), ("number these|lines", "1. original"),
+                              ("make this|uppercase", "ORIGINAL"), ("make|this upper case", "ORIGINAL"), ("remove the|extra spaces", "original")] {
+            for pause in [" um ", ", um ", " um, ", ", um, ", "... um ", " – um – ", " — um, ", "… um… ", ", um, uh "] {
+                let request = words.replacingOccurrences(of: "|", with: pause)
+                for wake in ["", "Hey Claude, ", "Hey, um Claude, "] {
+                    let p = pipeline()
+                    await p.ask(wake + request, .selected(p.item))
+                    XCTAssertEqual(p.sent, [text], wake + request)
+                    XCTAssertTrue(p.messages.isEmpty, wake + request)
+                }
+                let fn = pipeline()
+                await fn.run("Hey Claude, " + request, .selected(fn.item))
+                XCTAssertTrue(fn.screen.messages.last?.hasPrefix("For offline edits, select text and hold left ⌃⌥") == true, request)
+                XCTAssertTrue(fn.messages.isEmpty && fn.sent.isEmpty, request)
+                // Dictation keeps the punctuation it had.
+                let typed = pipeline()
+                await typed.run(request)
+                XCTAssertEqual(typed.sent, [Dictation.text(request, fillers: typed.cfg.fillerWords)])
+            }
+        }
+        // It is still the whole request and nothing else.
+        for request in ["Number, uh these lines, and sort them", "Make this, um uppercase or lowercase", "Number, um these pages", "So, number, uh these lines",
+                        "Turn this into, um bullet", "Turn this, um bullet points", "Make this, um uppercase + bold"] {
+            XCTAssertNil(LocalEdit.requested(request), request)
         }
     }
 
@@ -623,6 +652,37 @@ final class CombinationTests: XCTestCase {
         XCTAssertEqual(noted, ["order more cable"])
         XCTAssertTrue(sends.all.isEmpty)
         XCTAssertEqual(Claude.cancel(), .nothing)
+    }
+
+    /// Where Ten4 doesn't listen for "Hey Claude", fn would type the words, so the busy text points to the menu.
+    func testBusyTextWhereFnWouldTypeTheWords() async {
+        let (fn, menu) = ("Hold fn and say “Hey Claude, stop” to cancel.", "To cancel, choose Cancel request in the Ten4 menu.")
+        for (what, off, profiles, hint) in [("normal", false, [:], fn), ("trigger off", true, [:], menu), ("profile", false, ["org.editor": "terminal"], menu),
+                                            ("profile of another app", false, ["org.other": "terminal"], fn), ("both", true, ["org.editor": "email"], menu)] {
+            let p = pipeline(), entered = expectation(description: what), gate = AsyncStream<Void>.makeStream()
+            p.cfg.disableWake = off
+            p.cfg.profiles = profiles
+            p.app.transport = { _, _, _ in
+                entered.fulfill()
+                for await _ in gate.stream {}
+                return #"{"type":"result","result":"done"}"#
+            }
+            let asking = Task { await p.ask("who wrote this book?") }
+            await fulfillment(of: [entered], timeout: 5)
+            await MainActor.run { p.app.showBusy() }
+            XCTAssertEqual(p.screen.messages.last, "Claude is still working on “who wrote this book?”.\n" + hint, what)
+
+            // Saying it does what the text promises.
+            var target = p.target
+            target.profile = target.recordingProfile(p.cfg)
+            await p.process("Hey Claude, stop", "Editor", target)
+            XCTAssertEqual(state(p)["agentBusy"] as? Bool, hint == menu, what)
+            XCTAssertEqual(p.sent.isEmpty, hint == fn, what)
+            _ = p.app.handleWeb(.init(method: "POST", path: "/api/agent/cancel", query: [:], headers: [:], body: Data()))
+            gate.continuation.finish()
+            await asking.value
+            XCTAssertEqual(state(p)["agentBusy"] as? Bool, false, what)
+        }
     }
 
     /// The note no longer holds Ask, so a question can follow at once. Stop ends the question and not the note.

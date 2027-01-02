@@ -6,10 +6,10 @@ enum LocalEdit: String, CaseIterable {
     case spaces = "remove the extra spaces"
     case numbers = "number these lines"
 
-    /// The whole request, apart from hesitations.
+    /// The whole request, apart from hesitations. Only the words count: "Number, uh these lines" keeps its comma.
     static func parse(_ request: String) -> Self? {
-        let words = Fillers.apply(request).lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
-        return Self(rawValue: words.replacingOccurrences(of: "upper case", with: "uppercase"))
+        let words = Fillers.apply(request).lowercased().components(separatedBy: .punctuationCharacters.union(.whitespacesAndNewlines))
+        return Self(rawValue: words.filter { !$0.isEmpty }.joined(separator: " ").replacingOccurrences(of: "upper case", with: "uppercase"))
     }
 
     /// The same, with or without the wake phrase in front.
