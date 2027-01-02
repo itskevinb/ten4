@@ -585,7 +585,7 @@ function applyFixes(text, fixes) {
 // "Fix this word": turns a wrong word in the history into a word fix. `fixing` is the open form.
 let fixing = null;
 // Words people say all the time, and the ones in Ten4's own spoken commands (check-web.mjs compares those).
-const commonWords = new Set(`a about actually add after again ahead all also always am an and another any anymore anything are aren't around as ask at away
+const commonWords = new Set(`a about actually add after again ahead all alright also always am an and another any anymore anything are aren't around as ask at away
   back bad be because been before being best better between big both bring but by call came can can't cancel change claude close come
   could couldn't day did didn't different do does doesn't doing don't done down each else end enough even ever every everything feel few find
   first for found from get give go goes going gone good got great had hadn't has hasn't have haven't he he's hear help her here here's hers hey
@@ -598,9 +598,9 @@ const commonWords = new Set(`a about actually add after again ahead all also alw
   try under until up us use used very volume wait want was wasn't way we we'll we're we've week well went were weren't what what's
   when where which while who who's whole whose why will with without won't word work would wouldn't write wrong yeah year yes yet yo you
   you'll you're you've your yours
-  abort amber bit blue bot brighten bullet case change continue cool cooler cyan date daylight dim extra forecast forget full gold green half hundred
-  indigo insert it joke light lights lime lines lower magenta make message mind music never nevermind new next note now number orange paste pause
-  percent pink play playback playing points previous purple raise red resume rewrite scratch self set shut skip song spaces spotify
+  abort amber bit blue bot brighten bullet case change continue cool cooler create cyan date daylight dim extra forecast forget full gold green half hundred
+  indigo insert it joke leave light lights lime lines lower magenta make message mhm mind music myself never nevermind new next note notes now number orange paste pause
+  percent pink play playback playing points previous purple quick raise red resume rewrite save scratch self set shut skip song spaces spotify
   stop switch tell temperature time today tomorrow tonight track turn turquoise teal turn unpause upper uppercase violet warm warmer weather white yellow
   zero two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen
   twenty thirty forty fifty sixty seventy eighty ninety`.split(/\s+/));

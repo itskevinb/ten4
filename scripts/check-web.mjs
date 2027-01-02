@@ -366,6 +366,7 @@ for (const [text, heard, reason] of [
     between(swift("Selection"), "case bullets", "static func"),
     between(swift("Wake"), "cancelRegex = ", "static func isCancel"),
     between(swift("ScratchThat"), "[[", "contains"), between(swift("VoiceNote"), "starts(with:", ") ?"),
+    between(swift("VoiceNote"), "let leadIns", "/// These could also"), // not the misheard forms: those are what a fix is for
     between(swift("Snippets"), "guard let verb", ".contains"), between(swift("BotMessage"), "guard let verb", ".contains"),
   ].join("\n").replace(/\/\/.*/g, "");
   const spokenWords = new Set([...patterns.matchAll(/"([^"\n]*)"/g)].flatMap(m => m[1].replace(/\\./g, " ").match(/[a-z]{2,}/g) ?? []));
