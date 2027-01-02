@@ -481,7 +481,7 @@ final class CommandSafetyTests: XCTestCase {
             return "Paused"
         }
         await p.ask("pause the music")
-        XCTAssertTrue(p.screen.messages.contains { $0.hasPrefix("Too late to cancel") })
+        XCTAssertTrue(p.screen.messages.contains("Too late to cancel. It may already have been sent or pasted."))
         XCTAssertFalse(p.screen.messages.contains { $0.hasPrefix("Cancelled") })
     }
 
@@ -707,6 +707,13 @@ final class CommandSafetyTests: XCTestCase {
         for front in ["Um", "Please", "Uh, please", "please um"] { XCTAssertEqual(SpokenWords(front + ", note to self: Call Zoë, please").after(3), "Call Zoë, please") }
         for text in ["umbrella", "uh-huh", "Err's", "hmph"] { XCTAssertEqual(SpokenWords(text).text, text) }
         XCTAssertEqual(SpokenWords("um").words, [])
+        // A sign that belongs to the next word stays. What only joins the two parts goes.
+        for (text, rest) in [(" -12 degrees", "-12 degrees"), (", -12 degrees", "-12 degrees"), (" .5 inches", ".5 inches"), (": .env is missing", ".env is missing"),
+                             (" -.5 degrees", "-.5 degrees"), (" - 12 bags", "12 bags"), (" -- call", "call"), (" – 12 bags", "12 bags"), ("... call", "call"),
+                             (". Call", "Call"), (" - call", "call"), (" -call", "call"), ("-12", "12"), (", 12 bags", "12 bags")] {
+            XCTAssertEqual(SpokenWords("note to self" + text).after(3), rest, text)
+            XCTAssertEqual(VoiceNote.match(SpokenWords("note to self" + text, config: Config()))?.text, rest, text)
+        }
         XCTAssertEqual(SpokenWords("um").after(1), "")
         XCTAssertFalse(SpokenWords("").hyphen(after: 1))
         XCTAssertEqual(SpokenWords("Atlas Two").words, SpokenWords.name("atlas 2", config: Config()))

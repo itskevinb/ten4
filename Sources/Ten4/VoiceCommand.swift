@@ -146,11 +146,30 @@ struct SpokenWords {
     }
 
     /// The text after the first `count` words, without the punctuation that joined them, formatted as a dictation.
+    /// A sign that belongs to the next word stays: "-12 degrees", ".5 inches", ".env is missing".
     func after(_ count: Int) -> String {
         var rest = text[...]
-        if count > 0, count <= ends.count { rest = text[ends[count - 1]...].drop { $0.isWhitespace || ",.:;!?-–—".contains($0) } }
+        if count > 0, count <= ends.count {
+            rest = text[ends[count - 1]...]
+            let joint = #"^(?:[\s,.:;!?–—-]*?(?<=\s)(?=-?\.?\p{N}|\.\p{L})|[\s,.:;!?–—-]*)"#
+            if let found = rest.range(of: joint, options: .regularExpression) { rest = rest[found.upperBound...] }
+        }
         let said = rest.trimmingCharacters(in: .whitespacesAndNewlines)
         return config.map { Dictation.text($0.applyReplacements(said), fillers: nil) } ?? said
+    }
+
+    /// Where a name that starts at word `start` can end, as word counts. Nothing after a comma, full stop or the like
+    /// belongs to it, and it can't take part of a number ("2:30", "twenty-two") or leave a sign behind ("-2").
+    func nameEnds(from start: Int) -> [Int] {
+        var found = [Int]()
+        for i in words.indices.dropFirst(start) {
+            let gap = text[ends[i]...].prefix { !$0.isLetter && !$0.isNumber }, last = i + 1 == words.count
+            let spaced = gap.contains(where: \.isWhitespace)
+            if !last, !gap.isEmpty, !spaced, words[i].last?.isNumber == true, words[i + 1].first?.isNumber == true { continue }
+            found.append(i + 1)
+            if gap.contains(where: ",:;.!?…".contains) || (spaced && gap.last?.isWhitespace == false) { break }
+        }
+        return found
     }
 
     /// The word after the first `count` is joined on with a hyphen, as in "note to self-service users".
