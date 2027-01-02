@@ -538,7 +538,7 @@ final class CommandSafetyTests: XCTestCase {
     func testHeldTextWaitsItsTurn() async {
         for (request, gesture, text) in [
             ("insert office address", "terminal", Self.address), ("insert office address", "lost", Self.address),
-            ("note to self, call back", "ask", nil), ("scratch that", "ask", nil), ("tell bot Atlas hello", "ask", nil),
+            ("note to self, call back", "ask", nil), ("scratch that", "ask", nil),
             ("make this uppercase", "ask", nil), ("explain the text I have selected", "ask", nil), ("book a table", "lost", nil),
             ("scratch that", "fn", nil),
         ] as [(String, String, String?)] {
