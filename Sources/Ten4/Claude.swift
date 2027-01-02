@@ -176,10 +176,16 @@ enum Claude {
         fileprivate var committed = false
         fileprivate weak var process: Process?
         fileprivate var cancelWait: (() -> Void)?
+        fileprivate var slot: DeliveryOrder.Slot?
         var cancelled: Bool { agentLock.withLock { stopped } }
         func onCancel(_ callback: @escaping () -> Void) {
             agentLock.withLock { cancelWait = callback }
             if cancelled { callback() }
+        }
+        /// A stop gives up this place in the delivery order at once, so the next paste doesn't wait for a stopped request.
+        func hold(_ slot: DeliveryOrder.Slot) {
+            agentLock.withLock { self.slot = slot }
+            if cancelled { slot.finish() }
         }
         /// The last look before something that can't be taken back. False = cancelled, so don't. After true, a cancel is too late.
         func commit() -> Bool {
@@ -210,9 +216,10 @@ enum Claude {
         let result: Cancel = active.isEmpty ? .nothing : jobs.isEmpty ? .tooLate : .cancelled
         jobs.forEach { $0.stopped = true }
         active.removeAll { $0.stopped }
-        let work = jobs.map { ($0.process, $0.cancelWait) }
+        let work = jobs.map { ($0.process, $0.cancelWait, $0.slot) }
         agentLock.unlock()
-        for (process, cancelWait) in work {
+        for (process, cancelWait, slot) in work {
+            slot?.finish()
             cancelWait?()
             if let process, process.isRunning { stop(process) }
         }

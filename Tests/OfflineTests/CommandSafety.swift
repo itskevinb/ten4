@@ -412,6 +412,47 @@ final class CommandSafetyTests: XCTestCase {
         }
     }
 
+    /// The next paste doesn't wait for a stopped request that is still being recognized, only for what came before both.
+    func testStopGivesUpItsTurn() async {
+        for stoppedFirst in [false, true] {
+            let p = pipeline(), job = p.app.beginAsk(), recognition = AsyncStream<Void>.makeStream()
+            p.app.recognize = { _, _ in
+                for await _ in recognition.stream {}
+                return ("insert office address", "fake")
+            }
+            let earlier = p.order.reserve(), slot = p.order.reserve(), next = p.order.reserve()
+            if stoppedFirst { _ = stop(p.app) }
+            let asking = Task {
+                await p.app.process(.agent, slot: slot, samples: [], rate: 16000, seconds: 1, mic: "", released: Date(), stages: "",
+                                    app: "Editor", target: p.target, highlight: .empty, cfg: p.cfg, job: job)
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+            if !stoppedFirst { _ = stop(p.app) }
+            let free = expectation(description: "free"), early = expectation(description: "before the earlier dictation")
+            early.isInverted = true
+            let waiting = Task { await next.wait(); early.fulfill(); free.fulfill() }
+            await fulfillment(of: [early], timeout: 0.1)
+            earlier.finish()
+            await fulfillment(of: [free], timeout: 5)
+            recognition.continuation.finish()
+            await asking.value
+            await waiting.value
+            XCTAssertTrue(p.sent.isEmpty && p.withheld.isEmpty && p.messages.isEmpty)
+        }
+    }
+
+    /// Giving up its turn doesn't replace how a stop closes the preview.
+    func testStopClosesTheAskPreview() async {
+        let p = pipeline(), visible = expectation(description: "preview")
+        p.app.preview = { job, _ in await EditPreview().ask(job, timeout: 30) { _, _ in visible.fulfill() } }
+        let done = expectation(description: "closed")
+        Task { await p.ask("make this uppercase", .selected(p.item)); done.fulfill() }
+        await fulfillment(of: [visible], timeout: 5)
+        _ = stop(p.app)
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertTrue(p.sent.isEmpty)
+    }
+
     /// The same when recognition ends badly after the stop.
     func testStoppedRequestHidesNothing() async {
         struct Failed: Error {}

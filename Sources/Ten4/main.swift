@@ -370,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defer { slot.finish() }
         var job = job
         if mode == .agent, job == nil { job = await MainActor.run { beginAsk() } }
+        job?.hold(slot)
         await handle(mode, slot: slot, samples: samples, rate: rate, seconds: seconds, mic: mic, released: released, stages: stages,
                      app: app, target: target, highlight: highlight, cfg: cfg, job: job)
         if let job { await MainActor.run { endAsk(job) } }
