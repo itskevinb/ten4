@@ -392,6 +392,8 @@ final class CommandSafetyTests: XCTestCase {
                 target.bundleID = app
                 let asked = target
                 p.app.currentFocus = { asked }
+                var records = [Record]()
+                p.app.append = { records.append($0) }
                 let earlier = p.order.reserve(), slot = p.order.reserve()
                 let asking = Task { await p.ask(request, .unsupported, target: asked, slot: slot) }
                 try? await Task.sleep(for: .milliseconds(50))
@@ -408,6 +410,10 @@ final class CommandSafetyTests: XCTestCase {
                 XCTAssertEqual(p.screen.messages, shown, request)
                 XCTAssertEqual(paster.lastResult, "newer text", request)
                 XCTAssertEqual(board.changeCount, 1, request)
+                // History doesn't say that the text was kept either.
+                let commands = records.filter { ["snippet", "note"].contains($0.outputMode) }
+                XCTAssertEqual(commands.map(\.claudeError), request.hasPrefix("explain") ? [] : ["cancelled"], request)
+                XCTAssertTrue(commands.allSatisfy { $0.pasted == nil && $0.claudeText == nil }, request)
             }
         }
     }

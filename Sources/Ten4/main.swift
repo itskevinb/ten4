@@ -644,6 +644,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let reply = await command.run(context)
         if reply.failed { rec.claudeError = reply.message } else { rec.claudeText = reply.message }
         rec.pasted = reply.delivery.map { $0 == .attempted ? "attempted \(rec.outputMode)" : $0.rawValue }
+        // Nothing was kept, whatever the reply says.
+        if job.cancelled { (rec.claudeError, rec.claudeText, rec.pasted) = ("cancelled", nil, nil) }
         append(rec)
         await MainActor.run {
             guard let message = reply.message else { return }
