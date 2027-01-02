@@ -222,7 +222,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
     <section class="card">
       <h2>Filler words</h2>
       <div class="field toggle">
-        <div><label class="l" style="margin:0">Remove filler words</label><div class="hint">Takes “um”, “uh” and the like out of what's pasted. Stretched spellings (“ummm”) count. Requests to Claude keep them.</div></div>
+        <div><label class="l" style="margin:0">Remove filler words</label><div class="hint">Takes “um”, “uh” and the like out of what's pasted. Stretched spellings (“ummm”) count. Requests to Claude keep them, except screen questions. A hesitation in the opening of a spoken command (“tell, um, Atlas …”) is always skipped.</div></div>
         <label class="switch"><input type="checkbox" id="removeFillers"><span></span></label>
       </div>
       <div class="chips" id="fillers"></div>
@@ -471,11 +471,11 @@ function renderStatus() {
   let text;
   if (!state) { text = expired ? "Reopen settings from the Ten4 menu" : "Ten4 not running"; }
   else if (state.recording) { p.classList.add("rec"); text = state.recording === "agent" ? "Listening for Claude" : "Listening"; }
-  else if (state.agentBusy) { p.classList.add("busy"); text = state.agentRequest ? `Claude: “${state.agentRequest}”` : "Claude is working"; }
+  else if (state.agentBusy) { p.classList.add("busy"); text = state.agentRequest ? `Claude: “${state.agentRequest}”` : "Working on your request"; }
   else if (state.ready) { p.classList.add("ready"); text = /^Switching|failed to load/.test(state.status) ? state.status : "Ready"; }
   else { text = state.status; }
   $("#statusText").textContent = text;
-  $("#cancelAgent").hidden = !(state && state.agentBusy);
+  $("#cancelAgent").hidden = !(state && state.agentBusy && !state.agentLate);
 }
 
 // Word-level diff (LCS) for local vs Claude.
@@ -599,11 +599,11 @@ const commonWords = new Set(`a about actually add after again ahead all alright 
   when where which while who who's whole whose why will with without won't word work would wouldn't write wrong yeah year yes yet yo you
   you'll you're you've your yours
   abort alert amber app bit blue bot box brighten build building bullet case change code compile compiling continue cool cooler create cyan date
-  daylight dialog dialogue dim error explain extra fix forecast forget full getting gold green half hundred indigo insert it joke leave light lights
+  daylight dialog dialogue dim doesnt error explain extra fix forecast forget full getting gold green half hundred indigo insert isnt it joke leave light lights
   lime lines load loading looking lower magenta make means message mhm mind music myself never nevermind new next note notes now number orange page
   paste pause percent pink play playback playing points pop popup previous project purple quick raise red resume rewrite run running save scratch
-  screen self set shut skip song spaces spotify stop switch teal tell temperature time today tomorrow tonight track turn turquoise unpause upper
-  uppercase violet warm warmer warning weather white window yellow
+  screen self set shut skip snippet song spaces spotify stop switch teal tell temperature time today tomorrow tonight track turn turquoise unpause upper
+  uppercase violet warm warmer warning weather whats white window wont yellow
   zero two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen
   twenty thirty forty fifty sixty seventy eighty ninety`.split(/\s+/));
 const isCommon = (w) => commonWords.has(w.toLowerCase().replaceAll("’", "'"));
