@@ -112,7 +112,7 @@ Highlight text first and hold left ⌃⌥. Say “turn this into bullet points�
 “remove the extra spaces” or “number these lines”. These exact commands run offline before
 any provider or tool routing. Lists use one item per nonblank line. With fn alone these
 sentences are ordinary local dictation. Saying them with the wake phrase gives a reminder
-to use the Ask gesture and keeps the selection offline.
+to use the Ask gesture and keeps the selection offline. An “um” in them doesn't matter.
 
 For an AI rewrite, ask “rewrite this” with the Ask gesture or say “Hey Claude, rewrite this”.
 Requests referring to a highlight can send up to 20,000 characters to Claude with tools disabled.
@@ -134,8 +134,11 @@ Keep the original highlight in place until you decide.
 
 Snippets, notes and bot messages need the Ask gesture: hold left ⌃⌥, with or without “Hey Claude” in front. With fn, “Hey
 Claude, note to self …” only shows a reminder, and normal dictation types all of them as text. A recognized command never
-goes to Claude, and word fixes can't turn it into another kind of command. Hesitations in the opening are skipped, as in
-“tell, um, Atlas …”. In a note or message they stay.
+goes to Claude, and word fixes can't turn it into another kind of command.
+
+You can start a note, message or snippet with “okay”, “so”, “hey”, “please”, “can you”, “I need to” and the like. If Ten4
+doesn't recognize a command, it tries again without the hesitations in the opening, as in “tell, um, Atlas …”. A request
+it still doesn't recognize is an ordinary one, so it can go to Claude. In a note or message your hesitations stay.
 
 If a sentence could be more than one thing, the first of these gets it: “scratch that”, a note, a bot message, a snippet,
 the offline selection commands, Spotify and the other quick requests, lights, a screen question. So “note to self, what's
@@ -155,12 +158,12 @@ To switch one off again:
 
 #### Snippets
 
-Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under
-that name in Settings → Snippets. The whole sentence has to be the verb and a saved name; “the”, “my” and
-“please” are optional. Numbers match however they are said or saved, so “insert room one” finds “room 1”.
-The text is pasted exactly as saved and nothing is sent to Claude. As for a dictation, the app and window
-have to be the same and you can't have clicked or typed since you started; otherwise it waits in Copy last
-result. Some apps don't report which field has the cursor. Text on one line is still pasted there.
+Hold left ⌃⌥ and say “insert the office address” or “paste office address” to paste text you saved under that name in
+Settings → Snippets. The whole sentence has to be the verb and a saved name; “the”, “my”, “please” and openings such as
+“okay” or “can you” are optional. Numbers match however they are said or saved, so “insert room one” finds “room 1”. The
+text is pasted exactly as saved and nothing is sent to Claude. As for a dictation, the app and window have to be the same
+and you can't have clicked or typed since you started; otherwise it waits in Copy last result. Some apps don't report
+which field has the cursor. Text on one line is still pasted there.
 
 In a shell, a line break can run what comes before it. So text with line breaks, tabs or other control
 characters goes to Copy last result instead of a terminal, an editor with a terminal inside (VS Code,
@@ -173,14 +176,18 @@ snippet was used, not its text.
 
 Edit snippets on the settings page rather than in `config.json`. If a name is repeated exactly in the file, only
 one of the two is kept, without a warning. Ten4 does notice a snippet that is empty or too long, and names that
-differ but sound the same, such as “OK” and “ok”. Then no snippet is inserted and settings can't be saved until
-you fix the file and reload it.
+differ but sound the same, such as “OK” and “ok”. If you reload such a file, Ten4 keeps the previous settings, snippets
+included. If Ten4 starts with one, no snippet is inserted. Either way settings can't be saved until you fix the file and
+reload it.
 
 #### Notes
 
 “Note to self, order more cable” adds `- 14:05 order more cable` to the end of today's daily note in an Obsidian
 vault. Turn it on with one line in `config.json`, then choose Reload config in the menu:
-`"notesVault": "~/Documents/Notes"`. An empty value turns it off.
+`"notesVault": "~/Documents/Notes"`. If the key is already in the file, change its value: a second line with the same key is
+ignored without a warning. An empty value turns it off.
+
+With the first note, macOS may ask whether Ten4 may use that folder. Allow it. Until then Ten4 says that the note is kept.
 
 “Okay, make a quick note to self” and similar openings work too. Wordings that could mean something else, such as
 “note for myself” or a misheard “not to self”, need a comma, colon or full stop behind them, which recognition writes at a pause.
@@ -198,22 +205,28 @@ If today's note doesn't exist yet, the template may use `{{title}}`, `{{date}}`,
 
 #### Bot messages
 
-“Tell Atlas the build passed” (or “ask”, or “message”) hands a message to an [Orca](https://www.onorca.dev) bot.
-List the bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`.
-A name that is often misheard can be listed a second time under what was heard, as “at last” is here. A preview
-shows the bot and the whole message, and nothing is sent until you press Send. The bot answers in its own chat in
-Orca. Only listed names count. One that is a letter or two off, or only partly heard, stops with “Did you mean
-Atlas?”, and words like “me” and “everyone” are never bot names. **A name Ten4 doesn't recognize is an ordinary request,
-so the words go to Claude,** also after “tell bot”. That includes short names that are a letter off. Like every other
+“Tell Atlas the build passed” (or “ask”, or “message”) hands a message to an [Orca](https://www.onorca.dev) bot. List the
+bots in `config.json` as spoken name → Orca name, such as `"bots": {"Atlas": "Atlas", "at last": "Atlas"}`. If `bots` is
+already in the file, change its value: a second line with the same key is ignored without a warning. A name that is often
+misheard can be listed a second time under what was heard, as “at last” is here. A preview shows the bot and the whole
+message, and nothing is sent until you press Send. The bot answers in its own chat in Orca. Only listed names count. One
+that is a letter off, or two from seven letters up, or only partly heard, stops with “Did you mean Atlas?”, and words
+like “me” and “everyone” are never bot names. **A name Ten4 doesn't recognize is an ordinary request, so the words go to
+Claude,** also after “tell bot”. That includes names of up to three letters that are a letter off. Like every other
 request, a message stays in Ten4's history on this Mac, also when you cancel it. If Ten4 cannot confirm that a message
 arrived, check the bot’s chat before sending again. `orcaPath` is only needed if the `orca` command is not in
 `~/.local/bin` or `/Applications/Orca.app`.
 
 #### Stopping a request
 
-“Hey Claude, stop”, the menu and the settings page can cancel an Ask request from the moment you release
-the keys, and you can ask again right away. If its text was already pasted, its note saved or its message sent, Ten4
-says that it is too late. A request Claude is working on stops too, but what was already sent to Claude stays sent.
+Hold fn and say “Hey Claude, stop” to cancel an Ask request, from the moment you release the keys. The menu and the
+settings page can cancel it too. Then you can ask again right away. Left ⌃⌥ doesn't work for this, because nothing is
+recorded with it while a request runs. Ten4 doesn't listen for “Hey Claude” in an app with a dictation profile, or anywhere
+with **Disable spoken trigger** on. Use the menu or the settings page then.
+
+While a request finishes after its text was pasted, its note saved or its message sent, Ten4 says that it is too late.
+Once it has ended, Ten4 says that Claude isn't working on anything. A request Claude is working on stops too, but what
+was already sent to Claude stays sent.
 
 ### Screen questions
 
@@ -260,14 +273,16 @@ the permission away in System Settings.
 
 The picture is made smaller if its long edge is over 1,568 pixels. Ten4 keeps it in memory only and passes it to
 `claude -p` through standard input, with no tools, no connectors and no saved session, on the account the CLI is signed
-into. It is not in history, which does keep your question and Claude's answer. “Hey Claude, stop” works at every step,
-but it can't take back a picture that was already sent.
+into. It is not in history, which does keep your question and Claude's answer. Holding fn and saying “Hey Claude, stop”
+works at every step, but it can't take back a picture that was already sent. In an app with a dictation profile, or with the
+spoken trigger disabled, use the menu or the settings page.
 
 ### Returning to a prior build
 
 Before testing, keep a private copy of the previous signed app, the Ten4 config file and the
 relevant model folders in `~/Library/Application Support/FluidAudio/Models`. **Speech
-diagnostics…** shows which version is running. Quit before switching back, use
+diagnostics…** shows which version is running. If you allowed screen recording, take that permission away in System
+Settings first, because 0.5.0 doesn't keep Claude from using `screencapture`. Quit before switching back, use
 the same signing identity and restore your saved config. Keep a copy of the newer config too: the first time
 0.5.0 saves its settings, it drops your snippets, `bots`, `orcaPath`, `notesVault`, `screenQuestions` and
 `screenBlockedApps`. Restore only the corresponding model folders if necessary. Other apps can share the

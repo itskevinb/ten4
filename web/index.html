@@ -222,7 +222,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
     <section class="card">
       <h2>Filler words</h2>
       <div class="field toggle">
-        <div><label class="l" style="margin:0">Remove filler words</label><div class="hint">Takes “um”, “uh” and the like out of what's pasted. Stretched spellings (“ummm”) count. Requests to Claude keep them, except screen questions. A hesitation in the opening of a spoken command (“tell, um, Atlas …”) is always skipped.</div></div>
+        <div><label class="l" style="margin:0">Remove filler words</label><div class="hint">Takes “um”, “uh” and the like out of what's pasted. Stretched spellings (“ummm”) count. Requests to Claude keep them, except screen questions. If Ten4 doesn't recognize a spoken command, it tries again without the hesitations in the opening (“tell, um, Atlas …”). If it still doesn't, it is an ordinary request.</div></div>
         <label class="switch"><input type="checkbox" id="removeFillers"><span></span></label>
       </div>
       <div class="chips" id="fillers"></div>

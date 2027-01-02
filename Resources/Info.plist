@@ -22,6 +22,10 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Ten4 lets Claude control apps like Spotify when you ask it to by voice.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Ten4 adds your spoken notes to your Obsidian vault if it is in your Documents folder.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Ten4 adds your spoken notes to your Obsidian vault if it is in iCloud Drive or a similar service.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ten4 listens while you hold the dictation key and transcribes on this Mac.</string>
 	<key>NSSupportsAutomaticTermination</key>
