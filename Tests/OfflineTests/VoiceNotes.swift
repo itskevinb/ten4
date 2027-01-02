@@ -9,6 +9,7 @@ final class Vault: @unchecked Sendable {
 
     init(_ settings: String? = #"{"folder":"Journal"}"#, folder: String? = "Journal") throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("ten4-notes-" + UUID().uuidString)
+        Vault.made.append(base)
         root = base.appendingPathComponent("vault")
         store = base.appendingPathComponent("private")
         outside = base.appendingPathComponent("outside")
@@ -19,7 +20,13 @@ final class Vault: @unchecked Sendable {
         notes = Vault.engine(store)
         if let settings { try write(".obsidian/daily-notes.json", settings) }
     }
-    deinit { try? FileManager.default.removeItem(at: base) }
+
+    /// After each test. Not in deinit: the closures a test sets can keep its vault alive.
+    static func removeAll() {
+        made.forEach { try? FileManager.default.removeItem(at: $0) }
+        made = []
+    }
+    nonisolated(unsafe) private static var made = [URL]()
 
     /// Ten4 started again: same private folder, nothing in memory.
     func relaunched() -> VoiceNotes { Vault.engine(store) }
@@ -48,6 +55,8 @@ final class Vault: @unchecked Sendable {
 final class VoiceNoteTests: XCTestCase {
     private static let today = "Journal/2027-03-09.md"
     private static let line = "- 14:05 order more cable\n"
+
+    override func tearDown() { Vault.removeAll() }
 
     // MARK: Adding
 
@@ -520,7 +529,7 @@ final class VoiceNoteCommandTests: XCTestCase {
         vault = try Vault()
         VoiceNotes.shared = vault.notes // never the real private folder
     }
-    override func tearDown() { vault = nil }
+    override func tearDown() { Vault.removeAll() }
 
     private func pipeline() -> Pipeline {
         let p = Pipeline()
